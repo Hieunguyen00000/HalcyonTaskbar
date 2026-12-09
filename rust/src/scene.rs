@@ -87,6 +87,19 @@ pub fn virtual_hour(cfg: &AppConfig, local: CivilTime, hour_override: Option<f32
     local.hour_f()
 }
 
+/// Tray label for a cycle length. Vietnamese wording matches v5.5.0 (`30 phút`, `30 giây`).
+pub fn cycle_label(minutes: f32) -> String {
+    if minutes < 1.0 {
+        format!("{} giây", (minutes * 60.0).round() as i32)
+    } else {
+        let mut s = format!("{minutes:.4}");
+        while s.contains('.') && (s.ends_with('0') || s.ends_with('.')) {
+            s.pop();
+        }
+        format!("{s} phút")
+    }
+}
+
 pub fn cycle_period_seconds(cfg: &AppConfig) -> f64 {
     let m = if cfg.day_cycle_minutes.is_finite() && cfg.day_cycle_minutes > 0.0 {
         cfg.day_cycle_minutes

@@ -553,14 +553,34 @@ pub fn parse_config_str(text: &str) -> Result<AppConfig, String> {
     Ok(cfg)
 }
 
+fn should_persist_migration(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("hieunguyen00000/audiotaskbar") {
+        return true;
+    }
+    let stripped = strip_json(text);
+    let Ok(value) = serde_json::from_str::<Value>(&stripped) else {
+        return false;
+    };
+    match value.get("configVersion").and_then(|v| v.as_i64()) {
+        Some(v) if v >= i64::from(CURRENT_CONFIG_VERSION) => false,
+        _ => true,
+    }
+}
+
 pub fn load_path(path: &Path) -> (AppConfig, Option<String>) {
     if !path.exists() {
         return (AppConfig::fresh(), None);
     }
     match fs::read_to_string(path) {
-        Ok(text) if text.trim().is_empty() => (AppConfig::fresh(), None),
+        Ok(text) if text.trim().is_empty() || text.trim() == "null" => (AppConfig::fresh(), None),
         Ok(text) => match parse_config_str(&text) {
-            Ok(cfg) => (cfg, None),
+            Ok(cfg) => {
+                if should_persist_migration(&text) {
+                    let _ = save_path(path, &cfg);
+                }
+                (cfg, None)
+            }
             Err(err) => {
                 let stamp = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -788,7 +808,13 @@ fn opt_f64(obj: &Map<String, Value>, key: &str) -> Result<Option<f64>, String> {
 pub fn to_pretty_json(cfg: &AppConfig) -> String {
     let mut m = Map::new();
     let num_i = |n: i32| Value::Number(n.into());
-    let num_f = |n: f32| serde_json::Number::from_f64(n as f64).map(Value::Number).unwrap_or(Value::Null);
+    let num_f = |n: f32| {
+        if n.is_finite() && n.fract() == 0.0 && n.abs() < 1.0e15 {
+            Value::Number((n as i64).into())
+        } else {
+            serde_json::Number::from_f64(n as f64).map(Value::Number).unwrap_or(Value::Null)
+        }
+    };
     m.insert("barCount".into(), num_i(cfg.bar_count));
     m.insert("sensitivity".into(), num_f(cfg.sensitivity));
     m.insert("autoGain".into(), Value::Bool(cfg.auto_gain));

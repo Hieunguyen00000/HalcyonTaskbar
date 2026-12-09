@@ -31,9 +31,12 @@ Bản Rust nằm cạnh app C#. Không thay `AudioTaskbar.exe`, test C#, bộ c�
 
 ## Còn khác bản WinForms v5.5.0
 
-- Bảng điều khiển là danh sách dọc tự vẽ, cùng các mục (khu vực, thời tiết, mùa, ngày đêm, ngôn ngữ, hotkey, ô kiểm, lưu, đóng, thoát), chưa phải bố cục thẻ và đo chữ GDI từng control của `PortalForm.cs`.
+Ma trận từng case C# nằm ở `docs/COVERAGE.md`. Bản Rust **không** tương đương đủ 1261 case.
+
+- Bảng điều khiển là danh sách dọc tự vẽ, cùng các mục (khu vực, thời tiết, mùa, ngày đêm, ngôn ngữ, hotkey, ô kiểm, lưu, đóng, thoát), chưa phải bố cục thẻ và đo chữ GDI từng control của `PortalForm.cs`. 266 case text-fit và 36 case DPI WinForms được ghi **na** vì lý do đó. Công thức DPI từ 96 và «không cộng dồn» thì có test Rust.
 - Nét vẽ gần hơn (cầu, nhà, hành khách) nhưng chưa phải từng path GDI+ trong `Scenery.cs`.
-- Chưa chạy binary trên session Windows có Explorer, nên TAP, UIA, khay, portal và loa chưa được thực thi ở đây. CI Windows chạy `cargo test` (logic) và build exe, không mở desktop.
+- Probe UIA vẫn chạy mỗi frame trong vòng vẽ. Chưa đo CPU trên desktop.
+- Chưa chạy binary trên session Windows có Explorer, nên TAP, UIA, khay, portal, loa và overlay sống chưa được nhìn thấy. CI Windows chạy `cargo test` (logic) và build exe, không mở desktop.
 - `enableAudio` vẫn bị host tắt lúc chạy, giống `TrayApp` v4/v5. Âm nền dùng `soundMasterVolume`.
 
 ## Nhận dạng không đổi

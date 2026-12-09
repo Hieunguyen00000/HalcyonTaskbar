@@ -21,13 +21,15 @@
 
 ## Đo
 
-`cargo test` (25 test parity + 1 unit):
+`cargo test` trên Linux (40 test: 25 parity, 6 case C#, 8 bảng hành vi, 1 unit):
 
 - 1500 frame cùng cỡ: `buffer_allocs <= 2`.
+- 4000 frame, xen `release_static` và mở/đóng portal: RSS `/proc/self/status` 3480 → 4964 KiB (tăng 1484 KiB), `buffer_allocs = 1`. Ngưỡng test là dưới 32 000 KiB.
 - Thu cache khi pause; bỏ monitor thì còn một surface.
 - Sét ≤ 64 sau 5000 bước; device gate không mở lại sau lỗi.
 - 50 lần ghi thời tiết vẫn một snapshot.
 - Hành khách chỉ xuất hiện ở chế độ vẽ đầy đủ (so pixel với `--simple`).
 - Wheel dropdown và thu mục không làm scroll về 0.
+- Không còn `std::mem::forget`. Mutex singleton, lease TAP, DIB, COM và WASAPI đóng trong `Drop` hoặc cuối `run()`.
 
-Chưa đo Working Set trên Windows vì binary chưa được chạy trong session desktop. Trên máy Windows: mở app, để vài giờ, tắt/bật F8, mở/đóng bảng cài đặt, restart Explorer, rồi xem Working set và handle trong Task Manager. Kỳ vọng không tăng sau khi cảnh đã ổn định.
+Working Set của process Windows không đo được: binary chưa chạy trong session desktop. Số RSS ở trên là tiến trình `cargo test` trên Linux, không phải `halcyon-taskbar.exe` trên Windows.
