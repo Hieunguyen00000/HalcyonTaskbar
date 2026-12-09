@@ -1278,7 +1278,7 @@ fn runtime_overrides_are_never_serialized() {
 
 #[test]
 fn config_example_json_still_loads() {
-    let example = Path::new("/workspace/config.example.json");
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../config.example.json");
     assert!(example.exists(), "config.example.json is in the repo");
     let d = Tmp::new("example");
     let p = d.file("config.json");
