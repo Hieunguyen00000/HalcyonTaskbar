@@ -1,0 +1,528 @@
+//! Scene clock and mood. Sky colours are the v5.1 keyframes, tinted by weather and season.
+
+use crate::color::Rgba;
+use crate::config::{normalize_weather_preview, AppConfig, WEATHER_RANDOM};
+use crate::seasons::SeasonId;
+use crate::time::CivilTime;
+use crate::weather::{snow_amount, WeatherKind, WeatherSnapshot};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DayPhase {
+    Night,
+    Dawn,
+    Day,
+    Golden,
+    Dusk,
+}
+
+#[derive(Clone, Debug)]
+pub struct SceneMood {
+    pub phase: DayPhase,
+    pub kind: WeatherKind,
+    pub is_day: bool,
+    pub is_night: bool,
+    pub is_rainy: bool,
+    pub is_storm: bool,
+    pub is_fog: bool,
+    pub is_cloudy: bool,
+    pub is_clear: bool,
+    pub cloudiness: f32,
+    pub rain_amt: f32,
+    pub sky_top: Rgba,
+    pub sky_mid: Rgba,
+    pub sky_bot: Rgba,
+    pub horizon_glow: Rgba,
+    pub ground: Rgba,
+    pub ground_hi: Rgba,
+    pub silhouette: Rgba,
+    pub accent: Rgba,
+    pub condition: String,
+    pub temperature_text: String,
+    pub place: String,
+    pub ok: bool,
+    pub sun_x: f32,
+    pub moon_phase: f32,
+    pub hour: f32,
+    pub day_k: f32,
+    pub lights_k: f32,
+    pub stars_k: f32,
+    pub warm_k: f32,
+    pub sun_t: f32,
+    pub moon_t: f32,
+    pub is_snow: bool,
+    pub snow_amt: f32,
+    pub season: SeasonId,
+    pub snow_cover: f32,
+}
+
+pub const SUN_RISE: f32 = 5.5;
+pub const SUN_SET: f32 = 18.5;
+pub const FIXED_DAY_FROM: f32 = 10.5;
+pub const FIXED_DAY_TO: f32 = 12.0;
+pub const FIXED_NIGHT_FROM: f32 = 23.5;
+pub const FIXED_NIGHT_TO: f32 = 23.98;
+pub const FIXED_DRIFT_MINUTES: f64 = 30.0;
+
+pub fn virtual_hour(cfg: &AppConfig, local: CivilTime, hour_override: Option<f32>) -> f32 {
+    if let Some(ho) = hour_override {
+        return ho.rem_euclid(24.0);
+    }
+    if cfg.time_mode == "day" || cfg.time_mode == "night" {
+        let period = FIXED_DRIFT_MINUTES * 60.0;
+        let secs = local.unix_seconds();
+        let frac = secs.rem_euclid(period) / period;
+        let pp = (0.5 - 0.5 * (2.0 * std::f64::consts::PI * frac).cos()) as f32;
+        return if cfg.time_mode == "day" {
+            FIXED_DAY_FROM + (FIXED_DAY_TO - FIXED_DAY_FROM) * pp
+        } else {
+            FIXED_NIGHT_FROM + (FIXED_NIGHT_TO - FIXED_NIGHT_FROM) * pp
+        };
+    }
+    if cfg.time_mode == "cycle" {
+        let period = cycle_period_seconds(cfg);
+        let secs = local.unix_seconds() + cfg.day_cycle_offset_hours as f64 / 24.0 * period;
+        let frac = secs.rem_euclid(period) / period;
+        return (frac * 24.0) as f32;
+    }
+    local.hour_f()
+}
+
+pub fn cycle_period_seconds(cfg: &AppConfig) -> f64 {
+    let m = if cfg.day_cycle_minutes.is_finite() && cfg.day_cycle_minutes > 0.0 {
+        cfg.day_cycle_minutes
+    } else {
+        30.0
+    };
+    m.clamp(crate::config::MIN_DAY_CYCLE_MINUTES, crate::config::MAX_DAY_CYCLE_MINUTES) as f64 * 60.0
+}
+
+/// Change the cycle length without the sky jumping.
+pub fn set_cycle_minutes(cfg: &mut AppConfig, minutes: f32, now: CivilTime) {
+    let before = virtual_hour_cycle(cfg, now);
+    cfg.day_cycle_minutes = minutes;
+    cfg.normalize();
+    let period = cycle_period_seconds(cfg);
+    let secs = now.unix_seconds();
+    let base = secs.rem_euclid(period) / period;
+    let off = (before as f64 / 24.0 - base) * 24.0;
+    cfg.day_cycle_offset_hours = off.rem_euclid(24.0) as f32;
+}
+
+fn virtual_hour_cycle(cfg: &AppConfig, local: CivilTime) -> f32 {
+    let period = cycle_period_seconds(cfg);
+    let secs = local.unix_seconds() + cfg.day_cycle_offset_hours as f64 / 24.0 * period;
+    (secs.rem_euclid(period) / period * 24.0) as f32
+}
+
+pub fn phase_at_hour(h: f32) -> DayPhase {
+    if h < 5.0 || h >= 19.5 {
+        DayPhase::Night
+    } else if h < 7.0 {
+        DayPhase::Dawn
+    } else if h < 16.5 {
+        DayPhase::Day
+    } else if h < 18.2 {
+        DayPhase::Golden
+    } else {
+        DayPhase::Dusk
+    }
+}
+
+pub fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn bump(h: f32, c: f32, w: f32) -> f32 {
+    let d = (h - c) / w;
+    (-d * d).exp()
+}
+
+fn c(r: u8, g: u8, b: u8) -> Rgba {
+    Rgba::rgb(r, g, b)
+}
+
+struct Key {
+    h: f32,
+    p: [Rgba; 8],
+}
+
+fn key(h: f32, v: [u8; 24]) -> Key {
+    let mut p = [Rgba::rgb(0, 0, 0); 8];
+    for i in 0..8 {
+        p[i] = Rgba::rgb(v[i * 3], v[i * 3 + 1], v[i * 3 + 2]);
+    }
+    Key { h, p }
+}
+
+fn keys() -> [Key; 13] {
+    [
+        key(0.0, [6, 8, 22, 14, 18, 40, 24, 30, 56, 80, 90, 130, 8, 10, 18, 22, 26, 40, 4, 6, 12, 230, 226, 200]),
+        key(4.4, [8, 10, 28, 18, 22, 48, 30, 36, 66, 90, 100, 140, 10, 12, 20, 24, 28, 42, 5, 7, 14, 230, 226, 200]),
+        key(5.3, [30, 30, 74, 72, 60, 112, 150, 100, 122, 255, 150, 120, 20, 18, 30, 44, 36, 48, 14, 12, 22, 255, 180, 120]),
+        key(6.1, [140, 110, 155, 232, 170, 150, 255, 214, 180, 255, 190, 140, 62, 48, 52, 96, 70, 64, 44, 32, 40, 255, 186, 120]),
+        key(7.3, [72, 138, 210, 142, 192, 232, 232, 226, 208, 255, 226, 170, 44, 56, 44, 70, 88, 58, 30, 36, 34, 255, 214, 130]),
+        key(9.0, [62, 132, 210, 118, 186, 232, 196, 226, 245, 255, 236, 170, 46, 58, 44, 72, 92, 58, 28, 36, 32, 255, 220, 120]),
+        key(12.5, [48, 124, 216, 108, 184, 242, 200, 232, 252, 255, 244, 200, 48, 62, 44, 76, 98, 60, 28, 38, 32, 255, 224, 130]),
+        key(15.6, [62, 132, 210, 118, 186, 232, 196, 226, 245, 255, 236, 170, 46, 58, 44, 72, 92, 58, 28, 36, 32, 255, 220, 120]),
+        key(17.0, [168, 72, 58, 232, 122, 58, 255, 188, 110, 255, 200, 110, 52, 32, 30, 92, 52, 36, 38, 22, 26, 255, 196, 110]),
+        key(18.1, [70, 42, 92, 196, 92, 82, 255, 160, 100, 255, 150, 90, 36, 22, 28, 70, 40, 40, 24, 14, 22, 255, 170, 100]),
+        key(19.0, [28, 24, 62, 74, 48, 96, 176, 86, 78, 255, 140, 90, 22, 18, 28, 48, 32, 42, 12, 10, 20, 255, 176, 110]),
+        key(20.0, [8, 10, 26, 16, 20, 44, 28, 34, 62, 84, 94, 134, 9, 11, 19, 22, 26, 40, 4, 6, 12, 230, 226, 200]),
+        key(24.0, [6, 8, 22, 14, 18, 40, 24, 30, 56, 80, 90, 130, 8, 10, 18, 22, 26, 40, 4, 6, 12, 230, 226, 200]),
+    ]
+}
+
+pub fn palette_at(mut h: f32) -> [Rgba; 8] {
+    h = h.rem_euclid(24.0);
+    let keys = keys();
+    for i in 0..keys.len() - 1 {
+        let h0 = keys[i].h;
+        let h1 = keys[i + 1].h;
+        if h < h0 || h > h1 {
+            continue;
+        }
+        let t = smoothstep(0.0, 1.0, (h - h0) / (h1 - h0).max(0.001));
+        let mut r = keys[i].p;
+        for k in 0..8 {
+            r[k] = keys[i].p[k].mix(keys[i + 1].p[k], t);
+        }
+        return r;
+    }
+    keys[0].p
+}
+
+pub fn sun_arc_t(h: f32) -> f32 {
+    (h - SUN_RISE) / (SUN_SET - SUN_RISE)
+}
+
+pub fn moon_arc_t(h: f32) -> f32 {
+    let span = 24.0 - (SUN_SET - SUN_RISE);
+    let mut d = h - SUN_SET;
+    if d < -(SUN_SET - SUN_RISE) / 2.0 {
+        d += 24.0;
+    }
+    d / span
+}
+
+pub fn moon_amount(local: CivilTime) -> f32 {
+    let origin = CivilTime::new(2026, 11, 9, 0, 0, 0);
+    let days = (days_date(local) - days_date(origin)) as f64;
+    let phase = days.rem_euclid(29.53);
+    (0.5 - 0.5 * (phase / 29.53 * std::f64::consts::PI * 2.0).cos()) as f32
+}
+
+fn days_date(t: CivilTime) -> i64 {
+    crate::time::days_from_civil(t.year, t.month, t.day)
+}
+
+pub fn short_place(name: Option<&str>) -> String {
+    let Some(name) = name else { return "Bà Rịa".into() };
+    if name.trim().is_empty() {
+        return "Bà Rịa".into();
+    }
+    let mut n = name.trim().to_string();
+    let f = crate::regions::fold(&n);
+    if f.contains("ho chi minh") || f.contains("saigon") {
+        return "TP.HCM".into();
+    }
+    if f.contains("ba ria") {
+        return "Bà Rịa".into();
+    }
+    if f.contains("vung tau") {
+        return "Vũng Tàu".into();
+    }
+    if f.contains("ha noi") || f.contains("hanoi") {
+        return "Hà Nội".into();
+    }
+    if f.contains("da nang") {
+        return "Đà Nẵng".into();
+    }
+    if f.contains("hoi an") {
+        return "Hội An".into();
+    }
+    if n.to_ascii_lowercase().starts_with("thanh pho ") {
+        n = n["Thanh Pho ".len()..].trim().to_string();
+    }
+    let lower = n.to_lowercase();
+    if lower.starts_with("thành phố ") {
+        n = n["Thành phố ".len()..].trim().to_string();
+    }
+    if let Some(comma) = n.find(',') {
+        if comma > 0 {
+            n = n[..comma].trim().to_string();
+        }
+    }
+    if n.chars().count() > 18 {
+        let s: String = n.chars().take(18).collect();
+        format!("{s}…")
+    } else {
+        n
+    }
+}
+
+pub struct ComposeInput<'a> {
+    pub cfg: &'a AppConfig,
+    pub local: CivilTime,
+    pub hour_override: Option<f32>,
+    pub live: Option<&'a WeatherSnapshot>,
+    /// Resolved season id (spring/summer/autumn/winter), not "cycle"/"real".
+    pub season: SeasonId,
+    /// Effective weather preview, including a random pick when one exists.
+    pub weather_preview: &'a str,
+}
+
+pub fn compose(input: ComposeInput<'_>) -> SceneMood {
+    let cfg = input.cfg;
+    let mut preview = normalize_weather_preview(input.weather_preview);
+    if input.weather_preview == WEATHER_RANDOM {
+        preview = WEATHER_RANDOM.into();
+    }
+    // normalize_weather_preview maps unknown to live, and "random" stays random.
+    let season = input.season;
+    let mut hour = virtual_hour(cfg, input.local, input.hour_override);
+    if matches!(preview.as_str(), "night")
+        && cfg.time_mode == "real"
+        && input.hour_override.is_none()
+        && hour > 5.0
+        && hour < 19.5
+    {
+        hour = 0.5;
+    }
+    let mut phase = phase_at_hour(hour);
+    let cycle = cfg.time_mode == "cycle" || cfg.time_mode == "day" || cfg.time_mode == "night" || input.hour_override.is_some();
+    let live = input.live.filter(|w| w.ok);
+    let mut kind = live.map(|w| w.kind()).unwrap_or(WeatherKind::Cloudy);
+    let mut is_day = matches!(phase, DayPhase::Day | DayPhase::Dawn | DayPhase::Golden);
+    let mut cloud = live.map(|w| (w.cloud_cover / 100.0).clamp(0.0, 1.0)).unwrap_or(0.55);
+    let mut rain = 0.0;
+    if let Some(w) = live {
+        rain = match kind {
+            WeatherKind::Storm => 1.0,
+            WeatherKind::Rain => 0.7,
+            _ => (w.precipitation / 6.0).clamp(0.0, 1.0),
+        };
+    }
+    let mut snow = live
+        .filter(|_| kind == WeatherKind::Snow)
+        .map(|w| snow_amount(w.weather_code))
+        .unwrap_or(0.0);
+    let mut cond = live.map(|w| w.condition()).unwrap_or_else(|| "…".into());
+    let temp = live
+        .map(|w| w.temperature_text(cfg.weather_units == "fahrenheit"))
+        .unwrap_or_else(|| "—".into());
+    let place = short_place(live.map(|w| w.location_name.as_str()));
+
+    match preview.as_str() {
+        "sunny" => {
+            kind = WeatherKind::Clear;
+            cloud = 0.12;
+            rain = 0.0;
+            cond = crate::i18n::text("Weather.sunny");
+        }
+        "cloudy" => {
+            kind = WeatherKind::Cloudy;
+            cloud = 0.85;
+            rain = 0.0;
+            cond = crate::i18n::text("Weather.cloudy");
+        }
+        "rain" => {
+            kind = WeatherKind::Rain;
+            cloud = 0.9;
+            rain = 0.85;
+            cond = crate::i18n::text("Weather.rain");
+        }
+        "storm" => {
+            kind = WeatherKind::Storm;
+            cloud = 1.0;
+            rain = 1.0;
+            cond = crate::i18n::text("Weather.storm");
+        }
+        "snow" => {
+            kind = WeatherKind::Snow;
+            cloud = 0.85;
+            rain = 0.0;
+            snow = 0.75;
+            cond = crate::i18n::text("Weather.snow");
+        }
+        "night" => {
+            kind = WeatherKind::Clear;
+            cloud = 0.15;
+            rain = 0.0;
+            cond = crate::i18n::text("Weather.night");
+        }
+        _ => {
+            if kind == WeatherKind::Night {
+                kind = WeatherKind::Clear;
+            }
+            if !cycle {
+                if let Some(w) = live {
+                    if !w.is_day && phase == DayPhase::Day {
+                        phase = DayPhase::Dusk;
+                    }
+                }
+            }
+        }
+    }
+
+    let pal = palette_at(hour);
+    let mut top = pal[0];
+    let mut mid = pal[1];
+    let mut bot = pal[2];
+    let mut glow = pal[3];
+    let mut ground = pal[4];
+    let mut ground_hi = pal[5];
+    let mut sil = pal[6];
+    let accent = pal[7];
+
+    if kind == WeatherKind::Snow {
+        let dk = smoothstep(5.2, 7.0, hour) * (1.0 - smoothstep(17.6, 19.4, hour));
+        let wk = bump(hour, 6.1, 0.9).max(bump(hour, 17.7, 0.9));
+        let s_top = c(16, 20, 48).mix(c(98, 118, 144), dk);
+        let s_mid = c(28, 34, 72).mix(c(122, 140, 162), dk);
+        let s_bot = c(48, 56, 98).mix(c(150, 166, 186), dk);
+        top = top.mix(s_top, 0.8);
+        mid = mid.mix(s_mid, 0.82);
+        bot = bot.mix(s_bot, 0.85);
+        mid = mid.mix(c(168, 140, 170), 0.35 * wk);
+        bot = bot.mix(c(212, 166, 186), 0.5 * wk);
+        glow = glow.mix(c(150, 170, 230).mix(c(236, 214, 226), dk.max(wk)), 0.55);
+        ground_hi = c(70, 80, 116).mix(c(160, 172, 190), dk);
+        ground = c(40, 46, 76).mix(c(116, 128, 148), dk);
+        ground_hi = ground_hi.mix(c(196, 160, 180), 0.3 * wk);
+        sil = sil.mix(c(34, 40, 62), 0.35);
+    } else if matches!(kind, WeatherKind::Cloudy | WeatherKind::Rain | WeatherKind::Storm | WeatherKind::Fog) {
+        let k = match kind {
+            WeatherKind::Storm => 0.72,
+            WeatherKind::Fog => 0.45,
+            _ => 0.50,
+        };
+        top = top.mix(c(70, 80, 96), k);
+        mid = mid.mix(c(110, 118, 128), k);
+        bot = bot.mix(c(150, 156, 164), k * 0.8);
+        glow = glow.mix(c(180, 186, 196), 0.4);
+        if kind == WeatherKind::Storm {
+            top = top.mix(c(24, 28, 40), 0.45);
+            mid = mid.mix(c(40, 48, 64), 0.4);
+            bot = bot.mix(c(58, 64, 78), 0.35);
+        }
+        if kind == WeatherKind::Fog {
+            mid = mid.mix(c(190, 196, 202), 0.5);
+            bot = bot.mix(c(210, 214, 216), 0.55);
+        }
+    }
+
+    {
+        let dk_s = smoothstep(5.2, 7.0, hour) * (1.0 - smoothstep(17.6, 19.4, hour));
+        let k = 0.3 + 0.7 * dk_s;
+        match season {
+            SeasonId::Spring => {
+                top = top.mix(c(112, 168, 220), 0.10 * k);
+                bot = bot.mix(c(250, 204, 220), 0.16 * k);
+                glow = glow.mix(c(255, 196, 214), 0.3 * k);
+                ground = ground.mix(c(84, 146, 84), 0.26 * k);
+                ground_hi = ground_hi.mix(c(128, 198, 112), 0.24 * k);
+            }
+            SeasonId::Autumn => {
+                mid = mid.mix(c(216, 152, 86), 0.18 * k);
+                bot = bot.mix(c(238, 162, 88), 0.24 * k);
+                glow = glow.mix(c(255, 168, 78), 0.38 * k);
+                ground = ground.mix(c(148, 94, 46), 0.34 * k);
+                ground_hi = ground_hi.mix(c(198, 134, 64), 0.32 * k);
+                sil = sil.mix(c(58, 40, 30), 0.10);
+            }
+            SeasonId::Winter if kind != WeatherKind::Snow => {
+                top = top.mix(c(94, 114, 152), 0.24 * k);
+                mid = mid.mix(c(138, 156, 186), 0.24 * k);
+                bot = bot.mix(c(178, 192, 212), 0.26 * k);
+                glow = glow.mix(c(190, 206, 238), 0.3 * k);
+                ground = ground.mix(c(126, 138, 160), 0.38 * k);
+                ground_hi = ground_hi.mix(c(172, 184, 204), 0.34 * k);
+            }
+            _ => {}
+        }
+    }
+
+    if matches!(phase, DayPhase::Night | DayPhase::Dusk) {
+        is_day = false;
+    }
+    let cloudiness = match kind {
+        WeatherKind::Clear | WeatherKind::Night => cloud.min(0.25),
+        WeatherKind::Cloudy => cloud.max(0.65),
+        WeatherKind::Fog => 0.8,
+        WeatherKind::Rain | WeatherKind::Storm => cloud.max(0.8),
+        WeatherKind::Snow => cloud.max(0.7),
+    };
+    let rain_amt = match kind {
+        WeatherKind::Storm => 1.0,
+        WeatherKind::Rain => rain.max(0.55),
+        _ => 0.0,
+    };
+    let day_k = smoothstep(5.2, 7.0, hour) * (1.0 - smoothstep(17.6, 19.4, hour));
+    let mut lights_k = (1.0 - smoothstep(5.6, 6.9, hour)).max(smoothstep(17.3, 18.8, hour));
+    lights_k = match kind {
+        WeatherKind::Storm => lights_k.max(0.6),
+        WeatherKind::Rain | WeatherKind::Fog => lights_k.max(0.3),
+        WeatherKind::Snow => lights_k.max(0.25),
+        _ => lights_k,
+    };
+    let stars_k = (1.0 - smoothstep(4.6, 5.9, hour)).max(smoothstep(18.7, 19.9, hour));
+    let warm_k = bump(hour, 6.1, 0.9).max(bump(hour, 17.7, 0.9));
+    let sun_t = sun_arc_t(hour);
+    let moon_t = moon_arc_t(hour);
+    let body_x = if (0.0..=1.0).contains(&sun_t) { sun_t } else { moon_t.clamp(0.0, 1.0) };
+    let snow_amt = if kind == WeatherKind::Snow { if snow <= 0.0 { 0.7 } else { snow }.clamp(0.0, 1.0) } else { 0.0 };
+    let snow_cover = if kind == WeatherKind::Snow {
+        snow_amt
+    } else if season == SeasonId::Winter {
+        0.34
+    } else {
+        0.0
+    };
+    let is_night = matches!(phase, DayPhase::Night) || (phase == DayPhase::Dusk && !is_day);
+    SceneMood {
+        phase,
+        kind,
+        is_day,
+        is_night,
+        is_rainy: matches!(kind, WeatherKind::Rain | WeatherKind::Storm),
+        is_storm: kind == WeatherKind::Storm,
+        is_fog: kind == WeatherKind::Fog,
+        is_cloudy: matches!(kind, WeatherKind::Cloudy | WeatherKind::Fog | WeatherKind::Storm | WeatherKind::Rain),
+        is_clear: matches!(kind, WeatherKind::Clear | WeatherKind::Night),
+        cloudiness,
+        rain_amt,
+        sky_top: top,
+        sky_mid: mid,
+        sky_bot: bot,
+        horizon_glow: glow,
+        ground,
+        ground_hi,
+        silhouette: sil,
+        accent,
+        condition: cond,
+        temperature_text: temp,
+        place,
+        ok: live.is_some() || preview != "live",
+        sun_x: 0.03 + 0.94 * body_x,
+        moon_phase: moon_amount(input.local),
+        hour,
+        day_k,
+        lights_k,
+        stars_k,
+        warm_k,
+        sun_t,
+        moon_t,
+        is_snow: kind == WeatherKind::Snow,
+        snow_amt,
+        season,
+        snow_cover,
+    }
+}
+
+pub fn arc_screen(t: f32, width: f32, horizon: f32) -> (f32, f32) {
+    let x = t.clamp(0.0, 1.0) * width;
+    let rise = (t.clamp(0.0, 1.0) * std::f32::consts::PI).sin();
+    let y = horizon - rise * (horizon * 0.82);
+    (x, y)
+}

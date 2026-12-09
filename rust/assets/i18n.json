@@ -1,0 +1,1040 @@
+{
+  "StatusOn": [
+    "Đang bật",
+    "On",
+    "オン",
+    "已开启"
+  ],
+  "StatusOff": [
+    "Đang tắt",
+    "Off",
+    "オフ",
+    "已关闭"
+  ],
+  "StatusSafe": [
+    "Đang bật · Chế độ an toàn",
+    "On · Safe mode",
+    "オン · セーフ モード",
+    "已开启 · 安全模式"
+  ],
+  "StatusLine": [
+    "● {0}  ·  {1} bật/tắt",
+    "● {0}  ·  {1} to toggle",
+    "● {0}  ·  {1} でオン/オフ",
+    "● {0}  ·  {1} 开关"
+  ],
+  "Unsaved": [
+    "● Chưa lưu",
+    "● Unsaved",
+    "● 未保存",
+    "● 未保存"
+  ],
+  "Saved": [
+    "✓ Đã lưu",
+    "✓ Saved",
+    "✓ 保存済み",
+    "✓ 已保存"
+  ],
+  "HotkeyActive": [
+    "✓ đang dùng",
+    "✓ active",
+    "✓ 使用中",
+    "✓ 已启用"
+  ],
+  "HotkeyTaken": [
+    "⚠ bị app khác chiếm",
+    "⚠ in use elsewhere",
+    "⚠ 他のアプリが使用中",
+    "⚠ 已被其他应用占用"
+  ],
+  "InfoTitle": [
+    "Thông tin cảnh vật & vị trí",
+    "Scene & location",
+    "風景と現在地",
+    "场景与位置"
+  ],
+  "WeatherTitle": [
+    "Thời tiết",
+    "Weather",
+    "天気",
+    "天气"
+  ],
+  "SeasonTitle": [
+    "Mùa",
+    "Season",
+    "季節",
+    "季节"
+  ],
+  "SceneryTitle": [
+    "Khung cảnh",
+    "Scenery",
+    "風景",
+    "景观"
+  ],
+  "SoundTitle": [
+    "Âm thanh nền",
+    "Ambient sound",
+    "環境音",
+    "环境音"
+  ],
+  "SettingsTitle": [
+    "Cài đặt",
+    "Settings",
+    "設定",
+    "设置"
+  ],
+  "SystemTitle": [
+    "Hệ thống",
+    "System",
+    "システム",
+    "系统"
+  ],
+  "UpdateTitle": [
+    "Cập nhật",
+    "Updates",
+    "アップデート",
+    "更新"
+  ],
+  "RowLocation": [
+    "Vị trí",
+    "Location",
+    "現在地",
+    "位置"
+  ],
+  "RowLiveWeather": [
+    "Thời tiết thực",
+    "Live weather",
+    "現在の天気",
+    "实时天气"
+  ],
+  "RowRegion": [
+    "Khu vực",
+    "Region",
+    "地域",
+    "地区"
+  ],
+  "RowWeather": [
+    "Thời tiết",
+    "Weather",
+    "天気",
+    "天气"
+  ],
+  "RowChangeEvery": [
+    "Đổi sau mỗi",
+    "Change every",
+    "切り替え間隔",
+    "切换间隔"
+  ],
+  "RowWeatherEffects": [
+    "Hiệu ứng thời tiết",
+    "Weather effects",
+    "天気エフェクト",
+    "天气效果"
+  ],
+  "RowSeason": [
+    "Mùa",
+    "Season",
+    "季節",
+    "季节"
+  ],
+  "RowSeasonLength": [
+    "Mỗi mùa kéo dài",
+    "Each season lasts",
+    "季節の長さ",
+    "每季时长"
+  ],
+  "RowDayNight": [
+    "Ngày & đêm",
+    "Day & night",
+    "昼と夜",
+    "昼夜"
+  ],
+  "RowCycleLength": [
+    "Độ dài chu kỳ",
+    "Cycle length",
+    "周期の長さ",
+    "周期时长"
+  ],
+  "RowTrain": [
+    "Tàu hỏa",
+    "Train",
+    "電車",
+    "火车"
+  ],
+  "RowPlane": [
+    "Máy bay",
+    "Airplane",
+    "飛行機",
+    "飞机"
+  ],
+  "RowVehicles": [
+    "Phương tiện",
+    "Vehicles",
+    "乗り物",
+    "交通工具"
+  ],
+  "RowBackground": [
+    "Chi tiết nền",
+    "Background details",
+    "背景の演出",
+    "背景细节"
+  ],
+  "RowPadding": [
+    "Vùng đệm xám",
+    "Gray padding",
+    "グレーの余白",
+    "灰色衬底"
+  ],
+  "RowMasterVolume": [
+    "Âm lượng tổng",
+    "Master volume",
+    "マスター音量",
+    "总音量"
+  ],
+  "RowMix": [
+    "Phối âm",
+    "Mix",
+    "ミックス",
+    "混音"
+  ],
+  "RowHotkey": [
+    "Phím tắt bật/tắt",
+    "On/off hotkey",
+    "オン/オフのキー",
+    "开关快捷键"
+  ],
+  "RowLanguage": [
+    "Ngôn ngữ",
+    "Language",
+    "言語",
+    "语言"
+  ],
+  "UnitMinutes": [
+    "phút",
+    "min",
+    "分",
+    "分钟"
+  ],
+  "UnitMinPerDay": [
+    "phút / ngày",
+    "min / day",
+    "分 / 日",
+    "分钟 / 天"
+  ],
+  "UnitMinPerRun": [
+    "phút / vòng",
+    "min / run",
+    "分 / 回",
+    "分钟 / 趟"
+  ],
+  "CheckOn": [
+    "Bật",
+    "On",
+    "オン",
+    "开启"
+  ],
+  "CheckWeatherEffects": [
+    "Mưa, tuyết, sấm chớp",
+    "Rain, snow, lightning",
+    "雨、雪、雷",
+    "雨、雪、雷电"
+  ],
+  "CheckVehicles": [
+    "Xe, thuyền theo khu vực",
+    "Local cars and boats",
+    "地域の車と船",
+    "当地车辆与船只"
+  ],
+  "CheckAmbient": [
+    "Chim, đèn phố, đom đóm",
+    "Birds, lamps, fireflies",
+    "鳥、街灯、ホタル",
+    "飞鸟、路灯、萤火虫"
+  ],
+  "CheckPadding": [
+    "Hiện quanh icon ứng dụng",
+    "Show around app icons",
+    "アプリ アイコンの周りに表示",
+    "在应用图标周围显示"
+  ],
+  "CheckAutoMix": [
+    "Tự phối theo cảnh",
+    "Auto-mix by scene",
+    "シーンに合わせて自動ミックス",
+    "随场景自动混音"
+  ],
+  "CheckAutostart": [
+    "Khởi động cùng Windows",
+    "Start with Windows",
+    "Windows の起動時に開始",
+    "随 Windows 启动"
+  ],
+  "CheckAutoUpdate": [
+    "Tự động kiểm tra và cập nhật khi mở app",
+    "Check for and install updates when the app opens",
+    "起動時にアップデートを確認してインストール",
+    "打开应用时自动检查并安装更新"
+  ],
+  "CheckStartMinimized": [
+    "Mở ẩn xuống khay (không hiện cửa sổ này)",
+    "Start in the tray (don't show this window)",
+    "トレイで起動（このウィンドウを表示しない）",
+    "启动时隐藏到托盘（不显示此窗口）"
+  ],
+  "ButtonRemix": [
+    "Phối lại theo cảnh",
+    "Back to scene mix",
+    "シーンに合わせ直す",
+    "按场景重新混音"
+  ],
+  "ButtonUpdate": [
+    "Kiểm tra & cập nhật",
+    "Check & update",
+    "確認して更新",
+    "检查并更新"
+  ],
+  "ButtonSave": [
+    "Lưu cấu hình",
+    "Save settings",
+    "設定を保存",
+    "保存设置"
+  ],
+  "ButtonClose": [
+    "Đóng (Ẩn xuống khay)",
+    "Close (hide to tray)",
+    "閉じる（トレイに格納）",
+    "关闭（隐藏到托盘）"
+  ],
+  "ButtonExit": [
+    "Kết thúc (Thoát)",
+    "Quit",
+    "終了",
+    "退出"
+  ],
+  "AutoSuffix": [
+    " · tự phối",
+    " · auto",
+    " · 自動",
+    " · 自动"
+  ],
+  "SoundHint": [
+    "Âm lượng tổng mặc định là 0 (im lặng) và chỉ bạn chỉnh. Khi bật Tự phối theo cảnh, từng hiệu ứng tự đặt mức chuẩn theo khu vực, thời tiết, mùa và giờ trong ngày; kéo một thanh thì hiệu ứng đó giữ mức bạn chọn.",
+    "The master volume starts at 0 (silent) and only you change it. With Auto-mix by scene on, each effect sets a standard level for the region, weather, season and time of day; drag a slider and that effect keeps the level you chose.",
+    "マスター音量は初期値 0（無音）で、変更できるのはあなただけです。「シーンに合わせて自動ミックス」をオンにすると、各エフェクトが地域・天気・季節・時間帯に合った標準の音量になります。スライダーを動かしたエフェクトは、選んだ音量のままになります。",
+    "总音量默认为 0（静音），只有你可以调整。开启“随场景自动混音”后，每个效果会根据地区、天气、季节和时段自动设为标准音量；拖动某个滑块后，该效果将保持你选择的音量。"
+  ],
+  "CurrentVersion": [
+    "Phiên bản hiện tại: v{0}",
+    "Current version: v{0}",
+    "現在のバージョン: v{0}",
+    "当前版本：v{0}"
+  ],
+  "StoreUpdates": [
+    "Cập nhật tự động qua Microsoft Store",
+    "Updated automatically through the Microsoft Store",
+    "Microsoft Store から自動で更新",
+    "通过 Microsoft Store 自动更新"
+  ],
+  "StoreWillInstall": [
+    "Windows sẽ cài bản mới khi có trên Store.",
+    "Windows installs new versions once they reach the Store.",
+    "新しいバージョンが Store に公開されると Windows がインストールします。",
+    "新版本在 Store 上架后，Windows 会自动安装。"
+  ],
+  "NotChecked": [
+    "Chưa kiểm tra.",
+    "Not checked yet.",
+    "まだ確認していません。",
+    "尚未检查。"
+  ],
+  "AutostartFailed": [
+    "Không ghi được khóa khởi động: {0}",
+    "Couldn't change the startup setting: {0}",
+    "スタートアップの設定を変更できませんでした: {0}",
+    "无法更改开机启动设置：{0}"
+  ],
+  "UnsavedPrompt": [
+    "Bạn có thay đổi chưa lưu.\n\n• Có — lưu vào cấu hình\n• Không — bỏ thay đổi (trở về cấu hình đã lưu)\n• Hủy — tiếp tục chỉnh sửa",
+    "You have unsaved changes.\n\n• Yes — save them\n• No — discard them (back to the saved settings)\n• Cancel — keep editing",
+    "保存していない変更があります。\n\n• はい — 設定に保存する\n• いいえ — 変更を破棄する（保存済みの設定に戻す）\n• キャンセル — 編集を続ける",
+    "你有未保存的更改。\n\n• 是 — 保存到设置\n• 否 — 放弃更改（恢复已保存的设置）\n• 取消 — 继续编辑"
+  ],
+  "NoLocation": [
+    "Chưa xác định vị trí",
+    "Location unknown",
+    "現在地が不明",
+    "位置未知"
+  ],
+  "NoData": [
+    "chưa có dữ liệu",
+    "no data yet",
+    "データなし",
+    "暂无数据"
+  ],
+  "SuffixCycle": [
+    " (tự đổi)",
+    " (rotating)",
+    "（自動切り替え）",
+    "（自动轮换）"
+  ],
+  "SuffixReal": [
+    " (thực tế)",
+    " (real)",
+    "（実際）",
+    "（实际）"
+  ],
+  "SuffixRandom": [
+    " (ngẫu nhiên)",
+    " (random)",
+    "（ランダム）",
+    "（随机）"
+  ],
+  "LiveWeatherOf": [
+    "Thực tế ({0})",
+    "Live ({0})",
+    "実際の天気（{0}）",
+    "实时（{0}）"
+  ],
+  "InfoLine1": [
+    "Vị trí: {0}  ·  {1}  ·  {2}",
+    "Location: {0}  ·  {1}  ·  {2}",
+    "現在地: {0}  ·  {1}  ·  {2}",
+    "位置：{0}  ·  {1}  ·  {2}"
+  ],
+  "InfoLine2": [
+    "Cảnh vật: {0}  ·  {1}  ·  Đang hiển thị: {2}",
+    "Scene: {0}  ·  {1}  ·  Showing: {2}",
+    "風景: {0}  ·  {1}  ·  表示中: {2}",
+    "场景：{0}  ·  {1}  ·  正在显示：{2}"
+  ],
+  "Seconds": [
+    "{0} giây",
+    "{0} s",
+    "{0} 秒",
+    "{0} 秒"
+  ],
+  "Minutes": [
+    "{0} phút",
+    "{0} min",
+    "{0} 分",
+    "{0} 分钟"
+  ],
+  "TrayOpen": [
+    "Mở bảng điều khiển",
+    "Open control panel",
+    "コントロール パネルを開く",
+    "打开控制面板"
+  ],
+  "TrayScene": [
+    "Hoạt ảnh",
+    "Animations",
+    "アニメーション",
+    "动画"
+  ],
+  "TrayTime": [
+    "Ngày & đêm (mặt trời / mặt trăng)",
+    "Day & night (sun / moon)",
+    "昼と夜（太陽 / 月）",
+    "昼夜（太阳 / 月亮）"
+  ],
+  "TraySeason": [
+    "Mùa",
+    "Season",
+    "季節",
+    "季节"
+  ],
+  "TrayRegion": [
+    "Khu vực & Cảnh vật",
+    "Region & scenery",
+    "地域と風景",
+    "地区与景观"
+  ],
+  "TrayPreview": [
+    "Xem trước thời tiết",
+    "Preview weather",
+    "天気のプレビュー",
+    "预览天气"
+  ],
+  "TrayRefresh": [
+    "Làm mới thời tiết & vị trí",
+    "Refresh weather & location",
+    "天気と現在地を更新",
+    "刷新天气与位置"
+  ],
+  "TrayReload": [
+    "Tải lại cấu hình",
+    "Reload settings",
+    "設定を再読み込み",
+    "重新加载设置"
+  ],
+  "TrayTrain": [
+    "Tàu hỏa ({0} phút/lượt)",
+    "Train ({0} min/run)",
+    "電車（{0} 分/回）",
+    "火车（{0} 分钟/趟）"
+  ],
+  "TrayPlane": [
+    "Máy bay ({0} phút/lượt)",
+    "Airplane ({0} min/flight)",
+    "飛行機（{0} 分/便）",
+    "飞机（{0} 分钟/班）"
+  ],
+  "TrayTraffic": [
+    "Giao thông đặc trưng khu vực",
+    "Local traffic of the region",
+    "地域ならではの交通",
+    "当地特色交通"
+  ],
+  "TrayAmbient": [
+    "Chim, đèn phố, cánh hoa",
+    "Birds, street lights, petals",
+    "鳥、街灯、花びら",
+    "飞鸟、路灯、花瓣"
+  ],
+  "TrayWeatherEffects": [
+    "Hiệu ứng thời tiết (mưa, mây, sấm, sương)",
+    "Weather effects (rain, clouds, thunder, fog)",
+    "天気エフェクト（雨、雲、雷、霧）",
+    "天气效果（雨、云、雷、雾）"
+  ],
+  "TrayContrastMenu": [
+    "Độ tương phản khay hệ thống",
+    "System tray contrast",
+    "システム トレイのコントラスト",
+    "系统托盘对比度"
+  ],
+  "TrayContrast.auto": [
+    "Chữ và biểu tượng trắng (mặc định)",
+    "White text and icons (default)",
+    "白い文字とアイコン (既定)",
+    "白色文字和图标（默认）"
+  ],
+  "TrayContrast.plate": [
+    "Giữ màu Windows, thêm nền tương phản",
+    "Keep Windows colours, add a contrast plate",
+    "Windows の色のまま、コントラスト プレートを追加",
+    "保留 Windows 颜色，添加对比底板"
+  ],
+  "TrayContrast.off": [
+    "Tắt (như Windows)",
+    "Off (as Windows draws it)",
+    "オフ (Windows のまま)",
+    "关闭（保持 Windows 原样）"
+  ],
+  "TrayIconPadding": [
+    "Vùng đệm xám quanh icon",
+    "Gray padding around icons",
+    "アイコンの周りのグレーの余白",
+    "图标周围的灰色衬底"
+  ],
+  "TrayTimeCycle": [
+    "Theo chu kỳ ({0}/ngày)",
+    "Cycle ({0}/day)",
+    "周期（{0}/日）",
+    "周期（{0}/天）"
+  ],
+  "TrayWeatherFollowsRegion": [
+    "Thời tiết theo khu vực đã chọn",
+    "Weather of the chosen region",
+    "選んだ地域の天気を使う",
+    "使用所选地区的天气"
+  ],
+  "TipOn": [
+    "BẬT",
+    "ON",
+    "オン",
+    "开"
+  ],
+  "TipOff": [
+    "TẮT",
+    "OFF",
+    "オフ",
+    "关"
+  ],
+  "BalloonUpdated": [
+    "Đã cập nhật lên Halcyon Taskbar v{0}",
+    "Updated to Halcyon Taskbar v{0}",
+    "Halcyon Taskbar v{0} に更新しました",
+    "已更新到 Halcyon Taskbar v{0}"
+  ],
+  "BalloonNewVersion": [
+    "Có bản mới Halcyon Taskbar v{0} — mở bảng điều khiển để cập nhật.",
+    "Halcyon Taskbar v{0} is available — open the control panel to update.",
+    "Halcyon Taskbar v{0} が公開されています。コントロール パネルから更新できます。",
+    "Halcyon Taskbar v{0} 已发布，请打开控制面板进行更新。"
+  ],
+  "BalloonStoreNoManual": [
+    "{0} — không cần kiểm tra thủ công.",
+    "{0} — no need to check by hand.",
+    "{0}。手動で確認する必要はありません。",
+    "{0}，无需手动检查。"
+  ],
+  "BalloonEffectOff": [
+    "Đã tắt hiệu ứng ({0})",
+    "Effects off ({0})",
+    "エフェクトをオフにしました（{0}）",
+    "已关闭效果（{0}）"
+  ],
+  "BalloonEffectOn": [
+    "Đã bật hiệu ứng ({0})",
+    "Effects on ({0})",
+    "エフェクトをオンにしました（{0}）",
+    "已开启效果（{0}）"
+  ],
+  "BalloonBadHotkey": [
+    "Không hiểu phím tắt '{0}'. Sửa hotkey trong config.json.",
+    "Unknown hotkey '{0}'. Fix \"hotkey\" in config.json.",
+    "ホットキー「{0}」を認識できません。config.json の hotkey を修正してください。",
+    "无法识别快捷键“{0}”。请在 config.json 中修改 hotkey。"
+  ],
+  "BalloonHotkeyFailed": [
+    "Không đăng ký được {0} (có thể đang dùng bởi app khác). Đổi hotkey trong config.json.",
+    "Couldn't register {0} (another app may be using it). Change \"hotkey\" in config.json.",
+    "{0} を登録できませんでした（他のアプリが使用している可能性があります）。config.json の hotkey を変更してください。",
+    "无法注册 {0}（可能已被其他应用占用）。请在 config.json 中更改 hotkey。"
+  ],
+  "BalloonReloaded": [
+    "Đã tải lại cấu hình.",
+    "Settings reloaded.",
+    "設定を再読み込みしました。",
+    "已重新加载设置。"
+  ],
+  "BalloonRestartExplorerOnce": [
+    "Hãy khởi động lại Windows Explorer hoặc đăng xuất một lần để nạp TaskbarTap mới: chữ và biểu tượng khay luôn trắng ở chế độ sáng, và taskbar trở lại đúng như cũ khi thoát app.",
+    "Restart Windows Explorer or sign out once so the new TaskbarTap loads: tray text and icons stay white in light mode, and the taskbar comes back exactly as it was when you quit.",
+    "新しい TaskbarTap を読み込むため、Windows エクスプローラーを一度再起動するか、サインアウトしてください。ライト モードでもトレイの文字とアイコンが白になり、終了時にタスクバーが元どおりに戻ります。",
+    "请重启一次 Windows 资源管理器或注销一次以加载新的 TaskbarTap：浅色模式下托盘文字和图标保持白色，退出时任务栏也会完全恢复原样。"
+  ],
+  "CrashMessage": [
+    "Halcyon Taskbar gặp lỗi và đã dừng.\n\n{0}\n\nXem log: %LOCALAPPDATA%\\AudioTaskbar\\app.log",
+    "Halcyon Taskbar ran into an error and stopped.\n\n{0}\n\nLog: %LOCALAPPDATA%\\AudioTaskbar\\app.log",
+    "Halcyon Taskbar でエラーが発生したため停止しました。\n\n{0}\n\nログ: %LOCALAPPDATA%\\AudioTaskbar\\app.log",
+    "Halcyon Taskbar 出错并已停止。\n\n{0}\n\n日志：%LOCALAPPDATA%\\AudioTaskbar\\app.log"
+  ],
+  "StageChecking": [
+    "Đang kiểm tra…",
+    "Checking…",
+    "確認しています…",
+    "正在检查…"
+  ],
+  "StageDownloading": [
+    "Đang tải v{0}…",
+    "Downloading v{0}…",
+    "v{0} をダウンロードしています…",
+    "正在下载 v{0}…"
+  ],
+  "StageNoWrite": [
+    "Không có quyền ghi vào thư mục của ứng dụng — hãy chép AudioTaskbar.exe ra thư mục khác (ví dụ Desktop) rồi cập nhật.",
+    "No permission to write to the app's folder — copy AudioTaskbar.exe to another folder (for example the Desktop), then update.",
+    "アプリのフォルダーに書き込む権限がありません。AudioTaskbar.exe を別のフォルダー（デスクトップなど）にコピーしてから更新してください。",
+    "没有写入应用所在文件夹的权限。请将 AudioTaskbar.exe 复制到其他文件夹（例如桌面）后再更新。"
+  ],
+  "StageDownloadFailed": [
+    "Không tải được bản cập nhật lúc này.",
+    "Couldn't download the update right now.",
+    "現在、アップデートをダウンロードできません。",
+    "暂时无法下载更新。"
+  ],
+  "StageUpdating": [
+    "Đang cập nhật lên v{0} (app sẽ tự khởi động lại)…",
+    "Updating to v{0} (the app will restart)…",
+    "v{0} に更新しています（アプリは自動で再起動します）…",
+    "正在更新到 v{0}（应用将自动重启）…"
+  ],
+  "StageInstalling": [
+    "Đang cài v{0} (app sẽ tự khởi động lại)…",
+    "Installing v{0} (the app will restart)…",
+    "v{0} をインストールしています（アプリは自動で再起動します）…",
+    "正在安装 v{0}（应用将自动重启）…"
+  ],
+  "UpdNoRelease": [
+    "Hiện chưa có bản phát hành mới.",
+    "No new release yet.",
+    "新しいリリースはまだありません。",
+    "暂无新版本。"
+  ],
+  "UpdCannotCheck": [
+    "Không thể kiểm tra cập nhật lúc này.",
+    "Can't check for updates right now.",
+    "現在、アップデートを確認できません。",
+    "暂时无法检查更新。"
+  ],
+  "UpdInvalid": [
+    "Bản cập nhật không hợp lệ nên đã được bỏ qua.",
+    "The update was not valid and was skipped.",
+    "アップデートが無効なため、スキップしました。",
+    "更新无效，已跳过。"
+  ],
+  "UpdAvailable": [
+    "Có bản mới v{0}.",
+    "Version v{0} is available.",
+    "新しいバージョン v{0} があります。",
+    "有新版本 v{0}。"
+  ],
+  "UpdUpToDate": [
+    "Bạn đang dùng bản mới nhất (v{0}).",
+    "You have the latest version (v{0}).",
+    "最新バージョンを使用しています（v{0}）。",
+    "你使用的是最新版本（v{0}）。"
+  ],
+  "UpdNoChecksum": [
+    "Bản cập nhật chưa có mã kiểm tra SHA-256 nên không được tự cài.",
+    "The update has no SHA-256 checksum, so it is not installed automatically.",
+    "アップデートに SHA-256 チェックサムがないため、自動ではインストールしません。",
+    "该更新没有 SHA-256 校验值，因此不会自动安装。"
+  ],
+  "UpdChecksumMismatch": [
+    "Tệp cập nhật bị hỏng hoặc bị thay đổi (SHA-256 không khớp) — đã hủy cập nhật.",
+    "The update file is damaged or was changed (SHA-256 mismatch) — the update was canceled.",
+    "アップデート ファイルが破損しているか改ざんされています（SHA-256 が一致しません）。更新を中止しました。",
+    "更新文件已损坏或被篡改（SHA-256 不匹配），已取消更新。"
+  ],
+  "StoreStartupDisabled": [
+    "Windows đã tắt 'Khởi động cùng Windows' cho Halcyon Taskbar. Hãy bật lại trong Cài đặt → Ứng dụng → Khởi động (hoặc Trình quản lý tác vụ → Khởi động) rồi thử lần nữa.",
+    "Windows turned off 'Start with Windows' for Halcyon Taskbar. Turn it back on in Settings → Apps → Startup (or Task Manager → Startup apps), then try again.",
+    "Windows によって Halcyon Taskbar の「Windows の起動時に開始」がオフになっています。設定 → アプリ → スタートアップ（またはタスク マネージャー → スタートアップ アプリ）でオンに戻してから、もう一度お試しください。",
+    "Windows 已关闭 Halcyon Taskbar 的“随 Windows 启动”。请在“设置 → 应用 → 启动”（或“任务管理器 → 启动应用”）中重新开启，然后重试。"
+  ],
+  "StoreStartupFailed": [
+    "Không bật được khởi động cùng Windows (trạng thái: {0}).",
+    "Couldn't turn on Start with Windows (state: {0}).",
+    "「Windows の起動時に開始」をオンにできませんでした（状態: {0}）。",
+    "无法开启“随 Windows 启动”（状态：{0}）。"
+  ],
+  "CityNotFound": [
+    "Không tìm thấy thành phố: {0}",
+    "City not found: {0}",
+    "都市が見つかりません: {0}",
+    "找不到城市：{0}"
+  ],
+  "LocationFailed": [
+    "Không xác định được vị trí: {0}",
+    "Couldn't determine the location: {0}",
+    "現在地を特定できませんでした: {0}",
+    "无法确定位置：{0}"
+  ],
+  "Season.real": [
+    "Thực tế",
+    "Real (by date)",
+    "実際の季節",
+    "实际季节"
+  ],
+  "Season.cycle": [
+    "Tự đổi mùa",
+    "Rotate seasons",
+    "季節を自動で切り替え",
+    "自动轮换季节"
+  ],
+  "Season.spring": [
+    "Mùa xuân",
+    "Spring",
+    "春",
+    "春季"
+  ],
+  "Season.summer": [
+    "Mùa hè",
+    "Summer",
+    "夏",
+    "夏季"
+  ],
+  "Season.autumn": [
+    "Mùa thu",
+    "Autumn",
+    "秋",
+    "秋季"
+  ],
+  "Season.winter": [
+    "Mùa đông",
+    "Winter",
+    "冬",
+    "冬季"
+  ],
+  "Weather.live": [
+    "Thực tế",
+    "Live",
+    "実際の天気",
+    "实时天气"
+  ],
+  "Weather.random": [
+    "Ngẫu nhiên",
+    "Random",
+    "ランダム",
+    "随机"
+  ],
+  "Weather.sunny": [
+    "Nắng đẹp",
+    "Sunny",
+    "快晴",
+    "晴朗"
+  ],
+  "Weather.cloudy": [
+    "Mây trôi",
+    "Drifting clouds",
+    "流れる雲",
+    "浮云"
+  ],
+  "Weather.rain": [
+    "Mưa rào",
+    "Rain showers",
+    "にわか雨",
+    "阵雨"
+  ],
+  "Weather.storm": [
+    "Giông bão",
+    "Thunderstorm",
+    "雷雨",
+    "雷暴"
+  ],
+  "Weather.snow": [
+    "Tuyết rơi",
+    "Snowfall",
+    "雪",
+    "下雪"
+  ],
+  "Weather.night": [
+    "Đêm sao",
+    "Starry night",
+    "星空",
+    "星夜"
+  ],
+  "Time.cycle": [
+    "Theo chu kỳ tùy chỉnh",
+    "Custom cycle",
+    "カスタム周期",
+    "自定义周期"
+  ],
+  "Time.real": [
+    "Theo giờ thật",
+    "Real time",
+    "実際の時刻",
+    "真实时间"
+  ],
+  "Time.day": [
+    "Cố định ban ngày",
+    "Always day",
+    "常に昼",
+    "始终白天"
+  ],
+  "Time.night": [
+    "Cố định ban đêm",
+    "Always night",
+    "常に夜",
+    "始终夜晚"
+  ],
+  "Region.auto": [
+    "Tự động theo máy",
+    "Automatic (this PC's location)",
+    "自動（この PC の場所）",
+    "自动（按本机位置）"
+  ],
+  "Region.hcmc": [
+    "TP. Hồ Chí Minh",
+    "Ho Chi Minh City",
+    "ホーチミン市",
+    "胡志明市"
+  ],
+  "Region.baria-vungtau": [
+    "Bà Rịa – Vũng Tàu",
+    "Ba Ria – Vung Tau",
+    "バリア＝ブンタウ",
+    "巴地–头顿"
+  ],
+  "Region.hanoi": [
+    "Hà Nội",
+    "Hanoi",
+    "ハノイ",
+    "河内"
+  ],
+  "Region.danang-hoian": [
+    "Đà Nẵng – Hội An",
+    "Da Nang – Hoi An",
+    "ダナン – ホイアン",
+    "岘港 – 会安"
+  ],
+  "Region.tokyo": [
+    "Tokyo / Nhật Bản",
+    "Tokyo / Japan",
+    "東京 / 日本",
+    "东京 / 日本"
+  ],
+  "Region.paris": [
+    "Paris / Pháp",
+    "Paris / France",
+    "パリ / フランス",
+    "巴黎 / 法国"
+  ],
+  "Region.sydney": [
+    "Sydney / Úc",
+    "Sydney / Australia",
+    "シドニー / オーストラリア",
+    "悉尼 / 澳大利亚"
+  ],
+  "Region.newyork": [
+    "New York / Mỹ",
+    "New York / USA",
+    "ニューヨーク / アメリカ",
+    "纽约 / 美国"
+  ],
+  "Region.default": [
+    "Mặc định – Quê hương & Đô thị",
+    "Default – Countryside & City",
+    "デフォルト – 田舎と街",
+    "默认 – 乡村与城市"
+  ],
+  "Region.default.pick": [
+    "Mặc định (quê hương & đô thị)",
+    "Default (countryside & city)",
+    "デフォルト（田舎と街）",
+    "默认（乡村与城市）"
+  ],
+  "Sound.rain": [
+    "Mưa rơi",
+    "Rain",
+    "雨音",
+    "雨声"
+  ],
+  "Sound.thunder": [
+    "Sấm sét",
+    "Thunder",
+    "雷鳴",
+    "雷声"
+  ],
+  "Sound.wind": [
+    "Gió",
+    "Wind",
+    "風",
+    "风声"
+  ],
+  "Sound.traffic": [
+    "Xe cộ",
+    "Traffic",
+    "車の音",
+    "车流声"
+  ],
+  "Sound.horns": [
+    "Còi xe",
+    "Car horns",
+    "クラクション",
+    "汽车喇叭"
+  ],
+  "Sound.train": [
+    "Tàu hỏa (xa / gần)",
+    "Train (far / near)",
+    "電車（遠く / 近く）",
+    "火车（远 / 近）"
+  ],
+  "Sound.airplane": [
+    "Máy bay (cất cánh)",
+    "Airplane (takeoff)",
+    "飛行機（離陸）",
+    "飞机（起飞）"
+  ],
+  "Sound.birds": [
+    "Chim hót",
+    "Birdsong",
+    "鳥のさえずり",
+    "鸟鸣"
+  ],
+  "Sound.insects": [
+    "Côn trùng, ve, dế",
+    "Insects, cicadas, crickets",
+    "虫、セミ、コオロギ",
+    "昆虫、蝉、蟋蟀"
+  ],
+  "Sound.animals": [
+    "Ếch, chó, gà gáy",
+    "Frogs, dogs, roosters",
+    "カエル、犬、ニワトリ",
+    "蛙鸣、狗吠、鸡啼"
+  ],
+  "Sound.waves": [
+    "Sóng nước",
+    "Waves",
+    "波の音",
+    "海浪"
+  ],
+  "Wx.clear": [
+    "Nắng",
+    "Sunny",
+    "晴れ",
+    "晴"
+  ],
+  "Wx.clearNight": [
+    "Đêm quang",
+    "Clear night",
+    "晴れた夜",
+    "晴朗夜空"
+  ],
+  "Wx.fewClouds": [
+    "Ít mây",
+    "Mostly clear",
+    "おおむね晴れ",
+    "少云"
+  ],
+  "Wx.fewCloudsNight": [
+    "Đêm ít mây",
+    "Mostly clear night",
+    "おおむね晴れた夜",
+    "少云夜空"
+  ],
+  "Wx.scattered": [
+    "Mây rải rác",
+    "Partly cloudy",
+    "晴れ時々くもり",
+    "局部多云"
+  ],
+  "Wx.overcast": [
+    "Nhiều mây",
+    "Cloudy",
+    "くもり",
+    "多云"
+  ],
+  "Wx.fog": [
+    "Sương mù",
+    "Fog",
+    "霧",
+    "雾"
+  ],
+  "Wx.drizzle": [
+    "Mưa phùn",
+    "Drizzle",
+    "霧雨",
+    "毛毛雨"
+  ],
+  "Wx.rain": [
+    "Mưa",
+    "Rain",
+    "雨",
+    "雨"
+  ],
+  "Wx.lightSnow": [
+    "Tuyết nhẹ",
+    "Light snow",
+    "小雪",
+    "小雪"
+  ],
+  "Wx.snow": [
+    "Tuyết rơi",
+    "Snow",
+    "雪",
+    "降雪"
+  ],
+  "Wx.heavySnow": [
+    "Tuyết dày",
+    "Heavy snow",
+    "大雪",
+    "大雪"
+  ],
+  "Wx.thunder": [
+    "Dông",
+    "Thunderstorm",
+    "雷雨",
+    "雷阵雨"
+  ],
+  "Wx.unknown": [
+    "Thời tiết",
+    "Weather",
+    "天気",
+    "天气"
+  ]
+}

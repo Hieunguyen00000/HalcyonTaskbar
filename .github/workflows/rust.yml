@@ -1,0 +1,43 @@
+# Test the Rust port. This does not publish a release and does not replace the C# workflow.
+name: rust
+
+on:
+  pull_request:
+    paths:
+      - "rust/**"
+      - ".github/workflows/rust.yml"
+  push:
+    branches: [main]
+    paths:
+      - "rust/**"
+      - ".github/workflows/rust.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Unit and behaviour tests
+        working-directory: rust
+        run: cargo test --locked
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the Windows host
+        working-directory: rust
+        run: cargo build --release --locked
+      - name: Behaviour tests
+        working-directory: rust
+        run: cargo test --release --locked
+      - uses: actions/upload-artifact@v7
+        with:
+          name: halcyon-taskbar-windows
+          path: rust/target/release/halcyon-taskbar.exe
+          if-no-files-found: error
