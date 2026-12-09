@@ -17,6 +17,7 @@ pub mod lightning;
 pub mod mixer;
 pub mod pace;
 pub mod portal;
+pub mod portal_view;
 pub mod regions;
 pub mod render;
 pub mod safety;
@@ -30,6 +31,20 @@ pub mod tray;
 pub mod updater;
 pub mod weather;
 
+#[cfg(windows)]
+mod win_com;
+#[cfg(windows)]
+pub mod tap_host;
+#[cfg(windows)]
+pub mod uia_win;
+#[cfg(windows)]
+pub mod wasapi;
+#[cfg(windows)]
+pub mod tray_win;
+#[cfg(windows)]
+pub mod portal_win;
+#[cfg(windows)]
+pub mod updater_win;
 #[cfg(windows)]
 pub mod winhost;
 

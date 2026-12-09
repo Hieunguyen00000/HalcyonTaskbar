@@ -196,6 +196,67 @@ pub enum UpdateStatus {
     Disabled,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstallDecision {
+    InstallRustBinary,
+    RefuseStore,
+    RefuseCsharpAsset,
+    RefuseMissingChecksum,
+    RefuseChecksumMismatch,
+    RefuseNotNewer,
+    UpToDate,
+}
+
+/// The Rust build only installs `halcyon-taskbar.exe` after a SHA-256 match.
+/// It never replaces `AudioTaskbar.exe` or a Store package.
+pub fn decide_install(store: bool, current: &SemVer, info: &UpdateInfo, bytes: Option<&[u8]>) -> InstallDecision {
+    if store {
+        return InstallDecision::RefuseStore;
+    }
+    let name = info.setup_name.to_ascii_lowercase();
+    if name.starts_with("audiotaskbar") || name.contains("audiotaskbar-setup") {
+        return InstallDecision::RefuseCsharpAsset;
+    }
+    if !info.compatible_with_rust_build() {
+        return InstallDecision::RefuseCsharpAsset;
+    }
+    if &info.version <= current {
+        return if &info.version == current { InstallDecision::UpToDate } else { InstallDecision::RefuseNotNewer };
+    }
+    let Some(expected) = info.sha256.as_deref() else {
+        return InstallDecision::RefuseMissingChecksum;
+    };
+    match bytes {
+        None => InstallDecision::InstallRustBinary,
+        Some(buf) if verify_sha256(buf, expected) => InstallDecision::InstallRustBinary,
+        Some(_) => InstallDecision::RefuseChecksumMismatch,
+    }
+}
+
+/// Stage path under the shared AppData folder. The running image is replaced only when this name matches.
+/// Write a verified Rust binary into `dir`. Refuses any other asset name and a bad checksum.
+/// The file is `halcyon-taskbar.exe.download` so it cannot replace a running `AudioTaskbar.exe`.
+pub fn commit_download(dir: &std::path::Path, asset_name: &str, bytes: &[u8], sha: &str) -> Result<std::path::PathBuf, String> {
+    if stage_name(asset_name).is_none() {
+        return Err("refused asset".into());
+    }
+    if !verify_sha256(bytes, sha) {
+        return Err("checksum".into());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let path = dir.join("halcyon-taskbar.exe.download");
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+pub fn stage_name(asset: &str) -> Option<&'static str> {
+    if asset.eq_ignore_ascii_case("halcyon-taskbar.exe") {
+        Some("halcyon-taskbar.exe")
+    } else {
+        None
+    }
+}
+
 pub fn classify(current: &SemVer, info: Option<&UpdateInfo>, store: bool, rust_build: bool) -> UpdateStatus {
     if store {
         return UpdateStatus::Disabled;

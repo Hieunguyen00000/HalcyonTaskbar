@@ -267,6 +267,45 @@ pub enum OverlayRetention {
     Dispose,
 }
 
+const INTERACTIVE_IDS: &[&str] = &[
+    "StartButton", "SearchButton", "TaskViewButton", "WidgetsButton", "CopilotButton", "SystemTrayIcon",
+    "NotificationCenterButton", "ControlCenterButton", "ShowDesktopButton",
+];
+
+/// Same filter the C# probe uses: keep real buttons and tray/task items, drop full-width frames.
+pub fn accept_uia_item(class_name: &str, automation_id: &str, control_type: i32, item: Rect, bounds: Rect, offscreen: bool) -> bool {
+    if item.w < 2 || item.h < 2 {
+        return false;
+    }
+    if offscreen && item.w < 4 {
+        return false;
+    }
+    let vertical = is_vertical(bounds);
+    if !vertical && bounds.w > bounds.h && item.w >= (bounds.w as f32 * 0.6) as i32 {
+        return false;
+    }
+    if vertical && bounds.h > bounds.w && item.h >= (bounds.h as f32 * 0.6) as i32 {
+        return false;
+    }
+    let buttonish = matches!(control_type, 50000 | 50031 | 50011 | 50007 | 50002 | 50013 | 50005)
+        || (control_type == 50021 && item.w < bounds.w / 3);
+    let trayish = class_name.to_ascii_lowercase().starts_with("systemtray")
+        || matches!(class_name, "TrayNotifyWnd" | "TrayClockWClass" | "NotifyIconOverflowWindow")
+        || matches!(automation_id, "SystemTrayIcon" | "NotificationCenterButton" | "ControlCenterButton");
+    let taskish = class_name.to_ascii_lowercase().contains("tasklistbutton")
+        || matches!(automation_id, "StartButton" | "SearchButton" | "TaskViewButton" | "CopilotButton")
+        || matches!(class_name, "MSTaskSwWClass" | "MSTaskListWClass");
+    let known = INTERACTIVE_IDS.iter().any(|id| id.eq_ignore_ascii_case(automation_id))
+        || trayish
+        || taskish
+        || automation_id.to_ascii_lowercase().starts_with("appid:");
+    buttonish || known
+}
+
+pub fn is_legacy_taskbar_class(class_name: &str) -> bool {
+    matches!(class_name, "TrayNotifyWnd" | "Start" | "TrayButton" | "TrayClockWClass" | "MSTaskSwWClass" | "MSTaskListWClass")
+}
+
 pub fn decide_overlay_retention(listed: bool, hwnd_alive: bool) -> OverlayRetention {
     if listed {
         OverlayRetention::Keep

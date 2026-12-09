@@ -7,7 +7,8 @@ use halcyon::cycles::{self, WeatherScheduler};
 use halcyon::hotkey;
 use halcyon::i18n;
 use halcyon::layout::{self, LayoutSnapshot, Rect};
-use halcyon::lifecycle::ShellSession;
+use halcyon::lifecycle::{HotkeyEffect, ShellSession};
+use halcyon::portal_view::{self, PortalView, WheelResult, WheelTarget};
 use halcyon::lightning::{self, LightningSchedule};
 use halcyon::mixer::{self, AmbientMixer, DeviceEvent, DeviceGate, Tone};
 use halcyon::pace::{self, PowerFlags, SurfaceSet};
@@ -384,8 +385,12 @@ fn tap_safety_and_f8_do_not_detach() {
     assert!(!exited.tap_applied);
     let mut shell = ShellSession::new();
     shell.note_attached(100);
-    shell.toggle_hotkey();
+    assert_eq!(shell.toggle_hotkey(), HotkeyEffect::HiddenRestore);
+    assert!(shell.gate.tap_applied);
+    assert!(!shell.gate.overlay_visible);
     assert!(shell.on_taskbar_created());
+    assert_eq!(shell.toggle_at(shell_now_blocked()), HotkeyEffect::Debounced);
+
     shell.exit();
     assert!(!shell.on_taskbar_created());
 }
@@ -554,6 +559,107 @@ fn region_names_and_removed_regions_fall_back() {
     assert_eq!(regions::resolve("auto", "Paris", None, 0.0, 0.0, false).id, "paris");
     let _: &RegionProfile = regions::get("sydney");
     assert_eq!(regions::ALL.len(), 9);
+}
+
+fn shell_now_blocked() -> u64 {
+    1000
+}
+
+#[test]
+fn portal_wheel_collapse_dpi_and_scrollbar() {
+    let mut view = PortalView::open(halcyon::portal::Portal::open(AppConfig::fresh()), 220, 120);
+    assert!(view.scrolling());
+    view.scroll_y = view.scroll_max() / 2;
+    let mid = view.scroll_y;
+    let sel = view.selection("weather").unwrap();
+    let closed = view.wheel(WheelTarget::Combo(1), -120);
+    assert_eq!(closed, WheelResult::PanelScrolled);
+    assert!(view.scroll_y > mid);
+    assert_eq!(view.selection("weather"), Some(sel));
+    view.click_combo(1);
+    assert!(view.combos[1].open);
+    let y = view.scroll_y;
+    assert_eq!(view.wheel(WheelTarget::Combo(1), -120), WheelResult::ListScrolled);
+    assert_eq!(view.scroll_y, y);
+    assert_eq!(view.selection("weather"), Some(sel));
+    let before = view.scroll_y.max(1);
+    view.scroll_y = before;
+    view.set_settings_expanded(false);
+    assert!(view.scroll_y > 0 || view.scroll_max() == 0);
+    assert_eq!(view.scroll_y, before.min(view.scroll_max()));
+    let bar = portal_view::dark_scrollbar();
+    assert!(!portal_view::is_system_light(bar.track));
+    assert!(halcyon::color::Rgba::contrast_ratio(bar.idle, bar.track) >= 1.2);
+    assert!(portal_view::scrollbar_width(144) >= 12);
+    assert!(portal_view::text_fits("Lưu cấu hình", portal_view::row_width_for("Lưu cấu hình", 192), portal_view::px(13, 192)));
+    view.choose(4, 1);
+    assert_eq!(view.portal.draft.language, "en");
+    assert_eq!(i18n::current(), "en");
+}
+
+#[test]
+fn uia_filter_keeps_start_and_tray_and_drops_the_frame() {
+    let bounds = Rect::new(0, 0, 1920, 48);
+    assert!(halcyon::layout::accept_uia_item("Taskbar.TaskListButtonAutomationPeer", "StartButton", 50000, Rect::new(8, 4, 40, 40), bounds, false));
+    assert!(halcyon::layout::accept_uia_item("SystemTray.Clock", "SystemTrayIcon", 50000, Rect::new(1700, 4, 80, 40), bounds, false));
+    assert!(!halcyon::layout::accept_uia_item("TaskbarFrame", "Frame", 50033, Rect::new(0, 0, 1800, 48), bounds, false));
+    assert!(halcyon::layout::is_legacy_taskbar_class("MSTaskListWClass"));
+    let good = LayoutSnapshot {
+        bounds,
+        items: vec![Rect::new(8, 0, 40, 48)],
+        task_area: Rect::new(8, 0, 400, 48),
+        tray_area: Rect::new(1600, 0, 200, 48),
+        source: "uia(12)+legacy(1)".into(),
+        uia_count: 12,
+    };
+    let start_open = LayoutSnapshot {
+        bounds,
+        items: vec![halcyon::layout::fallback_conservative_cutout(bounds)],
+        task_area: Rect::empty(),
+        tray_area: Rect::empty(),
+        source: "fallback-conservative(legacy=0)".into(),
+        uia_count: 0,
+    };
+    assert!(halcyon::layout::should_retain(Some(&good), Some(&start_open)));
+}
+
+#[test]
+fn updater_refuses_the_csharp_binary_and_store_packages() {
+    let cur = SemVer::parse("5.5.0").unwrap();
+    let rust = updater::parse_latest_json(r#"{"version":"5.6.0","fileName":"halcyon-taskbar.exe","downloadUrl":"https://example.invalid/h.exe","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#).unwrap();
+    assert_eq!(updater::decide_install(false, &cur, &rust, None), updater::InstallDecision::InstallRustBinary);
+    assert_eq!(updater::decide_install(true, &cur, &rust, None), updater::InstallDecision::RefuseStore);
+    let csharp = updater::parse_latest_json(r#"{"version":"5.6.0","fileName":"AudioTaskbar.exe","downloadUrl":"https://example.invalid/a.exe","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#).unwrap();
+    assert_eq!(updater::decide_install(false, &cur, &csharp, None), updater::InstallDecision::RefuseCsharpAsset);
+    let dir = std::env::temp_dir().join("halcyon-rust-stage-test");
+    let _ = std::fs::remove_dir_all(&dir);
+    let body = b"halcyon-binary";
+    let sha = updater::sha256_hex(body);
+    let staged = updater::commit_download(&dir, "halcyon-taskbar.exe", body, &sha).unwrap();
+    assert!(staged.ends_with("halcyon-taskbar.exe.download"));
+    assert!(updater::commit_download(&dir, "AudioTaskbar.exe", body, &sha).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(updater::stage_name("halcyon-taskbar.exe").is_some());
+    assert!(updater::stage_name("AudioTaskbar-Setup-5.6.0.exe").is_none());
+    assert!(safety::restore_on_effect_off(true, false, false));
+    assert!(!safety::restore_on_effect_off(false, false, false));
+    assert_eq!(safety::diag_endpoint(1), "VisualDiagConnection1");
+    assert_eq!(safety::diag_endpoint_count(), 12);
+    assert_eq!(safety::tap_clsid_fields().0, 0xE8A3_1B2C);
+}
+
+#[test]
+fn detailed_train_draws_passengers_the_simple_pass_does_not() {
+    let (cfg, mood) = scene_mood("sunny", 12.0, "summer");
+    let bar = Rect::new(0, 0, 960, 48);
+    let mut full = Diorama::new();
+    full.full_detail = true;
+    full.render(&cfg, &mood, "hanoi", 2.0, 960, 48, &[], bar);
+    let mut simple = Diorama::new();
+    simple.full_detail = false;
+    simple.render(&cfg, &mood, "hanoi", 2.0, 960, 48, &[], bar);
+    let warm = |px: &[u8]| px.chunks(4).filter(|p| p[2] > 180 && p[1] > 60 && p[1] < 160 && p[0] < 120).count();
+    assert!(warm(full.pixels()) > warm(simple.pixels()), "passengers add warm shirt pixels");
 }
 
 #[test]

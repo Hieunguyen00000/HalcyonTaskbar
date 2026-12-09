@@ -16,7 +16,11 @@ use crate::lifecycle::ShellSession;
 use crate::pace::{self, PowerFlags};
 use crate::regions;
 use crate::render::Diorama;
-use crate::safety::{self, tap_events};
+use crate::lifecycle::HotkeyEffect;
+use crate::safety::tap_events;
+use crate::tap_host::TapSession;
+use crate::tray_win::{self, TrayIcon};
+use crate::wasapi::AudioIo;
 use crate::scene::{self, ComposeInput};
 use crate::seasons::{self, SeasonCycler};
 use crate::time::CivilTime;
@@ -29,7 +33,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::RegisterHotKey;
-use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryExW};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowExW, FindWindowW, GetMessageW, GetWindowRect, PostQuitMessage, RegisterClassExW,
@@ -38,7 +42,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x00000800;
 const AC_SRC_OVER: u8 = 0;
 const AC_SRC_ALPHA: u8 = 1;
 
@@ -132,33 +135,33 @@ struct Overlay {
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let _ = args;
-    if !acquire_singleton() {
-        return Ok(());
-    }
+    let singleton = match acquire_singleton() {
+        Some(h) => h,
+        None => return Ok(()),
+    };
     let (mut cfg, _) = config::load_path(&config::local_config_path());
     cfg.retire_audio_engine();
     i18n::set(&cfg.language);
     let mut session = ShellSession::new();
     let mut overlays: Vec<Overlay> = Vec::new();
     let mut cycler = SeasonCycler::new();
-    unsafe { message_loop(&mut cfg, &mut session, &mut overlays, &mut cycler) }
+    let result = unsafe { message_loop(&mut cfg, &mut session, &mut overlays, &mut cycler) };
+    unsafe { CloseHandle(singleton) };
+    result
 }
 
-fn acquire_singleton() -> bool {
+fn acquire_singleton() -> Option<windows_sys::Win32::Foundation::HANDLE> {
     let name = wide(tap_events::SINGLETON);
     unsafe {
         let handle = CreateMutexW(std::ptr::null(), 1, name.as_ptr());
         if handle.is_null() {
-            return true;
+            return None;
         }
         if GetLastError() == ERROR_ALREADY_EXISTS {
             CloseHandle(handle);
-            return false;
+            return None;
         }
-        // Do not CloseHandle: the kernel object must live until this process exits.
-        // A raw HANDLE is not closed by dropping the pointer value.
-        let _held = handle;
-        true
+        Some(handle)
     }
 }
 
@@ -189,28 +192,104 @@ unsafe fn message_loop(cfg: &mut AppConfig, session: &mut ShellSession, overlays
         RegisterHotKey(host, 1, hk.modifiers, hk.vk);
     }
     SetTimer(host, 1, 33, None);
-    let lease = CreateMutexW(std::ptr::null(), 1, wide(tap_events::HOST_LEASE).as_ptr());
-    let _ = try_attach_tap(session);
+    let primary = FindWindowW(wide("Shell_TrayWnd").as_ptr(), std::ptr::null());
+    let mut pid = 0u32;
+    if !primary.is_null() {
+        windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(primary, &mut pid);
+    }
+    let tap = TapSession::attach(pid, &tap_dll_path());
+    if tap.attached {
+        session.note_attached(pid);
+    } else {
+        session.note_safe();
+    }
+    let tray = TrayIcon::add(host);
+    let mut audio: Option<AudioIo> = None;
+    let mut layouts: std::collections::HashMap<u64, crate::layout::LayoutSnapshot> = std::collections::HashMap::new();
     let started = unix_now();
     let mut msg = MSG { hwnd: std::ptr::null_mut(), message: 0, wParam: 0, lParam: 0, time: 0, pt: POINT { x: 0, y: 0 } };
     while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
         if msg.message == WM_HOTKEY {
-            session.toggle_hotkey();
+            match session.toggle_hotkey() {
+                HotkeyEffect::HiddenRestore => tap.signal_restore(),
+                HotkeyEffect::Shown => {
+                    if session.gate.tap_applied {
+                        tap.signal_apply();
+                    }
+                }
+                _ => {}
+            }
+        }
+        if msg.message == tray_win::CALLBACK {
+            if let Some(id) = tray.on_callback(msg.lParam) {
+                match id.as_str() {
+                    "open" => {
+                        crate::portal_win::open(host, cfg);
+                    }
+                    "update" => {
+                        try_self_update(cfg);
+                    }
+                    "exit" => {
+                        session.exit();
+                        tap.signal_restore();
+                        PostQuitMessage(0);
+                    }
+                    _ => {}
+                }
+            }
         }
         if msg.message == WM_TIMER {
-            let delay = paint(cfg, session, overlays, cycler, instance, class_overlay.as_ptr(), started);
+            if cfg.sound_master_volume > 0 && audio.is_none() && session.gate.overlay_visible {
+                audio = Some(AudioIo::open_loopback_and_render());
+            }
+            if !session.gate.overlay_visible {
+                audio = None;
+            }
+            let delay = paint(cfg, session, overlays, cycler, instance, class_overlay.as_ptr(), started, &mut layouts);
             SetTimer(host, 1, delay, None);
         }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
     session.exit();
-    // Restore is the DLL's job when the lease mutex is released.
+    tap.signal_restore();
+    drop(tray);
+    drop(audio);
+    drop(tap);
     overlays.clear();
-    if !lease.is_null() {
-        CloseHandle(lease);
-    }
     Ok(())
+}
+
+fn try_self_update(cfg: &AppConfig) {
+    if cfg.update_feed_url.is_empty() {
+        return;
+    }
+    let Ok(feed) = crate::updater_win::download(&cfg.update_feed_url) else { return };
+    let Ok(text) = String::from_utf8(feed) else { return };
+    let Ok(info) = crate::updater::parse_latest_json(&text) else { return };
+    let Some(current) = crate::updater::SemVer::parse(crate::VERSION) else { return };
+    if crate::updater::decide_install(false, &current, &info, None) != crate::updater::InstallDecision::InstallRustBinary {
+        return;
+    }
+    let Some(sha) = info.sha256.clone() else { return };
+    let Ok(bytes) = crate::updater_win::download(&info.setup_url) else { return };
+    let dir = crate::config::local_config_path().parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
+    let _ = crate::updater::commit_download(&dir, &info.setup_name, &bytes, &sha);
+}
+
+fn tap_dll_path() -> String {
+    let mut buf = [0u16; 512];
+    let n = unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW(std::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32) };
+    if n > 0 {
+        let exe = String::from_utf16_lossy(&buf[..n as usize]);
+        if let Some(dir) = std::path::Path::new(&exe).parent() {
+            let beside = dir.join("TaskbarTap.dll");
+            if beside.exists() {
+                return beside.to_string_lossy().into_owned();
+            }
+        }
+    }
+    crate::config::local_config_path().parent().unwrap_or(std::path::Path::new(".")).join("TaskbarTap.dll").to_string_lossy().into_owned()
 }
 
 unsafe fn register(class: &[u16], instance: windows_sys::Win32::Foundation::HINSTANCE, proc: windows_sys::Win32::UI::WindowsAndMessaging::WNDPROC) -> Result<(), String> {
@@ -242,7 +321,7 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
-fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, cycler: &mut SeasonCycler, instance: windows_sys::Win32::Foundation::HINSTANCE, overlay_class: *const u16, started: f64) -> u32 {
+fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, cycler: &mut SeasonCycler, instance: windows_sys::Win32::Foundation::HINSTANCE, overlay_class: *const u16, started: f64, layouts: &mut std::collections::HashMap<u64, crate::layout::LayoutSnapshot>) -> u32 {
     let mut bars = Vec::new();
     unsafe {
         let mut prev: HWND = std::ptr::null_mut();
@@ -306,7 +385,11 @@ fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, c
             }
         }
         let Some(slot) = overlays.iter_mut().find(|o| o.id == id) else { continue };
-        slot.diorama.render(cfg, &mood, region.id, t, rect.w as u32, rect.h as u32, &[], rect);
+        let previous = layouts.get(&id);
+        let snap = crate::uia_win::probe(hwnd, previous);
+        let cutouts = snap.items.clone();
+        layouts.insert(id, snap);
+        slot.diorama.render(cfg, &mood, region.id, t, rect.w as u32, rect.h as u32, &cutouts, rect);
         motion = motion.max(pace::motion_of(mood.rain_amt, mood.snow_amt, mood.is_storm, cfg.show_train, cfg.show_airplane, cfg.show_ambient_details, cfg.show_cyclist));
         unsafe {
             if slot.dib.ensure(rect.w, rect.h) {
@@ -334,33 +417,6 @@ fn window_rect(hwnd: HWND) -> Rect {
         }
     }
     Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top)
-}
-
-fn try_attach_tap(session: &mut ShellSession) -> Result<(), String> {
-    // Alive3 means a v3 TAP is already inside Explorer: reuse it, do not inject again.
-    let decision = safety::tap_attach_decision(false, false, false);
-    if decision == safety::TapAttachDecision::RefuseLegacy {
-        session.note_safe();
-        return Ok(());
-    }
-    unsafe {
-        let dll = LoadLibraryExW(wide("Windows.UI.Xaml.dll").as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if dll.is_null() {
-            session.note_safe();
-            return Ok(());
-        }
-        let name = std::ffi::CString::new("InitializeXamlDiagnosticsEx").map_err(|e| e.to_string())?;
-        let proc = GetProcAddress(dll, name.as_ptr() as *const u8);
-        if proc.is_none() {
-            session.note_safe();
-            return Ok(());
-        }
-        // Calling InitializeXamlDiagnosticsEx requires Explorer's pid and a deployed
-        // TaskbarTap.dll. Until that file is beside the process we stay in icon-safe
-        // mode rather than guessing a remote thread.
-        session.note_safe();
-        Ok(())
-    }
 }
 
 fn wide(s: &str) -> Vec<u16> {

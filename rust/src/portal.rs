@@ -12,6 +12,7 @@ pub enum CloseChoice {
     Cancel,
 }
 
+#[derive(Clone)]
 pub struct Portal {
     pub saved: AppConfig,
     pub draft: AppConfig,

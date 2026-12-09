@@ -70,12 +70,46 @@ pub struct EffectGate {
 }
 
 impl EffectGate {
+    /// F8 hides or shows the overlay. The TAP DLL stays loaded either way.
+    /// Turning the effect off still asks for a stock-fill restore when a patch may be present.
     pub fn apply(self, cmd: EffectCommand) -> Self {
         match cmd {
             EffectCommand::ToggleOverlay => Self { overlay_visible: !self.overlay_visible, tap_applied: self.tap_applied },
             EffectCommand::Exit => Self { overlay_visible: false, tap_applied: false },
         }
     }
+}
+
+/// Effect off restores the stock taskbar fill whenever a patch may still be on the bar.
+/// The DLL stays loaded (F8 does not Detach). Exit is a separate path that also drops the host lease.
+pub fn restore_on_effect_off(tap_attached: bool, fused: bool, tap_may_be_patched: bool) -> bool {
+    tap_attached || fused || tap_may_be_patched
+}
+
+pub fn restore_after_attach(ok: bool, paused: bool, tap_may_be_patched: bool) -> bool {
+    if ok { paused } else { tap_may_be_patched }
+}
+
+pub fn restore_at_startup(tap_service_alive: bool) -> bool {
+    tap_service_alive
+}
+
+pub fn needs_explorer_restart_for_exact_restore(tap_loaded: bool, exact_restore_loaded: bool) -> bool {
+    tap_loaded && !exact_restore_loaded
+}
+
+/// Endpoint names the C# host tries, in order, with `InitializeXamlDiagnosticsEx`.
+pub fn diag_endpoint(n: u32) -> String {
+    format!("VisualDiagConnection{n}")
+}
+
+pub fn diag_endpoint_count() -> u32 {
+    12
+}
+
+/// CLSID_TaskbarTap in Windows GUID memory order. Unchanged from the C++ DLL.
+pub fn tap_clsid_fields() -> (u32, u16, u16, [u8; 8]) {
+    (0xE8A3_1B2C, 0x7D4F, 0x4C19, [0xB6, 0xA1, 0x9F, 0x3E, 0x2C, 0x8D, 0x4A, 0x10])
 }
 
 #[derive(Clone, Debug)]

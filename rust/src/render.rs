@@ -39,6 +39,8 @@ pub struct Diorama {
     pub frames: u64,
     pub buffer_allocs: u32,
     pub static_rebuilds: u32,
+    /// Fuller silhouettes, windows, bridge cables, and train passengers.
+    pub full_detail: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -115,6 +117,7 @@ impl Diorama {
             frames: 0,
             buffer_allocs: 0,
             static_rebuilds: 0,
+            full_detail: true,
         }
     }
 
@@ -251,6 +254,7 @@ impl Diorama {
     fn paint_dynamic(&mut self, cfg: &AppConfig, mood: &SceneMood, region_id: &str, time_secs: f64, cutouts: &[Rect], bar: Rect) {
         let w = self.w;
         let h = self.h;
+        let full = self.full_detail;
         let px = &mut self.pixels;
         let scale = h as f32 / 48.0;
         let logical_w = w as f32 / scale.max(0.01);
@@ -428,12 +432,19 @@ impl Diorama {
             let st = transit::train_evaluate(p, logical_w, train_w, stop_left.min(logical_w - train_w));
             if st.visible {
                 draw_train(px, w, h, (st.x * scale) as i32, horizon, scale, st.doors, mood.lights_k, st.speed, st.phase == TrainPhase::Alight || st.phase == TrainPhase::Board);
+                if full {
+                    draw_passengers(px, w, h, (st.x * scale) as i32, horizon, scale, st.alighting, st.boarding, (sl * scale) as i32, (sr * scale) as i32);
+                }
+            }
+            if full {
+                draw_station_lamps(px, w, h, plat_x, plat_x + plat_w, horizon, scale, mood.lights_k);
             }
         }
 
         if cfg.show_airplane {
             let period = (cfg.airplane_cycle_minutes as f64 * 60.0).max(1.0);
-            let p = transit::cycle(0.0, time_secs, period);
+            let phase0 = if full { 0.24 } else { 0.0 };
+            let p = transit::cycle(phase0, time_secs, period);
             let st = transit::plane_evaluate(p, logical_w);
             if st.visible {
                 let x = (st.x * scale) as i32;
@@ -610,9 +621,23 @@ fn draw_landmark(px: &mut [u8], w: u32, h: u32, id: &str, cx: i32, horizon: i32,
         }
         "golden-bridge" => line(px, w, h, cx - 16, horizon - 8, cx + 16, horizon - 10, 200, 160, 60, 255),
         "arc-triomphe" => fill_rect(px, w, h, cx - 10, horizon - 14, 20, 14, sil.r, sil.g, sil.b, 255),
-        _ => fill_rect(px, w, h, cx - 5, horizon - 16 - (cx.unsigned_abs() % 8) as i32, 10, 16, sil.r, sil.g, sil.b, 255),
+        _ => {
+            let bh = 16 + (cx.unsigned_abs() % 10) as i32;
+            fill_rect(px, w, h, cx - 6, horizon - bh, 12, bh, sil.r, sil.g, sil.b, 255);
+            if mood.lights_k > 0.15 {
+                for wy in (horizon - bh + 3..horizon - 2).step_by(4) {
+                    for wx in (cx - 4..cx + 5).step_by(3) {
+                        blend(px, w, h, wx, wy, 255, 208, 126, (200.0 * mood.lights_k) as u8);
+                    }
+                }
+            }
+        }
     }
-    let _ = mood.lights_k;
+    if id.contains("bridge") || id.contains("Bridge") {
+        line(px, w, h, cx - 30, horizon - 10, cx, horizon - 18, sil.r, sil.g, sil.b, 180);
+        line(px, w, h, cx + 30, horizon - 10, cx, horizon - 18, sil.r, sil.g, sil.b, 180);
+        line(px, w, h, cx - 28, horizon - 2, cx + 28, horizon - 2, 80, 70, 60, 200);
+    }
 }
 
 fn draw_palm(px: &mut [u8], w: u32, h: u32, x: i32, horizon: i32) {
@@ -667,6 +692,47 @@ fn draw_boat(px: &mut [u8], w: u32, h: u32, x: i32, y: i32, scale: f32, kind: Ve
         }
         _ => fill_rect(px, w, h, x, y - 2, (10.0 * scale) as i32, 3, 50, 60, 70, 230),
     }
+}
+
+fn draw_passengers(px: &mut [u8], w: u32, h: u32, train_x: i32, horizon: i32, scale: f32, alighting: f32, boarding: f32, plat_l: i32, plat_r: i32) {
+    let shirts = [(214, 90, 80), (70, 130, 200), (232, 180, 60), (96, 170, 120), (170, 100, 190), (236, 236, 232)];
+    let n = 6;
+    for k in 0..n {
+        let door = k / 2;
+        let dir = if k % 2 == 0 { -1 } else { 1 };
+        let door_x = train_x + ((door * 40 + 19) as f32 * scale) as i32;
+        if door_x < plat_l + 4 || door_x > plat_r - 4 {
+            continue;
+        }
+        let room = if dir < 0 { door_x - plat_l - 4 } else { plat_r - door_x - 4 };
+        let dist = (room as f32).clamp(5.0, 24.0 + 7.0 * (k / 2) as f32);
+        let (progress, color_i) = if alighting > 0.0 && alighting < 1.0 {
+            (transit::passenger_walk(alighting, k as i32, n), k)
+        } else if boarding > 0.0 && boarding < 1.0 {
+            (transit::passenger_walk(boarding, k as i32, n), k + 3)
+        } else {
+            continue;
+        };
+        if progress <= 0.0 || progress >= 1.0 {
+            continue;
+        }
+        let x = door_x + dir * (dist * if boarding > 0.0 && boarding < 1.0 { 1.0 - progress } else { progress }) as i32;
+        let (r, g, b) = shirts[(color_i as usize) % shirts.len()];
+        let feet = horizon - 1;
+        let body = (4.0 * scale).max(3.0) as i32;
+        fill_rect(px, w, h, x - 1, feet - body - 2, 3, body, r, g, b, 230);
+        blend(px, w, h, x, feet - body - 4, 238, 200, 164, 230);
+    }
+}
+
+fn draw_station_lamps(px: &mut [u8], w: u32, h: u32, left: i32, right: i32, horizon: i32, scale: f32, lights: f32) {
+    for x in [left + (5.0 * scale) as i32, right - (5.0 * scale) as i32] {
+        line(px, w, h, x, horizon, x, horizon - (12.0 * scale) as i32, 30, 32, 40, 230);
+        if lights > 0.05 {
+            fill_circle(px, w, h, x, horizon - (14.0 * scale) as i32, (3.0 * scale).max(2.0) as i32, 255, 226, 150, (180.0 * lights) as u8);
+        }
+    }
+    fill_rect(px, w, h, left + (8.0 * scale) as i32, horizon - (10.0 * scale) as i32, (10.0 * scale) as i32, (4.0 * scale).max(2.0) as i32, 36, 104, 170, 230);
 }
 
 fn draw_train(px: &mut [u8], w: u32, h: u32, x: i32, horizon: i32, scale: f32, doors: f32, lights: f32, speed: f32, stopped: bool) {

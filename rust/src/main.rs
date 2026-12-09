@@ -86,6 +86,7 @@ fn render_preview(args: &[String], path: &str) -> Result<(), String> {
     });
     let region = halcyon::regions::resolve(&cfg.region_mode, &cfg.weather_city, None, 0.0, 0.0, false);
     let mut d = Diorama::new();
+    d.full_detail = !args.iter().any(|a| a == "--simple");
     let w = 960u32;
     let h = 48u32;
     let bar = halcyon::layout::Rect::new(0, 0, w as i32, h as i32);
