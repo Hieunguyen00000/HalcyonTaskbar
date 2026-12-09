@@ -94,6 +94,16 @@ pub fn restore_at_startup(tap_service_alive: bool) -> bool {
     tap_service_alive
 }
 
+/// `WM_QUERYENDSESSION`. The shell window answers TRUE and does not restore yet.
+pub const WM_QUERYENDSESSION: i32 = 0x0011;
+/// `WM_ENDSESSION`. A nonzero wParam means the session is really ending.
+pub const WM_ENDSESSION: i32 = 0x0016;
+
+/// Only a real end-session (not a cancelled logoff, not the query) restores the bar.
+pub fn is_session_ending(msg: i32, wparam: isize) -> bool {
+    msg == WM_ENDSESSION && wparam != 0
+}
+
 pub fn needs_explorer_restart_for_exact_restore(tap_loaded: bool, exact_restore_loaded: bool) -> bool {
     tap_loaded && !exact_restore_loaded
 }

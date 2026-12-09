@@ -13,7 +13,7 @@ pub struct SoundTarget {
     pub aux: f32,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RegionSoundTraits {
     pub traffic: f32,
     pub horns: f32,

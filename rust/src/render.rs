@@ -8,6 +8,7 @@ use crate::config::AppConfig;
 use crate::layout::{self, Rect};
 use crate::regions::{self, VehicleKind, WaterKind};
 use crate::scene::{self, SceneMood};
+use crate::lightning::LightningSchedule;
 use crate::transit::{self, TrainPhase};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +42,11 @@ pub struct Diorama {
     pub static_rebuilds: u32,
     /// Fuller silhouettes, windows, bridge cables, and train passengers.
     pub full_detail: bool,
+    /// When set, the train cycle position (0..1) replaces the clock. Same role as `DioramaRenderer.DebugTrainCycle`.
+    pub debug_train_cycle: Option<f64>,
+    /// When set, the airplane cycle position (0..1) replaces the clock.
+    pub debug_plane_cycle: Option<f64>,
+    light_cursor: i64,
 }
 
 #[derive(Clone, Copy)]
@@ -118,6 +124,9 @@ impl Diorama {
             buffer_allocs: 0,
             static_rebuilds: 0,
             full_detail: true,
+            debug_train_cycle: None,
+            debug_plane_cycle: None,
+            light_cursor: 0,
         }
     }
 
@@ -147,6 +156,50 @@ impl Diorama {
 
     pub fn pixels(&self) -> &[u8] {
         &self.pixels
+    }
+
+    pub fn width(&self) -> u32 {
+        self.w
+    }
+
+    /// Road vehicles after the last frame, in pixel extents `(left, right, lane)`.
+    /// Bikes are lane 0; cars alternate lanes. The airplane does not move them.
+    pub fn road_extents(&self) -> Vec<(f32, f32, i32)> {
+        let w = self.w as f32;
+        let mut out = Vec::new();
+        for b in &self.bikes {
+            let x = b.x * w;
+            let len = 10.0;
+            out.push((x, x + len, 0));
+        }
+        for (i, car) in self.cars.iter().enumerate() {
+            let x = car.x * w;
+            let len = 14.0;
+            let lane = (i % 2) as i32;
+            if i % 2 == 0 {
+                out.push((x, x + len, lane));
+            } else {
+                out.push((x - len, x, lane));
+            }
+        }
+        out
+    }
+
+    /// Plans strikes and flashes the ones that are due. A flashed strike is what thunder follows.
+    /// Strikes older than 0.75 s, or any strike while effects are hidden, are not shown.
+    pub fn step_lightning(&mut self, sched: &mut LightningSchedule, now: f64, storm: bool, show_effects: bool) {
+        sched.advance(now, storm);
+        if !storm {
+            return;
+        }
+        let due = sched.strikes_since(self.light_cursor);
+        for s in due {
+            self.light_cursor = s.id;
+            if !show_effects || now - s.time > 0.75 {
+                continue;
+            }
+            let _ = sched.mark_shown(s);
+        }
     }
 
     pub fn render(&mut self, cfg: &AppConfig, mood: &SceneMood, region_id: &str, time_secs: f64, width: u32, height: u32, cutouts: &[Rect], bar: Rect) {
@@ -427,7 +480,7 @@ impl Diorama {
             fill_rect(px, w, h, plat_x, horizon - (3.0 * scale) as i32, plat_w.max(16), (4.0 * scale).max(2.0) as i32, 90, 78, 64, 230);
             let period = (cfg.train_crossing_minutes as f64 * 60.0).max(1.0);
             let phase0 = transit::train_stop_start();
-            let p = transit::cycle(phase0, time_secs, period);
+            let p = self.debug_train_cycle.unwrap_or_else(|| transit::cycle(phase0, time_secs, period));
             let train_w = 90.0;
             let st = transit::train_evaluate(p, logical_w, train_w, stop_left.min(logical_w - train_w));
             if st.visible {
@@ -444,7 +497,7 @@ impl Diorama {
         if cfg.show_airplane {
             let period = (cfg.airplane_cycle_minutes as f64 * 60.0).max(1.0);
             let phase0 = if full { 0.24 } else { 0.0 };
-            let p = transit::cycle(phase0, time_secs, period);
+            let p = self.debug_plane_cycle.unwrap_or_else(|| transit::cycle(phase0, time_secs, period));
             let st = transit::plane_evaluate(p, logical_w);
             if st.visible {
                 let x = (st.x * scale) as i32;

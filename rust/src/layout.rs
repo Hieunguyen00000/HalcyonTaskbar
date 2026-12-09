@@ -315,3 +315,68 @@ pub fn decide_overlay_retention(listed: bool, hwnd_alive: bool) -> OverlayRetent
         OverlayRetention::Dispose
     }
 }
+
+/// One taskbar window. `hwnd` is the native handle as a signed pointer-sized value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskbarInfo {
+    pub hwnd: i64,
+    pub bounds: Rect,
+    pub is_primary: bool,
+}
+
+/// Combine the bars found this pass with last-known secondary hwnds that are still readable.
+/// The primary hwnd is never re-added as a secondary. A hwnd already in `found`, or one
+/// `try_read` cannot describe, is left out. Duplicates in `known_secondaries` are ignored.
+pub fn merge_secondary_taskbars(
+    found: &[TaskbarInfo],
+    known_secondaries: &[i64],
+    primary: i64,
+    mut try_read: impl FnMut(i64) -> Option<TaskbarInfo>,
+) -> Vec<TaskbarInfo> {
+    let mut list = found.to_vec();
+    let mut seen: std::collections::HashSet<i64> = list.iter().map(|b| b.hwnd).collect();
+    if primary != 0 {
+        seen.insert(primary);
+    }
+    for &h in known_secondaries {
+        if h == 0 || !seen.insert(h) {
+            continue;
+        }
+        if let Some(info) = try_read(h) {
+            list.push(info);
+        }
+    }
+    list
+}
+
+/// Already-materialized regions used by the per-bar layout hold.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegionsHold {
+    pub bounds: Rect,
+    pub layout_source: String,
+    pub auto_hidden: bool,
+}
+
+/// A source the overlay may trust: a real UIA read, not a fallback or auto-hide snapshot.
+pub fn is_reliable_source(source: &str) -> bool {
+    if source.is_empty() || is_transient_failure(source) {
+        return false;
+    }
+    let src = source.to_ascii_lowercase();
+    if src.starts_with("autohidden") {
+        return false;
+    }
+    src.starts_with("uia(") || src.contains("uia(")
+}
+
+/// Same hold as `should_retain`, for regions already built for one hwnd.
+/// A fallback on one bar does not affect the other bar.
+pub fn should_retain_regions(previous: Option<&RegionsHold>, next: Option<&RegionsHold>) -> bool {
+    let (Some(previous), Some(next)) = (previous, next) else {
+        return false;
+    };
+    if !is_reliable_source(&previous.layout_source) || previous.bounds != next.bounds || next.auto_hidden {
+        return false;
+    }
+    is_transient_failure(&next.layout_source)
+}

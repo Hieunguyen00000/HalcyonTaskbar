@@ -19,6 +19,8 @@ pub const MAX_DAY_CYCLE_MINUTES: f32 = 10080.0;
 pub const DEFAULT_WEATHER_CYCLE_MINUTES: f32 = 12.5;
 pub const MIN_WEATHER_CYCLE_MINUTES: f32 = 0.5;
 pub const MAX_WEATHER_CYCLE_MINUTES: f32 = 1440.0;
+pub const MIN_SEASON_CYCLE_MINUTES: f32 = 0.5;
+pub const MAX_SEASON_CYCLE_MINUTES: f32 = 10080.0;
 pub const MIN_AIRPLANE_CYCLE_MINUTES: f32 = 0.5;
 pub const MAX_AIRPLANE_CYCLE_MINUTES: f32 = 240.0;
 pub const DEFAULT_AIRPLANE_CYCLE_MINUTES: f32 = 3.0;
@@ -120,6 +122,10 @@ pub struct AppConfig {
     pub rgba_bar: Rgba,
     pub effective_opacity: f32,
     pub effective_bar_opacity: f32,
+    /// Runtime only (never saved): weather chosen by "Ngẫu nhiên".
+    pub runtime_weather: Option<String>,
+    /// Runtime only (never saved): season resolved for "Tự đổi mùa" / "Thực tế".
+    pub runtime_season: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -134,6 +140,11 @@ impl AppConfig {
         c.config_version = CURRENT_CONFIG_VERSION;
         c.normalize();
         c
+    }
+
+    /// Field defaults of `new AppConfig()` before `Normalize`.
+    pub fn new_raw() -> Self {
+        Self::raw_defaults()
     }
 
     fn raw_defaults() -> Self {
@@ -229,6 +240,8 @@ impl AppConfig {
             rgba_bar: Rgba::rgb(0, 0, 0),
             effective_opacity: 0.0,
             effective_bar_opacity: 0.0,
+            runtime_weather: None,
+            runtime_season: None,
         }
     }
 
@@ -244,11 +257,28 @@ impl AppConfig {
         if let Some(r) = runtime {
             return r;
         }
+        if let Some(r) = self.runtime_weather.as_deref() {
+            return r;
+        }
         if self.weather_preview == WEATHER_RANDOM {
             "live"
         } else {
             &self.weather_preview
         }
+    }
+
+    /// Season shown right now. A fixed season is itself; cycle/real fall back to the real season at TP.HCM until a runtime value is set.
+    pub fn effective_season(&self, runtime: Option<&str>) -> String {
+        if let Some(r) = runtime {
+            return r.to_string();
+        }
+        if let Some(r) = &self.runtime_season {
+            return r.clone();
+        }
+        if seasons::is_fixed(&self.season) {
+            return self.season.clone();
+        }
+        seasons::real_at(utc_now_civil(), seasons::FALLBACK_LATITUDE).id().to_string()
     }
 
     pub fn normalize(&mut self) {
@@ -322,7 +352,7 @@ impl AppConfig {
             self.season_cycle_enabled = false;
         }
         self.season_cycle_minutes = if self.season_cycle_minutes.is_finite() && self.season_cycle_minutes > 0.0 {
-            self.season_cycle_minutes.clamp(0.5, 10080.0)
+            self.season_cycle_minutes.clamp(MIN_SEASON_CYCLE_MINUTES, MAX_SEASON_CYCLE_MINUTES)
         } else {
             30.0
         };
@@ -417,6 +447,14 @@ impl AppConfig {
 
 fn finite_or(v: f32, fallback: f32) -> f32 {
     if v.is_finite() { v } else { fallback }
+}
+
+fn utc_now_civil() -> crate::time::CivilTime {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    crate::time::CivilTime::from_unix_seconds(secs)
 }
 
 pub fn is_legacy_update_repo(repo: &str) -> bool {

@@ -1,7 +1,7 @@
 //! One lightning schedule shared by the diorama and the thunder bed.
 //! The strike list is capped at 64 so a long storm cannot grow without bound.
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LightningStrike {
     pub id: i64,
     pub time: f64,
@@ -65,13 +65,19 @@ impl FastRng {
     }
 }
 
-#[derive(Clone, Debug)]
+type ShownListener = Box<dyn FnMut(LightningStrike, f64) + Send>;
+
 pub struct LightningSchedule {
     rng: FastRng,
     all: Vec<LightningStrike>,
     next: f64,
     id: i64,
     shown_up_to: i64,
+    now: f64,
+    shown_raises: u64,
+    listeners: Vec<(u64, ShownListener)>,
+    next_listener: u64,
+    dropped: Vec<u64>,
 }
 
 impl LightningSchedule {
@@ -80,10 +86,49 @@ impl LightningSchedule {
     pub const CAP: usize = 64;
 
     pub fn new(seed: i32) -> Self {
-        Self { rng: FastRng::new(seed), all: Vec::new(), next: f64::NAN, id: 0, shown_up_to: 0 }
+        Self {
+            rng: FastRng::new(seed),
+            all: Vec::new(),
+            next: f64::NAN,
+            id: 0,
+            shown_up_to: 0,
+            now: 0.0,
+            shown_raises: 0,
+            listeners: Vec::new(),
+            next_listener: 0,
+            dropped: Vec::new(),
+        }
+    }
+
+    pub fn last_id(&self) -> i64 {
+        self.id
+    }
+
+    pub fn now(&self) -> f64 {
+        self.now
+    }
+
+    /// How many times a strike was flashed for the first time (the C# `Shown` event).
+    pub fn shown_raises(&self) -> u64 {
+        self.shown_raises
+    }
+
+    pub fn subscribe(&mut self, f: ShownListener) -> u64 {
+        self.next_listener += 1;
+        let id = self.next_listener;
+        self.listeners.push((id, f));
+        id
+    }
+
+    pub fn unsubscribe(&mut self, id: u64) {
+        self.listeners.retain(|(i, _)| *i != id);
+        if !self.dropped.contains(&id) {
+            self.dropped.push(id);
+        }
     }
 
     pub fn advance(&mut self, now: f64, storm: bool) {
+        self.now = now;
         if !storm {
             self.next = f64::NAN;
             return;
@@ -120,6 +165,21 @@ impl LightningSchedule {
             return false;
         }
         self.shown_up_to = s.id;
+        self.shown_raises += 1;
+        let now = self.now;
+        let mut listeners = std::mem::take(&mut self.listeners);
+        for (id, f) in listeners.iter_mut() {
+            if self.dropped.contains(id) {
+                continue;
+            }
+            f(s, now);
+        }
+        listeners.retain(|(id, _)| !self.dropped.contains(id));
+        let mut added = std::mem::take(&mut self.listeners);
+        added.retain(|(id, _)| !self.dropped.contains(id));
+        listeners.append(&mut added);
+        self.listeners = listeners;
+        self.dropped.clear();
         true
     }
 

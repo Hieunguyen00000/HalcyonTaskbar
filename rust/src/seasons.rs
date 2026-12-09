@@ -32,6 +32,10 @@ impl SeasonId {
     }
 }
 
+pub fn normalize(text: &str) -> String {
+    parse(text).id().into()
+}
+
 pub fn parse(text: &str) -> SeasonId {
     match regions::fold(text.trim()).as_str() {
         "spring" | "xuan" | "mua xuan" => SeasonId::Spring,

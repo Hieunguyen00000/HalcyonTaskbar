@@ -87,16 +87,17 @@ pub fn virtual_hour(cfg: &AppConfig, local: CivilTime, hour_override: Option<f32
     local.hour_f()
 }
 
-/// Tray label for a cycle length. Vietnamese wording matches v5.5.0 (`30 phút`, `30 giây`).
+/// Tray / panel label for a cycle length, in the current language (`30 phút`, `30 min`, `30 giây`, `30 s`).
 pub fn cycle_label(minutes: f32) -> String {
     if minutes < 1.0 {
-        format!("{} giây", (minutes * 60.0).round() as i32)
+        let n = format!("{}", (minutes * 60.0).round() as i32);
+        crate::i18n::format_key("Seconds", &[&n])
     } else {
         let mut s = format!("{minutes:.4}");
         while s.contains('.') && (s.ends_with('0') || s.ends_with('.')) {
             s.pop();
         }
-        format!("{s} phút")
+        crate::i18n::format_key("Minutes", &[&s])
     }
 }
 
@@ -538,4 +539,34 @@ pub fn arc_screen(t: f32, width: f32, horizon: f32) -> (f32, f32) {
     let rise = (t.clamp(0.0, 1.0) * std::f32::consts::PI).sin();
     let y = horizon - rise * (horizon * 0.82);
     (x, y)
+}
+
+/// Bar geometry after `DioramaRenderer.Ensure`: size is at least 1×1 and the
+/// horizon sits at 72% of the height. The celestial arc is the full width
+/// (sky is not folded into icon gaps until a layout is applied).
+#[derive(Clone, Copy, Debug)]
+pub struct EnsuredBar {
+    pub w: f32,
+    pub h: f32,
+    pub ground_top: f32,
+}
+
+impl EnsuredBar {
+    pub fn ensure(width: i32, height: i32) -> Self {
+        let w = width.max(1) as f32;
+        let h = height.max(1) as f32;
+        Self { w, h, ground_top: h * 0.72 }
+    }
+
+    /// Point on the sun/moon arc. `t` is clamped to [-0.05, 1.05]. Elevation is
+    /// 0 before rise and after set. Matches `DioramaRenderer.ArcPoint`.
+    pub fn arc_point(self, mut t: f32, r: f32) -> (f32, f32, f32) {
+        t = t.clamp(-0.05, 1.05);
+        let elev = (std::f32::consts::PI * t.clamp(0.0, 1.0)).sin().max(0.0);
+        let x = self.w * (0.03 + 0.94 * t);
+        let horizon = self.ground_top + r * 0.35;
+        let top = r + 1.6;
+        let y = horizon - elev * (horizon - top);
+        (x, y, elev)
+    }
 }

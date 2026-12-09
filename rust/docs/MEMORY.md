@@ -24,7 +24,7 @@
 `cargo test` trên Linux (40 test: 25 parity, 6 case C#, 8 bảng hành vi, 1 unit):
 
 - 1500 frame cùng cỡ: `buffer_allocs <= 2`.
-- 4000 frame, xen `release_static` và mở/đóng portal: RSS `/proc/self/status` 3480 → 4964 KiB (tăng 1484 KiB), `buffer_allocs = 1`. Ngưỡng test là dưới 32 000 KiB.
+- 4000 frame, xen `release_static` và 100 lần mở config/portal. RSS Linux `/proc/self/status`: 3512 → 4928 KiB sau 400 frame khởi động, rồi 4928 → 4936 KiB (thêm 8 KiB) đến hết. Tăng thêm sau warmup không tiếp tục. `buffer_allocs = 1`. Ngưỡng test: tổng dưới 32 000 KiB và sau warmup dưới 8 000 KiB.
 - Thu cache khi pause; bỏ monitor thì còn một surface.
 - Sét ≤ 64 sau 5000 bước; device gate không mở lại sau lỗi.
 - 50 lần ghi thời tiết vẫn một snapshot.

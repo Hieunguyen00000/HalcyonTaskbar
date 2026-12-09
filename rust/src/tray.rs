@@ -101,6 +101,32 @@ pub fn plate_color(aid: TrayAid) -> Rgba {
     }
 }
 
+/// The change-detection half of `TrayThemeSignal.Publish`: the wish is published
+/// only when it changes. Opening the named Windows events is a host concern.
+#[derive(Clone, Debug, Default)]
+pub struct TrayThemeWish {
+    last: Option<bool>,
+}
+
+impl TrayThemeWish {
+    pub fn new() -> Self {
+        Self { last: None }
+    }
+
+    /// True when `want_white` differs from the last published wish.
+    pub fn publish(&mut self, want_white: bool) -> bool {
+        if self.last == Some(want_white) {
+            return false;
+        }
+        self.last = Some(want_white);
+        true
+    }
+
+    pub fn wants_white(&self) -> Option<bool> {
+        self.last
+    }
+}
+
 pub fn plate_rect(tray: Rect, bar: Rect, scale: f32) -> Rect {
     if tray.is_empty() || bar.is_empty() {
         return Rect::empty();

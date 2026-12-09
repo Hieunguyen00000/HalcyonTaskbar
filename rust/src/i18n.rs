@@ -23,7 +23,31 @@ pub const NATIVES: [(&str, &str); 4] = [
 pub const APP_NAME: &str = "Halcyon Taskbar";
 
 thread_local! {
-    static LANG: RefCell<String> = RefCell::new(VI.to_string());
+    /// Process language for this thread. A `use_lang` scope does not write here.
+    static GLOBAL: RefCell<String> = RefCell::new(VI.to_string());
+    /// Innermost `use_lang` wins. `set` inside a scope moves only this stack.
+    static SCOPE: RefCell<Vec<String>> = RefCell::new(Vec::new());
+}
+
+/// Restores the previous language scope when dropped. Matches `Lang.Use`.
+#[must_use = "dropping the guard restores the previous language"]
+pub struct LangScope {
+    _private: (),
+}
+
+impl Drop for LangScope {
+    fn drop(&mut self) {
+        SCOPE.with(|s| {
+            s.borrow_mut().pop();
+        });
+    }
+}
+
+/// Use `id` until the guard drops. `set` inside the guard does not change the
+/// language seen after the guard ends.
+pub fn use_lang(id: &str) -> LangScope {
+    SCOPE.with(|s| s.borrow_mut().push(normalize(id).to_string()));
+    LangScope { _private: () }
 }
 
 fn table() -> &'static HashMap<String, Vec<String>> {
@@ -49,6 +73,13 @@ pub fn key_count() -> usize {
     table().len()
 }
 
+/// Every key in the embedded table, sorted.
+pub fn keys() -> Vec<String> {
+    let mut keys: Vec<String> = table().keys().cloned().collect();
+    keys.sort();
+    keys
+}
+
 pub fn translations(key: &str) -> Option<&'static [String]> {
     table().get(key).map(|v| v.as_slice())
 }
@@ -68,26 +99,35 @@ pub fn index(id: &str) -> usize {
 }
 
 pub fn current() -> String {
-    LANG.with(|c| c.borrow().clone())
+    let scoped = SCOPE.with(|s| s.borrow().last().cloned());
+    if let Some(lang) = scoped {
+        lang
+    } else {
+        GLOBAL.with(|g| g.borrow().clone())
+    }
 }
 
 pub fn set(id: &str) -> bool {
-    let n = normalize(id);
-    LANG.with(|c| {
-        if c.borrow().as_str() == n {
-            return false;
-        }
-        *c.borrow_mut() = n.to_string();
-        true
-    })
+    let n = normalize(id).to_string();
+    if current() == n {
+        return false;
+    }
+    let scoped = SCOPE.with(|s| !s.borrow().is_empty());
+    if scoped {
+        SCOPE.with(|s| {
+            if let Some(top) = s.borrow_mut().last_mut() {
+                *top = n;
+            }
+        });
+    } else {
+        GLOBAL.with(|g| *g.borrow_mut() = n);
+    }
+    true
 }
 
 pub fn with_lang<T>(id: &str, f: impl FnOnce() -> T) -> T {
-    let prev = current();
-    set(id);
-    let out = f();
-    set(&prev);
-    out
+    let _scope = use_lang(id);
+    f()
 }
 
 pub fn key_in(lang: &str, key: &str) -> String {
@@ -116,29 +156,40 @@ pub fn format_key(key: &str, args: &[&str]) -> String {
     s
 }
 
-/// Family the portal should ask for. Fonts are not probed here; the Windows
-/// host substitutes Yu Gothic UI / Microsoft YaHei UI when they are installed.
-pub fn ui_font_family(designed: &str, lang: &str, installed: &[&str]) -> String {
+/// Family and whether the style gains bold. `installed` is the font set the
+/// host already enumerated; this function does not probe GDI.
+///
+/// Japanese prefers Yu Gothic UI (semibold when the control was designed that
+/// way). Simplified Chinese prefers Microsoft YaHei UI and adds bold for a
+/// semibold design. Anything that is not Segoe UI is left alone. With none of
+/// those families installed, the designed Segoe UI face is kept.
+pub fn ui_font(designed: &str, bold: bool, lang: &str, installed: &[&str]) -> (String, bool) {
     let lang = normalize(lang);
     let semi = designed.to_ascii_lowercase().ends_with("semibold");
     let segoe = designed.to_ascii_lowercase().starts_with("segoe ui");
     if !segoe {
-        return designed.to_string();
+        return (designed.to_string(), bold);
     }
     let has = |n: &str| installed.iter().any(|f| f.eq_ignore_ascii_case(n));
     if lang == JA {
         let ja = if semi { "Yu Gothic UI Semibold" } else { "Yu Gothic UI" };
         if has(ja) {
-            return ja.to_string();
+            return (ja.to_string(), bold);
         }
         if semi && has("Yu Gothic UI") {
-            return "Yu Gothic UI".into();
+            return ("Yu Gothic UI".into(), true);
         }
         if has("Meiryo UI") {
-            return "Meiryo UI".into();
+            return ("Meiryo UI".into(), bold || semi);
         }
     } else if lang == ZH && has("Microsoft YaHei UI") {
-        return "Microsoft YaHei UI".into();
+        return ("Microsoft YaHei UI".into(), bold || semi);
     }
-    designed.to_string()
+    (designed.to_string(), bold)
+}
+
+/// Family the portal should ask for. Fonts are not probed here; the Windows
+/// host substitutes Yu Gothic UI / Microsoft YaHei UI when they are installed.
+pub fn ui_font_family(designed: &str, lang: &str, installed: &[&str]) -> String {
+    ui_font(designed, false, lang, installed).0
 }

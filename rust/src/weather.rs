@@ -5,6 +5,10 @@ use crate::i18n;
 use crate::time::CivilTime;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WeatherKind {
@@ -76,6 +80,35 @@ pub fn snow_amount(code: i32) -> f32 {
         75 | 86 => 1.0,
         _ => 0.0,
     }
+}
+
+pub fn describe_vi(code: i32, is_day: bool) -> String {
+    i18n::key_in(i18n::VI, &format!("Wx.{}", condition_key(code, is_day)))
+}
+
+/// English labels from v5.5.0 `WeatherCodes.DescribeEn` (not the interface-language table).
+pub fn describe_en(code: i32, is_day: bool) -> String {
+    match code {
+        0 => {
+            if is_day {
+                "Clear"
+            } else {
+                "Clear night"
+            }
+        }
+        1 => "Mostly clear",
+        2 => "Partly cloudy",
+        3 => "Overcast",
+        45 | 48 => "Fog",
+        51 | 53 | 55 | 56 | 57 => "Drizzle",
+        61 | 63 | 65 | 66 | 67 | 80 | 81 | 82 => "Rain",
+        71 | 77 | 85 => "Light snow",
+        73 => "Snow",
+        75 | 86 => "Heavy snow",
+        95 | 96 | 99 => "Storm",
+        _ => "Weather",
+    }
+    .to_string()
 }
 
 pub fn condition_key(code: i32, is_day: bool) -> &'static str {
@@ -317,4 +350,224 @@ pub fn locate_plan(region_mode: &str, follows_region: bool, city: &str, lat: Opt
 
 fn format_coord(v: f64) -> String {
     format!("{v:.2}")
+}
+
+/// Inputs `WeatherService.FetchAsync` reads off `AppConfig`.
+#[derive(Clone, Debug)]
+pub struct WeatherQuery {
+    pub region_mode: String,
+    pub follows_region: bool,
+    pub city: String,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+}
+
+impl WeatherQuery {
+    pub fn from_config(cfg: &crate::config::AppConfig) -> Self {
+        Self {
+            region_mode: cfg.region_mode.clone(),
+            follows_region: cfg.weather_follows_region,
+            city: cfg.weather_city.clone(),
+            latitude: cfg.weather_latitude,
+            longitude: cfg.weather_longitude,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct HttpResponse {
+    pub status: u16,
+    pub body: String,
+}
+
+type Transport = Arc<dyn Fn(&str, &AtomicBool) -> Result<HttpResponse, String> + Send + Sync>;
+
+/// Forecast fetch with a cache file and a last-good snapshot. The transport is the test seam
+/// (and, on a host, the HTTP client). A non-success status, a bad body, or a timeout becomes
+/// an error snapshot and never panics. A later failure keeps the last `ok` snapshot.
+pub struct WeatherService {
+    transport: Transport,
+    cache_path: PathBuf,
+    timeout: Duration,
+    latest: Mutex<Option<WeatherSnapshot>>,
+}
+
+impl WeatherService {
+    pub fn new(
+        cache_dir: &Path,
+        timeout: Duration,
+        transport: impl Fn(&str, &AtomicBool) -> Result<HttpResponse, String> + Send + Sync + 'static,
+    ) -> Self {
+        let _ = std::fs::create_dir_all(cache_dir);
+        let cache_path = cache_dir.join("weather-cache.json");
+        let latest = load_cache(&cache_path);
+        Self {
+            transport: Arc::new(transport),
+            cache_path,
+            timeout,
+            latest: Mutex::new(latest),
+        }
+    }
+
+    pub fn latest(&self) -> Option<WeatherSnapshot> {
+        self.latest.lock().ok().and_then(|g| g.clone())
+    }
+
+    pub fn set_latest(&self, snap: WeatherSnapshot) {
+        if snap.ok {
+            let _ = write_cache(&self.cache_path, &snap);
+        }
+        if let Ok(mut g) = self.latest.lock() {
+            *g = Some(snap);
+        }
+    }
+
+    /// Never panics for network, HTTP, or JSON failures.
+    pub fn fetch_safe(&self, query: &WeatherQuery, now: CivilTime) -> WeatherSnapshot {
+        match self.fetch(query, now) {
+            Ok(snap) => snap,
+            Err(err) => {
+                if let Some(stale) = self.latest().filter(|s| s.ok) {
+                    let mut kept = stale;
+                    kept.error = Some(err);
+                    kept
+                } else {
+                    failed_snapshot(now, err)
+                }
+            }
+        }
+    }
+
+    fn fetch(&self, query: &WeatherQuery, now: CivilTime) -> Result<WeatherSnapshot, String> {
+        let (lat, lon, name, country, source) = self.locate(query)?;
+        let url = forecast_url(lat, lon);
+        let resp = self.http_get(&url)?;
+        if !(200..300).contains(&resp.status) {
+            return Err(format!(
+                "Response status code does not indicate success: {}.",
+                resp.status
+            ));
+        }
+        parse_forecast(&resp.body, &source, &name, &country, lat, lon, now)
+    }
+
+    fn locate(&self, query: &WeatherQuery) -> Result<(f64, f64, String, String, String), String> {
+        let mode = crate::regions::normalize_mode(&query.region_mode);
+        if query.follows_region && mode != "auto" && mode != "default" {
+            let rp = crate::regions::get(&mode);
+            return Ok((rp.lat, rp.lon, rp.weather_city.to_string(), String::new(), format!("region-{}", rp.id)));
+        }
+        if let (Some(lat), Some(lon)) = (query.latitude, query.longitude) {
+            let name = if query.city.trim().is_empty() {
+                format!("{}, {}", format_coord(lat), format_coord(lon))
+            } else {
+                query.city.clone()
+            };
+            return Ok((lat, lon, name, String::new(), "config-coords".into()));
+        }
+        if !query.city.trim().is_empty() {
+            let url = geocode_url(query.city.trim());
+            let resp = self.http_get(&url)?;
+            if !(200..300).contains(&resp.status) {
+                return Err(format!(
+                    "Response status code does not indicate success: {}.",
+                    resp.status
+                ));
+            }
+            let (lat, lon, name, country) = parse_geocode(&resp.body, query.city.trim())?;
+            return Ok((lat, lon, name, country, "config-city".into()));
+        }
+        Err("offline".into())
+    }
+
+    fn http_get(&self, url: &str) -> Result<HttpResponse, String> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let transport = Arc::clone(&self.transport);
+        let cancel_t = Arc::clone(&cancel);
+        let url = url.to_string();
+        std::thread::spawn(move || {
+            let result = transport(&url, &cancel_t);
+            let _ = tx.send(result);
+        });
+        match rx.recv_timeout(self.timeout) {
+            Ok(result) => result,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                cancel.store(true, Ordering::SeqCst);
+                Err(format!(
+                    "The request was canceled due to the configured HttpClient.Timeout of {} milliseconds elapsing.",
+                    self.timeout.as_millis()
+                ))
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err("The request failed.".into()),
+        }
+    }
+}
+
+fn failed_snapshot(now: CivilTime, error: String) -> WeatherSnapshot {
+    WeatherSnapshot {
+        ok: false,
+        source: String::new(),
+        location_name: String::new(),
+        country: String::new(),
+        latitude: 0.0,
+        longitude: 0.0,
+        temperature_c: 0.0,
+        weather_code: 0,
+        is_day: true,
+        precipitation: 0.0,
+        cloud_cover: 0.0,
+        fetched_unix: now.unix_seconds(),
+        error: Some(error),
+    }
+}
+
+fn load_cache(path: &Path) -> Option<WeatherSnapshot> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    let obj = value.as_object()?;
+    let ok = obj.get("ok").or_else(|| obj.get("Ok")).and_then(|v| v.as_bool()).unwrap_or(false);
+    if !ok {
+        return None;
+    }
+    Some(WeatherSnapshot {
+        ok: true,
+        source: json_str(obj, "source"),
+        location_name: json_str(obj, "locationName"),
+        country: json_str(obj, "country"),
+        latitude: json_f64(obj, "latitude"),
+        longitude: json_f64(obj, "longitude"),
+        temperature_c: json_f64(obj, "temperatureC") as f32,
+        weather_code: json_f64(obj, "weatherCode") as i32,
+        is_day: obj.get("isDay").and_then(|v| v.as_bool()).unwrap_or(true),
+        precipitation: json_f64(obj, "precipitation") as f32,
+        cloud_cover: json_f64(obj, "cloudCover") as f32,
+        fetched_unix: 0.0,
+        error: None,
+    })
+}
+
+fn json_str(obj: &serde_json::Map<String, Value>, key: &str) -> String {
+    obj.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string()
+}
+
+fn json_f64(obj: &serde_json::Map<String, Value>, key: &str) -> f64 {
+    obj.get(key).and_then(|v| v.as_f64()).unwrap_or(0.0)
+}
+
+fn write_cache(path: &Path, snap: &WeatherSnapshot) -> Result<(), String> {
+    let body = serde_json::json!({
+        "ok": snap.ok,
+        "source": snap.source,
+        "locationName": snap.location_name,
+        "country": snap.country,
+        "latitude": snap.latitude,
+        "longitude": snap.longitude,
+        "temperatureC": snap.temperature_c,
+        "weatherCode": snap.weather_code,
+        "isDay": snap.is_day,
+        "precipitation": snap.precipitation,
+        "cloudCover": snap.cloud_cover,
+    });
+    std::fs::write(path, body.to_string()).map_err(|e| e.to_string())
 }

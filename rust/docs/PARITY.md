@@ -31,7 +31,7 @@ Bản Rust nằm cạnh app C#. Không thay `AudioTaskbar.exe`, test C#, bộ c�
 
 ## Còn khác bản WinForms v5.5.0
 
-Ma trận từng case C# nằm ở `docs/COVERAGE.md`. Bản Rust **không** tương đương đủ 1261 case.
+Ma trận từng case C# nằm ở `docs/COVERAGE.md`. Trên 1261 case portable: **920 covered, 0 partial, 341 na, 0 missing**. 341 case na cần cửa sổ WinForms, glyph GDI, `cmd.exe`, Authenticode, hoặc mutex kernel. Bản Rust **không** tương đương giao diện desktop.
 
 - Bảng điều khiển là danh sách dọc tự vẽ, cùng các mục (khu vực, thời tiết, mùa, ngày đêm, ngôn ngữ, hotkey, ô kiểm, lưu, đóng, thoát), chưa phải bố cục thẻ và đo chữ GDI từng control của `PortalForm.cs`. 266 case text-fit và 36 case DPI WinForms được ghi **na** vì lý do đó. Công thức DPI từ 96 và «không cộng dồn» thì có test Rust.
 - Nét vẽ gần hơn (cầu, nhà, hành khách) nhưng chưa phải từng path GDI+ trong `Scenery.cs`.

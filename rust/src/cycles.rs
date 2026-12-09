@@ -17,6 +17,11 @@ pub fn in_pool(season: SeasonId, id: &str) -> bool {
     pool(season).iter().any(|(p, _)| *p == id)
 }
 
+/// Legacy v5.4 `weatherCycleMode` names.
+pub fn normalize_mode(mode: &str) -> String {
+    crate::config::normalize_weather_cycle_mode(mode)
+}
+
 pub fn pick_random(season: SeasonId, exclude: Option<&str>, rng: &mut Rng) -> String {
     let all = pool(season);
     let filtered: Vec<_> = all.iter().copied().filter(|(id, _)| Some(*id) != exclude).collect();

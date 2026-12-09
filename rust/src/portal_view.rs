@@ -6,8 +6,11 @@
 //! Closing with unsaved edits is save / discard / cancel.
 
 use crate::color::Rgba;
+use crate::config::AppConfig;
 use crate::i18n;
 use crate::portal::{CloseChoice, Portal};
+use crate::regions::RegionProfile;
+use crate::weather::WeatherSnapshot;
 
 #[derive(Clone, Debug)]
 pub struct ComboBox {
@@ -67,26 +70,112 @@ pub fn row_width_for(text: &str, dpi: i32) -> i32 {
     text_width_px(text, font) + px(28, dpi)
 }
 
-fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
-    a.mix(b, t)
+/// Panel colours from `PortalForm.Palette`. The scrollbar is mixed from these, not from system chrome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PanelPalette {
+    pub dark: bool,
+    pub back: Rgba,
+    pub card: Rgba,
+    pub border: Rgba,
+    pub text: Rgba,
+    pub sub: Rgba,
+    pub hover: Rgba,
 }
 
-pub fn dark_scrollbar() -> ScrollPalette {
-    let back = Rgba::rgb(32, 33, 38);
-    let border = Rgba::rgb(70, 74, 84);
-    let sub = Rgba::rgb(168, 174, 186);
-    let hover = Rgba::rgb(62, 66, 76);
-    ScrollPalette {
-        track: back,
-        idle: mix(border, sub, 0.28),
-        hover: mix(hover, sub, 0.45),
-        drag: mix(sub, Rgba::rgb(236, 238, 242), 0.35),
+pub fn dark_panel() -> PanelPalette {
+    PanelPalette {
+        dark: true,
+        back: Rgba::rgb(32, 33, 38),
+        card: Rgba::rgb(43, 45, 52),
+        border: Rgba::rgb(70, 74, 84),
+        text: Rgba::rgb(236, 238, 242),
+        sub: Rgba::rgb(168, 174, 186),
+        hover: Rgba::rgb(62, 66, 76),
     }
 }
 
+pub fn light_panel() -> PanelPalette {
+    PanelPalette {
+        dark: false,
+        back: Rgba::rgb(242, 244, 247),
+        card: Rgba::rgb(255, 255, 255),
+        border: Rgba::rgb(214, 219, 226),
+        text: Rgba::rgb(28, 32, 40),
+        sub: Rgba::rgb(96, 104, 118),
+        hover: Rgba::rgb(234, 238, 243),
+    }
+}
+
+/// Track is the panel background. Thumb idle / hover / drag are `Mix(border, sub, 0.28 / 0.58 / 0.85)`.
+pub fn scrollbar_colors(panel: PanelPalette) -> ScrollPalette {
+    ScrollPalette {
+        track: panel.back,
+        idle: panel.border.mix(panel.sub, 0.28),
+        hover: panel.border.mix(panel.sub, 0.58),
+        drag: panel.border.mix(panel.sub, 0.85),
+    }
+}
+
+pub fn dark_scrollbar() -> ScrollPalette {
+    scrollbar_colors(dark_panel())
+}
+
 pub fn is_system_light(c: Rgba) -> bool {
+    let r = c.r as i32;
+    let g = c.g as i32;
+    let b = c.b as i32;
     (c.r >= 230 && c.g >= 230 && c.b >= 230)
-        || (c.r >= 200 && c.g >= 200 && c.b >= 200 && (c.r as i32 - c.g as i32).abs() < 12 && (c.g as i32 - c.b as i32).abs() < 12 && (c.r as u16 + c.g as u16 + c.b as u16) / 3 >= 200)
+        || (c.r >= 200
+            && c.g >= 200
+            && c.b >= 200
+            && (r - g).abs() < 12
+            && (g - b).abs() < 12
+            && r - g.min(b) < 12
+            && (r + g + b) / 3 >= 200)
+}
+
+/// Theme applied to an open combo's drop-down list. Light mode leaves the list alone.
+pub fn combo_list_theme(dark: bool) -> Option<&'static str> {
+    if dark {
+        Some("DarkMode_Explorer")
+    } else {
+        None
+    }
+}
+
+/// Footer column widths. Each button keeps its text width when the row can afford it;
+/// leftover space is shared so the three cells fill `total` exactly. Margins live inside the cells.
+pub fn footer_columns(total: i32, gap: i32, needed: &[i32]) -> Vec<i32> {
+    let n = needed.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let n_i = n as i32;
+    let avail = total - gap * (n_i - 1);
+    let sum: i32 = needed.iter().copied().sum();
+    let mut w = vec![0i32; n];
+    if sum <= avail {
+        let equal = avail / n_i;
+        if needed.iter().all(|x| *x <= equal) {
+            w.fill(equal);
+        } else {
+            let extra = (avail - sum) / n_i;
+            for (cell, need) in w.iter_mut().zip(needed.iter().copied()) {
+                *cell = need + extra;
+            }
+        }
+    } else {
+        for (cell, need) in w.iter_mut().zip(needed.iter().copied()) {
+            *cell = ((need as f64) * (avail as f64) / (sum as f64)).floor() as i32;
+        }
+    }
+    let used: i32 = w.iter().sum();
+    w[n - 1] += avail - used;
+    for (i, cell) in w.iter_mut().enumerate() {
+        let margin = if i == 0 || i + 1 == n { gap / 2 } else { gap };
+        *cell += margin;
+    }
+    w
 }
 
 #[derive(Clone, Debug)]
@@ -109,6 +198,41 @@ pub enum RowKind {
     ButtonExit,
 }
 
+#[derive(Clone, Debug)]
+pub struct NumberBox {
+    pub id: &'static str,
+    pub value: f32,
+    pub min: f32,
+    pub max: f32,
+    pub increment: f32,
+    pub enabled: bool,
+    pub visible: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThumbRect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl ThumbRect {
+    pub fn right(self) -> i32 {
+        self.x + self.w
+    }
+
+    pub fn bottom(self) -> i32 {
+        self.y + self.h
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ComboArrow {
+    Up,
+    Down,
+}
+
 #[derive(Clone)]
 pub struct PortalView {
     pub portal: Portal,
@@ -118,8 +242,12 @@ pub struct PortalView {
     pub settings_expanded: bool,
     pub sound_expanded: bool,
     pub dpi: i32,
+    pub padding_top: i32,
     pub combos: Vec<ComboBox>,
     pub checks: Vec<(&'static str, bool)>,
+    pub numbers: Vec<NumberBox>,
+    pub save_count: u32,
+    pub discard_count: u32,
 }
 
 impl PortalView {
@@ -133,6 +261,7 @@ impl PortalView {
             settings_expanded: true,
             sound_expanded: false,
             dpi,
+            padding_top: px(12, dpi),
             combos: Vec::new(),
             checks: vec![
                 ("weather", true),
@@ -144,6 +273,13 @@ impl PortalView {
                 ("autoupdate", true),
                 ("minimized", false),
             ],
+            numbers: vec![
+                NumberBox { id: "weatherMinutes", value: 5.0, min: 0.5, max: 180.0, increment: 1.0, enabled: true, visible: true },
+                NumberBox { id: "seasonMinutes", value: 30.0, min: 0.5, max: 10080.0, increment: 1.0, enabled: true, visible: true },
+                NumberBox { id: "planeMinutes", value: 3.0, min: 0.5, max: 240.0, increment: 0.5, enabled: true, visible: true },
+            ],
+            save_count: 0,
+            discard_count: 0,
         };
         view.rebuild_combos(&lang);
         view.relayout();
@@ -205,7 +341,119 @@ impl PortalView {
 
     pub fn set_dpi(&mut self, dpi: i32) {
         self.dpi = dpi.max(96);
+        self.padding_top = px(12, self.dpi);
         self.relayout();
+    }
+
+    /// The custom bar replaces system AutoScroll. It is shown only while the content is taller than the viewport.
+    pub fn system_autoscroll(&self) -> bool {
+        false
+    }
+
+    pub fn dark_scroll_bar_visible(&self) -> bool {
+        self.scrolling()
+    }
+
+    pub fn scroll_bar_width(&self) -> i32 {
+        scrollbar_width(self.dpi)
+    }
+
+    /// Stack Y after a scroll: padding top minus the offset. Collapsing clamps the offset; it does not jump to zero
+    /// unless the new range is zero.
+    pub fn content_y(&self) -> i32 {
+        self.padding_top - self.scroll_y
+    }
+
+    pub fn scroll_content_to(&mut self, y: i32) {
+        self.scroll_y = y.clamp(0, self.scroll_max());
+    }
+
+    pub fn thumb_rect(&self) -> ThumbRect {
+        let bar_w = self.scroll_bar_width();
+        let travel = self.viewport_h.max(0);
+        let range = self.scroll_max();
+        let viewport = self.viewport_h.max(1);
+        let content = range + viewport;
+        if content <= viewport || travel <= 0 {
+            return ThumbRect { x: 0, y: 0, w: 0, h: 0 };
+        }
+        let min_thumb = (bar_w * 2).max(24);
+        let mut thumb_h = min_thumb.max(((viewport as f64) / (content as f64) * (travel as f64)).round() as i32);
+        thumb_h = thumb_h.min(travel);
+        let room = (travel - thumb_h).max(0);
+        let y = if range == 0 || room == 0 {
+            0
+        } else {
+            ((self.scroll_y as f64) / (range as f64) * (room as f64)).round() as i32
+        };
+        let pad = 2.max((bar_w as f64 * 0.22).round() as i32);
+        ThumbRect { x: pad, y, w: (bar_w - 2 * pad).max(3), h: thumb_h }
+    }
+
+    /// Click above the thumb pages up; click on or below it pages down. The thumb stays inside the bar.
+    pub fn page_towards(&mut self, y: i32) {
+        let page = (self.viewport_h.max(1) * 9 / 10).max(1);
+        let thumb_y = self.thumb_rect().y;
+        let next = if y < thumb_y { self.scroll_y - page } else { self.scroll_y + page };
+        self.scroll_y = next.clamp(0, self.scroll_max());
+    }
+
+    pub fn season_minutes_shown(&self) -> bool {
+        self.portal.draft.season == "cycle"
+    }
+
+    pub fn weather_interval_shown(&self) -> bool {
+        self.portal.draft.weather_preview == "random"
+    }
+
+    pub fn set_weather_cycle_minutes(&mut self, minutes: f32) {
+        self.portal.draft.weather_cycle_random_minutes = minutes;
+        self.portal.draft.normalize();
+    }
+
+    pub fn saved_hint(&self) -> String {
+        if self.portal.dirty() {
+            i18n::text("Unsaved")
+        } else {
+            i18n::text("Saved")
+        }
+    }
+
+    pub fn save_enabled(&self) -> bool {
+        self.portal.dirty()
+    }
+
+    pub fn save(&mut self) {
+        self.portal.save();
+        self.save_count += 1;
+    }
+
+    /// Nothing unsaved: leave without asking. Otherwise one prompt decides save, discard, or cancel.
+    pub fn confirm_leave(&mut self, prompt: &mut dyn FnMut() -> CloseChoice) -> bool {
+        if !self.portal.dirty() {
+            return true;
+        }
+        match prompt() {
+            CloseChoice::Save => {
+                self.save();
+                true
+            }
+            CloseChoice::Discard => {
+                self.portal.close(CloseChoice::Discard);
+                self.discard_count += 1;
+                true
+            }
+            CloseChoice::Cancel => false,
+        }
+    }
+
+    pub fn set_check(&mut self, id: &str, on: bool) {
+        if let Some(c) = self.checks.iter_mut().find(|c| c.0 == id) {
+            c.1 = on;
+        }
+        if id == "padding" {
+            self.portal.draft.show_icon_padding = on;
+        }
     }
 
     pub fn set_settings_expanded(&mut self, on: bool) {
@@ -248,6 +496,43 @@ impl PortalView {
         WheelResult::PanelScrolled
     }
 
+    /// A horizontal wheel over a closed combo changes neither the selection nor the panel offset.
+    pub fn horizontal_wheel(&mut self, _target: WheelTarget, _delta: i32) -> WheelResult {
+        WheelResult::Edge
+    }
+
+    /// Arrow keys on a focused combo change the option. They are not stolen to scroll the panel.
+    pub fn arrow_on_combo(&mut self, index: usize, key: ComboArrow) {
+        let Some(combo) = self.combos.get_mut(index) else { return };
+        match key {
+            ComboArrow::Down => {
+                if combo.selected + 1 < combo.options.len() {
+                    combo.selected += 1;
+                }
+            }
+            ComboArrow::Up => {
+                if combo.selected > 0 {
+                    combo.selected -= 1;
+                }
+            }
+        }
+    }
+
+    /// A wheel over a number box changes its value and does not scroll the panel.
+    pub fn wheel_number(&mut self, index: usize, delta: i32) -> bool {
+        let Some(n) = self.numbers.get_mut(index) else { return false };
+        if !n.enabled || !n.visible || n.increment == 0.0 || delta == 0 {
+            return false;
+        }
+        let dir = if delta > 0 { 1.0 } else { -1.0 };
+        let next = (n.value + dir * n.increment).clamp(n.min, n.max);
+        if (next - n.value).abs() <= f32::EPSILON {
+            return false;
+        }
+        n.value = next;
+        true
+    }
+
     pub fn selection(&self, id: &str) -> Option<usize> {
         self.combos.iter().find(|c| c.id == id).map(|c| c.selected)
     }
@@ -285,10 +570,27 @@ impl PortalView {
         if self.combos.get(index).map(|c| c.id) == Some("weather") {
             let id = ["live", "random", "sunny", "cloudy", "rain", "storm", "snow", "night"].get(option).copied().unwrap_or("live");
             self.portal.set_weather(id);
+            self.sync_selection_from_draft();
         }
         if self.combos.get(index).map(|c| c.id) == Some("season") {
             let id = ["real", "cycle", "spring", "summer", "autumn", "winter"].get(option).copied().unwrap_or("summer");
             self.portal.set_season(id);
+            self.sync_selection_from_draft();
+        }
+    }
+
+    fn sync_selection_from_draft(&mut self) {
+        let weather = self.portal.draft.weather_preview.clone();
+        let season = self.portal.draft.season.clone();
+        if let Some(c) = self.combos.iter_mut().find(|c| c.id == "weather") {
+            if let Some(i) = ["live", "random", "sunny", "cloudy", "rain", "storm", "snow", "night"].iter().position(|id| *id == weather) {
+                c.selected = i;
+            }
+        }
+        if let Some(c) = self.combos.iter_mut().find(|c| c.id == "season") {
+            if let Some(i) = ["real", "cycle", "spring", "summer", "autumn", "winter"].iter().position(|id| *id == season) {
+                c.selected = i;
+            }
         }
     }
 
@@ -332,5 +634,60 @@ impl PortalView {
             Some(c) => self.portal.close(c),
             None => false,
         }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortalInfoLines {
+    pub line1: String,
+    pub line2: String,
+}
+
+/// Location and scene lines shown in the info card. A missing forecast still produces a line.
+pub fn portal_info_lines(weather: Option<&WeatherSnapshot>, cfg: &AppConfig, region: &RegionProfile) -> PortalInfoLines {
+    let ok = weather.is_some_and(|w| w.ok);
+    let location = if ok {
+        crate::scene::short_place(weather.map(|w| w.location_name.as_str()))
+    } else {
+        i18n::text("NoLocation")
+    };
+    let temp = if ok {
+        weather.unwrap().temperature_text(cfg.weather_units == "fahrenheit")
+    } else {
+        "—".into()
+    };
+    let cond = if ok { weather.unwrap().condition() } else { i18n::text("NoData") };
+    let mode = crate::seasons::normalize_mode(&cfg.season);
+    let effective = if crate::seasons::is_fixed(&cfg.season) {
+        mode.clone()
+    } else {
+        crate::seasons::real_at(
+            crate::time::CivilTime::new(2026, 12, 9, 8, 0, 0),
+            crate::seasons::FALLBACK_LATITUDE,
+        )
+        .id()
+        .to_string()
+    };
+    let season_name = i18n::text(&format!("Season.{effective}"));
+    let suffix = if mode == "cycle" {
+        i18n::text("SuffixCycle")
+    } else if mode == "real" {
+        i18n::text("SuffixReal")
+    } else {
+        String::new()
+    };
+    let showing_id = cfg.effective_weather(None);
+    let showing_name = match showing_id {
+        "sunny" | "cloudy" | "rain" | "storm" | "snow" | "night" => i18n::text(&format!("Weather.{showing_id}")),
+        _ => i18n::text("LiveWeatherOf").replace("{0}", &cond),
+    };
+    let showing = if cfg.weather_preview == "random" {
+        format!("{showing_name}{}", i18n::text("SuffixRandom"))
+    } else {
+        showing_name
+    };
+    PortalInfoLines {
+        line1: i18n::format_key("InfoLine1", &[&location, &temp, &cond]),
+        line2: i18n::format_key("InfoLine2", &[&region.name(), &format!("{season_name}{suffix}"), &showing]),
     }
 }

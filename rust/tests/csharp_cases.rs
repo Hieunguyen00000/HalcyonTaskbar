@@ -410,7 +410,11 @@ fn long_simulated_run_does_not_grow_rss_without_bound() {
     };
     let mut d = halcyon::render::Diorama::new();
     let bar = halcyon::layout::Rect::new(0, 0, 960, 48);
-    for i in 0..4000 {
+    for i in 0..400 {
+        d.render(&cfg, &mood, "tokyo", i as f64 * 0.05, 960, 48, &[], bar);
+    }
+    let warmed = rss_kb();
+    for i in 400..4000 {
         let hidden = i % 800 > 700;
         if hidden {
             d.release_static();
@@ -429,6 +433,8 @@ fn long_simulated_run_does_not_grow_rss_without_bound() {
     }
     let after = rss_kb();
     let growth = after.saturating_sub(before);
+    let after_warmup = after.saturating_sub(warmed);
     assert!(growth < 32_000, "RSS grew {growth} KiB ({before} -> {after}); buffers {}", d.buffer_allocs);
+    assert!(after_warmup < 8_000, "RSS kept growing after warmup by {after_warmup} KiB");
     assert!(d.buffer_allocs <= 3);
 }
