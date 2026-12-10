@@ -1,0 +1,117 @@
+//! Adaptive frame clock and per-monitor surface ownership.
+//!
+//! The configured FPS (15–90) is the ceiling. A calm scene drops to a quarter of
+//! that (never below 4). A locked session, a hidden overlay, or a fullscreen app
+//! pauses painting entirely. Static sky caches are dropped while paused, and a
+//! monitor that disappears drops its whole surface.
+
+use crate::render::Diorama;
+
+pub fn next_delay_ms(target_fps: u32, motion: f32, paused: bool) -> Option<u32> {
+    if paused {
+        return None;
+    }
+    let cap = target_fps.clamp(15, 90);
+    let fps = if motion < 0.12 {
+        (cap / 4).max(4)
+    } else if motion < 0.35 {
+        (cap / 2).max(8)
+    } else {
+        cap
+    };
+    Some((1000 / fps).max(1))
+}
+
+pub fn motion_of(rain: f32, snow: f32, storm: bool, train_visible: bool, plane_visible: bool, ambient: bool, cyclist: bool) -> f32 {
+    let mut m: f32 = 0.04;
+    if storm || rain > 0.2 || snow > 0.2 {
+        m = m.max(1.0);
+    }
+    if train_visible || plane_visible {
+        m = m.max(0.85);
+    }
+    if cyclist {
+        m = m.max(0.45);
+    }
+    if ambient {
+        m = m.max(0.22);
+    }
+    m
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PowerFlags {
+    pub overlay_visible: bool,
+    pub locked: bool,
+    pub fullscreen: bool,
+}
+
+impl PowerFlags {
+    pub fn paused(self) -> bool {
+        !self.overlay_visible || self.locked || self.fullscreen
+    }
+}
+
+pub struct MonitorSurface {
+    pub id: u64,
+    pub diorama: Diorama,
+}
+
+pub struct SurfaceSet {
+    pub surfaces: Vec<MonitorSurface>,
+}
+
+impl SurfaceSet {
+    pub fn new() -> Self {
+        Self { surfaces: Vec::new() }
+    }
+
+    /// Keep surfaces whose ids are still present. New ids get a fresh diorama.
+    /// Removed monitors drop their buffers immediately.
+    pub fn sync(&mut self, ids: &[u64]) {
+        self.surfaces.retain(|s| ids.contains(&s.id));
+        for id in ids {
+            if !self.surfaces.iter().any(|s| s.id == *id) {
+                self.surfaces.push(MonitorSurface { id: *id, diorama: Diorama::new() });
+            }
+        }
+    }
+
+    pub fn set_paused(&mut self, paused: bool) {
+        if paused {
+            for s in &mut self.surfaces {
+                s.diorama.release_static();
+            }
+        }
+    }
+
+    pub fn live_buffers(&self) -> usize {
+        self.surfaces.iter().filter(|s| s.diorama.buffer_bytes() > 0).count()
+    }
+
+    pub fn static_bytes(&self) -> usize {
+        self.surfaces.iter().map(|s| s.diorama.static_bytes()).sum()
+    }
+}
+
+/// Counts the resources a long-running session is allowed to hold.
+#[derive(Clone, Debug, Default)]
+pub struct ResourceLedger {
+    pub frame_buffers: usize,
+    pub static_caches: usize,
+    pub audio_devices: usize,
+    pub worker_threads: usize,
+    pub weather_snapshots: usize,
+    pub lightning_strikes: usize,
+}
+
+impl ResourceLedger {
+    pub fn bounded(&self) -> bool {
+        self.frame_buffers <= 16
+            && self.static_caches <= 16
+            && self.audio_devices <= 1
+            && self.worker_threads <= 4
+            && self.weather_snapshots <= 1
+            && self.lightning_strikes <= 64
+    }
+}

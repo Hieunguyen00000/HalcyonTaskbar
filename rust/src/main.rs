@@ -1,0 +1,124 @@
+//! `halcyon-taskbar` — Rust host. Windows keeps the taskbar overlay. macOS and
+//! Linux run their own dock or panel window. `--render` paints one frame on
+//! every OS. It does not replace `AudioTaskbar.exe`.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+use halcyon::config::AppConfig;
+use halcyon::i18n;
+use halcyon::render::{self, Diorama};
+use halcyon::scene::{self, ComposeInput};
+use halcyon::seasons::{self, SeasonCycler};
+use halcyon::time::CivilTime;
+use std::env;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--version") {
+        println!("{} {}", i18n::APP_NAME, halcyon::VERSION);
+        return ExitCode::SUCCESS;
+    }
+    if let Some(path) = flag_value(&args, "--render") {
+        if let Err(err) = render_preview(&args, &path) {
+            eprintln!("{err}");
+            return ExitCode::from(1);
+        }
+        println!("wrote {path}");
+        return ExitCode::SUCCESS;
+    }
+    #[cfg(windows)]
+    {
+        if args.iter().any(|a| a == "--self-check") {
+            return if headless_ok() { ExitCode::SUCCESS } else { ExitCode::from(2) };
+        }
+        match halcyon::winhost::run(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("{err}");
+                ExitCode::from(1)
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if !headless_ok() {
+            return ExitCode::from(2);
+        }
+        return match halcyon::host_linux::run(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("{err}");
+                ExitCode::from(1)
+            }
+        };
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if !headless_ok() {
+            return ExitCode::from(2);
+        }
+        return match halcyon::host_macos::run(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("{err}");
+                ExitCode::from(1)
+            }
+        };
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = args;
+        if headless_ok() {
+            println!(
+                "{name} {ver} (Rust port). No desktop host is built for this OS. Use --render out.bmp to paint one frame.",
+                name = i18n::APP_NAME,
+                ver = halcyon::VERSION
+            );
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn flag_value(args: &[String], name: &str) -> Option<String> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
+}
+
+fn render_preview(args: &[String], path: &str) -> Result<(), String> {
+    let mut cfg = AppConfig::fresh();
+    if let Some(preview) = flag_value(args, "--preview") {
+        cfg.apply_weather_override_selection(&preview);
+    }
+    if let Some(region) = flag_value(args, "--region") {
+        cfg.region_mode = region;
+        cfg.normalize();
+    }
+    let hour = flag_value(args, "--hour").and_then(|s| s.parse::<f32>().ok());
+    let local = CivilTime::new(2026, 6, 15, hour.unwrap_or(12.0) as u32, 0, 0);
+    let mut cycler = SeasonCycler::new();
+    let season = cycler.current(local, &cfg.season, cfg.season_cycle_minutes, seasons::FALLBACK_LATITUDE);
+    let preview = cfg.weather_preview.clone();
+    let mood = scene::compose(ComposeInput {
+        cfg: &cfg,
+        local,
+        hour_override: hour,
+        live: None,
+        season,
+        weather_preview: &preview,
+    });
+    let region = halcyon::regions::resolve(&cfg.region_mode, &cfg.weather_city, None, 0.0, 0.0, false);
+    let mut d = Diorama::new();
+    d.full_detail = !args.iter().any(|a| a == "--simple");
+    let w = 960u32;
+    let h = 48u32;
+    let bar = halcyon::layout::Rect::new(0, 0, w as i32, h as i32);
+    d.render(&cfg, &mood, region.id, 12.0, w, h, &[], bar);
+    render::write_bmp(&PathBuf::from(path), d.pixels(), w, h).map_err(|e| e.to_string())
+}
+
+fn headless_ok() -> bool {
+    let cfg = AppConfig::fresh();
+    cfg.fps >= 15 && cfg.language == "vi" && cfg.update_repo.contains("HalcyonTaskbar")
+}

@@ -1,0 +1,428 @@
+//! Windows host. One layered, click-through overlay per taskbar. Each overlay
+//! owns a single DIB section that is recreated only when the taskbar size
+//! changes, then released on drop.
+//!
+//! Taskbar transparency is still the C++ TaskbarTap.dll (XAML Diagnostics).
+//! This host never calls CreateRemoteThread and never asks for Administrator.
+//! F8 hides the overlay and does not detach the TAP. Exit signals Restore and
+//! releases the host lease so the DLL writes the original taskbar back.
+
+#![cfg(windows)]
+
+use crate::config::{self, AppConfig};
+use crate::i18n;
+use crate::layout::Rect;
+use crate::lifecycle::ShellSession;
+use crate::pace::{self, PowerFlags};
+use crate::regions;
+use crate::render::Diorama;
+use crate::lifecycle::HotkeyEffect;
+use crate::safety::tap_events;
+use crate::tap_host::TapSession;
+use crate::tray_win::{self, TrayIcon};
+use crate::wasapi::AudioIo;
+use crate::scene::{self, ComposeInput};
+use crate::seasons::{self, SeasonCycler};
+use crate::time::CivilTime;
+use std::ffi::c_void;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
+    DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::RegisterHotKey;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowExW, FindWindowW, GetMessageW, GetWindowRect, PostQuitMessage, RegisterClassExW,
+    SetTimer, SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_SHOWWINDOW, ULW_ALPHA, WM_DESTROY, WM_HOTKEY, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
+};
+
+const AC_SRC_OVER: u8 = 0;
+const AC_SRC_ALPHA: u8 = 1;
+
+struct Dib {
+    w: i32,
+    h: i32,
+    mem: HDC,
+    bmp: HBITMAP,
+    old: HGDIOBJ,
+    bits: *mut u8,
+}
+
+impl Dib {
+    fn empty() -> Self {
+        Self { w: 0, h: 0, mem: std::ptr::null_mut(), bmp: std::ptr::null_mut(), old: std::ptr::null_mut(), bits: std::ptr::null_mut() }
+    }
+
+    /// Recreate the section only when the pixel size changes.
+    unsafe fn ensure(&mut self, w: i32, h: i32) -> bool {
+        if w <= 0 || h <= 0 {
+            return false;
+        }
+        if self.w == w && self.h == h && !self.bits.is_null() {
+            return true;
+        }
+        self.destroy();
+        let screen = GetDC(std::ptr::null_mut());
+        let mem = CreateCompatibleDC(screen);
+        ReleaseDC(std::ptr::null_mut(), screen);
+        if mem.is_null() {
+            return false;
+        }
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                biSizeImage: 0,
+                biXPelsPerMeter: 0,
+                biYPelsPerMeter: 0,
+                biClrUsed: 0,
+                biClrImportant: 0,
+            },
+            bmiColors: [windows_sys::Win32::Graphics::Gdi::RGBQUAD { rgbBlue: 0, rgbGreen: 0, rgbRed: 0, rgbReserved: 0 }],
+        };
+        let mut bits: *mut c_void = std::ptr::null_mut();
+        let bmp = CreateDIBSection(mem, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        if bmp.is_null() || bits.is_null() {
+            DeleteDC(mem);
+            return false;
+        }
+        let old = SelectObject(mem, bmp);
+        self.w = w;
+        self.h = h;
+        self.mem = mem;
+        self.bmp = bmp;
+        self.old = old;
+        self.bits = bits as *mut u8;
+        true
+    }
+
+    unsafe fn destroy(&mut self) {
+        if !self.mem.is_null() && !self.old.is_null() {
+            SelectObject(self.mem, self.old);
+        }
+        if !self.bmp.is_null() {
+            DeleteObject(self.bmp);
+        }
+        if !self.mem.is_null() {
+            DeleteDC(self.mem);
+        }
+        *self = Self::empty();
+    }
+}
+
+impl Drop for Dib {
+    fn drop(&mut self) {
+        unsafe { self.destroy() }
+    }
+}
+
+struct Overlay {
+    id: u64,
+    hwnd: HWND,
+    dib: Dib,
+    diorama: Diorama,
+}
+
+pub fn run(args: &[String]) -> Result<(), String> {
+    let _ = args;
+    let singleton = match acquire_singleton() {
+        Some(h) => h,
+        None => return Ok(()),
+    };
+    let (mut cfg, _) = config::load_path(&config::local_config_path());
+    cfg.retire_audio_engine();
+    i18n::set(&cfg.language);
+    let mut session = ShellSession::new();
+    let mut overlays: Vec<Overlay> = Vec::new();
+    let mut cycler = SeasonCycler::new();
+    let result = unsafe { message_loop(&mut cfg, &mut session, &mut overlays, &mut cycler) };
+    unsafe { CloseHandle(singleton) };
+    result
+}
+
+fn acquire_singleton() -> Option<windows_sys::Win32::Foundation::HANDLE> {
+    let name = wide(tap_events::SINGLETON);
+    unsafe {
+        let handle = CreateMutexW(std::ptr::null(), 1, name.as_ptr());
+        if handle.is_null() {
+            return None;
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            CloseHandle(handle);
+            return None;
+        }
+        Some(handle)
+    }
+}
+
+unsafe fn message_loop(cfg: &mut AppConfig, session: &mut ShellSession, overlays: &mut Vec<Overlay>, cycler: &mut SeasonCycler) -> Result<(), String> {
+    let class_host = wide("HalcyonRustHost");
+    let class_overlay = wide("HalcyonRustOverlay");
+    let instance = GetModuleHandleW(std::ptr::null());
+    register(&class_host, instance, Some(host_proc))?;
+    register(&class_overlay, instance, Some(host_proc))?;
+    let host = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        class_host.as_ptr(),
+        wide(i18n::APP_NAME).as_ptr(),
+        0,
+        0,
+        0,
+        0,
+        0,
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+        instance,
+        std::ptr::null(),
+    );
+    if host.is_null() {
+        return Err("host window failed".into());
+    }
+    if let Some(hk) = crate::hotkey::try_parse(&cfg.hotkey) {
+        RegisterHotKey(host, 1, hk.modifiers, hk.vk);
+    }
+    SetTimer(host, 1, 33, None);
+    let primary = FindWindowW(wide("Shell_TrayWnd").as_ptr(), std::ptr::null());
+    let mut pid = 0u32;
+    if !primary.is_null() {
+        windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(primary, &mut pid);
+    }
+    let tap = TapSession::attach(pid, &tap_dll_path());
+    if tap.attached {
+        session.note_attached(pid);
+    } else {
+        session.note_safe();
+    }
+    let tray = TrayIcon::add(host);
+    let mut audio: Option<AudioIo> = None;
+    let mut layouts: std::collections::HashMap<u64, crate::layout::LayoutSnapshot> = std::collections::HashMap::new();
+    let started = unix_now();
+    let mut msg = MSG { hwnd: std::ptr::null_mut(), message: 0, wParam: 0, lParam: 0, time: 0, pt: POINT { x: 0, y: 0 } };
+    while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+        if msg.message == WM_HOTKEY {
+            match session.toggle_hotkey() {
+                HotkeyEffect::HiddenRestore => tap.signal_restore(),
+                HotkeyEffect::Shown => {
+                    if session.gate.tap_applied {
+                        tap.signal_apply();
+                    }
+                }
+                _ => {}
+            }
+        }
+        if msg.message == tray_win::CALLBACK {
+            if let Some(id) = tray.on_callback(msg.lParam) {
+                match id.as_str() {
+                    "open" => {
+                        crate::portal_win::open(host, cfg);
+                    }
+                    "update" => {
+                        try_self_update(cfg);
+                    }
+                    "exit" => {
+                        session.exit();
+                        tap.signal_restore();
+                        PostQuitMessage(0);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if msg.message == WM_TIMER {
+            if cfg.sound_master_volume > 0 && audio.is_none() && session.gate.overlay_visible {
+                audio = Some(AudioIo::open_loopback_and_render());
+            }
+            if !session.gate.overlay_visible {
+                audio = None;
+            }
+            let delay = paint(cfg, session, overlays, cycler, instance, class_overlay.as_ptr(), started, &mut layouts);
+            SetTimer(host, 1, delay, None);
+        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    session.exit();
+    tap.signal_restore();
+    drop(tray);
+    drop(audio);
+    drop(tap);
+    overlays.clear();
+    Ok(())
+}
+
+fn try_self_update(cfg: &AppConfig) {
+    if cfg.update_feed_url.is_empty() {
+        return;
+    }
+    let Ok(feed) = crate::updater_win::download(&cfg.update_feed_url) else { return };
+    let Ok(text) = String::from_utf8(feed) else { return };
+    let Ok(info) = crate::updater::parse_latest_json(&text) else { return };
+    let Some(current) = crate::updater::SemVer::parse(crate::VERSION) else { return };
+    if crate::updater::decide_install(false, &current, &info, None) != crate::updater::InstallDecision::InstallRustBinary {
+        return;
+    }
+    let Some(sha) = info.sha256.clone() else { return };
+    let Ok(bytes) = crate::updater_win::download(&info.setup_url) else { return };
+    let dir = crate::config::local_config_path().parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
+    let _ = crate::updater::commit_download(&dir, &info.setup_name, &bytes, &sha);
+}
+
+fn tap_dll_path() -> String {
+    let mut buf = [0u16; 512];
+    let n = unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW(std::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32) };
+    if n > 0 {
+        let exe = String::from_utf16_lossy(&buf[..n as usize]);
+        if let Some(dir) = std::path::Path::new(&exe).parent() {
+            let beside = dir.join("TaskbarTap.dll");
+            if beside.exists() {
+                return beside.to_string_lossy().into_owned();
+            }
+        }
+    }
+    crate::config::local_config_path().parent().unwrap_or(std::path::Path::new(".")).join("TaskbarTap.dll").to_string_lossy().into_owned()
+}
+
+unsafe fn register(class: &[u16], instance: windows_sys::Win32::Foundation::HINSTANCE, proc: windows_sys::Win32::UI::WindowsAndMessaging::WNDPROC) -> Result<(), String> {
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        style: CS_HREDRAW | CS_VREDRAW,
+        lpfnWndProc: proc,
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: instance,
+        hIcon: std::ptr::null_mut(),
+        hCursor: std::ptr::null_mut(),
+        hbrBackground: std::ptr::null_mut(),
+        lpszMenuName: std::ptr::null(),
+        lpszClassName: class.as_ptr(),
+        hIconSm: std::ptr::null_mut(),
+    };
+    if RegisterClassExW(&wc) == 0 && GetLastError() != 1410 {
+        return Err("RegisterClassExW failed".into());
+    }
+    Ok(())
+}
+
+unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if msg == WM_DESTROY {
+        PostQuitMessage(0);
+        return 0;
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, cycler: &mut SeasonCycler, instance: windows_sys::Win32::Foundation::HINSTANCE, overlay_class: *const u16, started: f64, layouts: &mut std::collections::HashMap<u64, crate::layout::LayoutSnapshot>) -> u32 {
+    let mut bars = Vec::new();
+    unsafe {
+        let mut prev: HWND = std::ptr::null_mut();
+        let primary = FindWindowW(wide("Shell_TrayWnd").as_ptr(), std::ptr::null());
+        if !primary.is_null() {
+            bars.push(primary);
+        }
+        if cfg.show_on_all_monitors {
+            loop {
+                let next = FindWindowExW(std::ptr::null_mut(), prev, wide("Shell_SecondaryTrayWnd").as_ptr(), std::ptr::null());
+                if next.is_null() {
+                    break;
+                }
+                bars.push(next);
+                prev = next;
+            }
+        }
+    }
+    let ids: Vec<u64> = bars.iter().map(|h| *h as u64).collect();
+    overlays.retain(|o| ids.contains(&o.id));
+    let paused = PowerFlags { overlay_visible: session.gate.overlay_visible, locked: false, fullscreen: false }.paused();
+    if paused {
+        for o in overlays.iter_mut() {
+            o.diorama.release_static();
+            unsafe { ShowWindow(o.hwnd, 0) };
+        }
+        return 250;
+    }
+    let now = CivilTime::from_unix_seconds(unix_now());
+    let season = cycler.current(now, &cfg.season, cfg.season_cycle_minutes, seasons::FALLBACK_LATITUDE);
+    let preview = cfg.effective_weather(None).to_string();
+    let mood = scene::compose(ComposeInput { cfg, local: now, hour_override: None, live: None, season, weather_preview: &preview });
+    let region = regions::resolve(&cfg.region_mode, &cfg.weather_city, None, 0.0, 0.0, false);
+    let t = unix_now() - started;
+    let mut motion = 0.0f32;
+    for hwnd in bars {
+        let rect = window_rect(hwnd);
+        if rect.w < 8 || rect.h < 8 {
+            continue;
+        }
+        let id = hwnd as u64;
+        if !overlays.iter().any(|o| o.id == id) {
+            let created = unsafe {
+                CreateWindowExW(
+                    WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+                    overlay_class,
+                    wide("Halcyon").as_ptr(),
+                    WS_POPUP,
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    instance,
+                    std::ptr::null(),
+                )
+            };
+            if !created.is_null() {
+                overlays.push(Overlay { id, hwnd: created, dib: Dib::empty(), diorama: Diorama::new() });
+            }
+        }
+        let Some(slot) = overlays.iter_mut().find(|o| o.id == id) else { continue };
+        let previous = layouts.get(&id);
+        let snap = crate::uia_win::probe(hwnd, previous);
+        let cutouts = snap.items.clone();
+        layouts.insert(id, snap);
+        slot.diorama.render(cfg, &mood, region.id, t, rect.w as u32, rect.h as u32, &cutouts, rect);
+        motion = motion.max(pace::motion_of(mood.rain_amt, mood.snow_amt, mood.is_storm, cfg.show_train, cfg.show_airplane, cfg.show_ambient_details, cfg.show_cyclist));
+        unsafe {
+            if slot.dib.ensure(rect.w, rect.h) {
+                std::ptr::copy_nonoverlapping(slot.diorama.pixels().as_ptr(), slot.dib.bits, slot.diorama.pixels().len());
+                let screen = GetDC(std::ptr::null_mut());
+                let dst = POINT { x: rect.x, y: rect.y };
+                let size = windows_sys::Win32::Foundation::SIZE { cx: rect.w, cy: rect.h };
+                let src = POINT { x: 0, y: 0 };
+                let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA };
+                UpdateLayeredWindow(slot.hwnd, screen, &dst, &size, slot.dib.mem, &src, 0, &blend, ULW_ALPHA);
+                ReleaseDC(std::ptr::null_mut(), screen);
+                // Insert immediately after the taskbar so icons stay above the scene.
+                SetWindowPos(slot.hwnd, hwnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            }
+        }
+    }
+    pace::next_delay_ms(cfg.fps as u32, motion, false).unwrap_or(33)
+}
+
+fn window_rect(hwnd: HWND) -> Rect {
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    unsafe {
+        if GetWindowRect(hwnd, &mut r) == 0 {
+            return Rect::empty();
+        }
+    }
+    Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top)
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn unix_now() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
