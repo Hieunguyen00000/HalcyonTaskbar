@@ -28,6 +28,7 @@ pub mod store;
 pub mod time;
 pub mod transit;
 pub mod tray;
+pub mod platform;
 pub mod updater;
 pub mod weather;
 
@@ -47,6 +48,13 @@ pub mod portal_win;
 pub mod updater_win;
 #[cfg(windows)]
 pub mod winhost;
+
+#[cfg(target_os = "linux")]
+pub mod host_linux;
+#[cfg(target_os = "macos")]
+pub mod host_macos;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod host_audio;
 
 pub const VERSION: &str = "5.5.0";
 pub const APP_NAME: &str = "Halcyon Taskbar";

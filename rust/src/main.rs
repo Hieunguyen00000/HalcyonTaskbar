@@ -1,6 +1,6 @@
-//! `halcyon-taskbar` — Rust host. On Windows it runs the tray app. Everywhere
-//! else it can still render a frame (`--render`) and run a headless self-check.
-//! It does not replace `AudioTaskbar.exe`.
+//! `halcyon-taskbar` — Rust host. Windows keeps the taskbar overlay. macOS and
+//! Linux run their own dock or panel window. `--render` paints one frame on
+//! every OS. It does not replace `AudioTaskbar.exe`.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use halcyon::config::AppConfig;
@@ -40,14 +40,38 @@ fn main() -> ExitCode {
             }
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        if !headless_ok() {
+            return ExitCode::from(2);
+        }
+        return match halcyon::host_linux::run(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("{err}");
+                ExitCode::from(1)
+            }
+        };
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if !headless_ok() {
+            return ExitCode::from(2);
+        }
+        return match halcyon::host_macos::run(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("{err}");
+                ExitCode::from(1)
+            }
+        };
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         let _ = args;
         if headless_ok() {
             println!(
-                "{name} {ver} (Rust port). This process is not the Windows UI host. \
-                 Build with --target x86_64-pc-windows-msvc to run the taskbar overlay. \
-                 Use --render out.bmp to paint one frame here.",
+                "{name} {ver} (Rust port). No desktop host is built for this OS. Use --render out.bmp to paint one frame.",
                 name = i18n::APP_NAME,
                 ver = halcyon::VERSION
             );

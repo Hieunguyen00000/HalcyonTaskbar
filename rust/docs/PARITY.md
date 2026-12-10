@@ -39,6 +39,22 @@ Ma trận từng case C# nằm ở `docs/COVERAGE.md`. Trên 1261 case portable:
 - Chưa chạy binary trên session Windows có Explorer, nên TAP, UIA, khay, portal, loa và overlay sống chưa được nhìn thấy. CI Windows chạy `cargo test` (logic) và build exe, không mở desktop.
 - `enableAudio` vẫn bị host tắt lúc chạy, giống `TrayApp` v4/v5. Âm nền dùng `soundMasterVolume`.
 
+## Từng hệ điều hành
+
+| | Windows | macOS | Linux |
+|---|---|---|---|
+| Lõi cảnh, config, mùa, updater policy | Có, test | Cùng lõi, test | Cùng lõi, test |
+| Overlay | Layered taskbar + TAP | Cửa sổ click-through trên `visibleFrame` | X11 dock hoặc layer-shell |
+| Khay | `Shell_NotifyIconW` | Status item | StatusNotifierItem |
+| Âm thanh | WASAPI | AudioQueue | ALSA |
+| Một phiên | Mutex `Local\Hieunv1.AudioTaskbar.Singleton` | File lock | `flock` trong `XDG_RUNTIME_DIR` |
+| Cấu hình | `%LOCALAPPDATA%\AudioTaskbar` | Application Support | `XDG_CONFIG_HOME` |
+| Tự chạy | Không đổi so với host Windows hiện tại | LaunchAgent | `.desktop` autostart |
+| Cập nhật | Cài `halcyon-taskbar.exe` | Chỉ báo, không tự thay | Chỉ báo, không tự thay |
+| Đã nhìn trên desktop | Chưa | Chưa | Chưa |
+
+GNOME Wayland không có layer-shell: host in câu hướng dẫn và, nếu có XWayland, dùng cửa sổ trong suốt thường. Công thức đặt thanh (Dock dưới/trái/phải/trên, autohide, hai màn hình, workarea) có test, không cần máy thật.
+
 ## Nhận dạng không đổi
 
 Mutex, AppData `AudioTaskbar`, tên exe C#, package family `HubertNguyen.AudioTaskbar_z52jp6qfzprfp`, Store ID `9PMQLC03S8Z6`, CLSID TaskbarTap.

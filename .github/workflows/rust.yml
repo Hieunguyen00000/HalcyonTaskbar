@@ -20,10 +20,64 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+      - name: System libraries
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev libdbus-1-dev
       - uses: dtolnay/rust-toolchain@stable
       - name: Unit and behaviour tests
         working-directory: rust
         run: cargo test --locked
+      - name: Release binary
+        working-directory: rust
+        run: cargo build --release --locked
+      - name: Package
+        run: tar -C rust/target/release -czf halcyon-taskbar-linux.tar.gz halcyon-taskbar
+      - uses: actions/upload-artifact@v7
+        with:
+          name: halcyon-taskbar-linux
+          path: halcyon-taskbar-linux.tar.gz
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Unit and behaviour tests
+        working-directory: rust
+        run: cargo test --locked
+      - name: Release binaries
+        working-directory: rust
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+      - name: Universal app
+        run: |
+          mkdir -p HalcyonTaskbar.app/Contents/MacOS
+          lipo -create \
+            rust/target/aarch64-apple-darwin/release/halcyon-taskbar \
+            rust/target/x86_64-apple-darwin/release/halcyon-taskbar \
+            -output HalcyonTaskbar.app/Contents/MacOS/halcyon-taskbar
+          cat > HalcyonTaskbar.app/Contents/Info.plist << 'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleName</key><string>Halcyon Taskbar</string>
+            <key>CFBundleDisplayName</key><string>Halcyon Taskbar</string>
+            <key>CFBundleIdentifier</key><string>com.hubertnguyen.halcyon-taskbar</string>
+            <key>CFBundleExecutable</key><string>halcyon-taskbar</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>5.5.0</string>
+            <key>LSUIElement</key><true/>
+          </dict></plist>
+          EOF
+          tar -czf halcyon-taskbar-macos.tar.gz HalcyonTaskbar.app
+      - uses: actions/upload-artifact@v7
+        with:
+          name: halcyon-taskbar-macos
+          path: halcyon-taskbar-macos.tar.gz
+          if-no-files-found: error
 
   windows:
     runs-on: windows-latest

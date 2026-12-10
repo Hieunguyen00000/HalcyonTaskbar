@@ -637,6 +637,45 @@ impl PortalView {
     }
 }
 
+/// Paint the same rows the Win32 portal lists, into a BGRA buffer.
+/// Unix settings windows use this. It is not the WinForms card layout.
+pub fn paint_portal(view: &PortalView, pixels: &mut [u8], width: i32, height: i32) {
+    let width = width.max(0) as usize;
+    let height = height.max(0) as usize;
+    let need = width.saturating_mul(height).saturating_mul(4);
+    if pixels.len() < need || width == 0 || height == 0 {
+        return;
+    }
+    let bg = Rgba::rgb(32, 33, 38);
+    let row_c = Rgba::rgb(46, 48, 56);
+    let title = Rgba::rgb(70, 110, 150);
+    for y in 0..height {
+        for x in 0..width {
+            put(pixels, width, x, y, bg);
+        }
+    }
+    for row in view.rows() {
+        let y0 = (row.y - view.scroll_y).max(0) as usize;
+        let y1 = ((row.y - view.scroll_y + row.h).max(0) as usize).min(height);
+        let color = if row.kind == RowKind::Title { title } else { row_c };
+        for y in y0..y1 {
+            for x in 8..width.saturating_sub(8) {
+                put(pixels, width, x, y, color);
+            }
+        }
+    }
+}
+
+fn put(pixels: &mut [u8], width: usize, x: usize, y: usize, c: Rgba) {
+    let i = (y * width + x) * 4;
+    if i + 3 < pixels.len() {
+        pixels[i] = c.b;
+        pixels[i + 1] = c.g;
+        pixels[i + 2] = c.r;
+        pixels[i + 3] = c.a;
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PortalInfoLines {
     pub line1: String,
