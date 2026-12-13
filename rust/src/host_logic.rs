@@ -44,10 +44,9 @@ pub fn hold_taskbar_band(class: &str, fg_w: i32, fg_h: i32, mon_w: i32, mon_h: i
     }
 }
 
-/// Win+Tab raises the scene onto the strip. The frame's rectangle on this
-/// machine does not pass a "covers the monitor" test, and the taskbar stays
-/// visible and uncloaked, so that test must not decide. Alt+Tab holds Alt, and
-/// stays tucked under the taskbar so the icons are not covered.
+/// Win+Tab raises the scene onto the strip. The previous build raised it in
+/// virtualized 1536×864 coordinates, so this is the one retry at physical
+/// pixels. Alt+Tab holds Alt and stays under the taskbar.
 pub fn raise_scene_over_task_view(task_view_open: bool, alt_held: bool) -> bool {
     task_view_open && !alt_held
 }

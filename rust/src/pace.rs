@@ -31,6 +31,13 @@ pub fn next_delay_ms(target_fps: u32, _motion: f32, paused: bool) -> Option<u32>
     Some((1000 / cap).max(8))
 }
 
+/// Milliseconds to wait after a frame so the start-to-start gap stays on the
+/// period. A 33 ms wait that starts after the paint runs slower than 30 fps.
+/// The floor of 1 ms keeps a slow frame from arming a zero delay.
+pub fn wait_after_frame_ms(period_ms: u32, spent_ms: u32) -> u32 {
+    period_ms.saturating_sub(spent_ms).max(1)
+}
+
 pub fn motion_of(rain: f32, snow: f32, storm: bool, train_visible: bool, plane_visible: bool, ambient: bool, cyclist: bool) -> f32 {
     let mut m: f32 = 0.04;
     if storm || rain > 0.2 || snow > 0.2 {
@@ -127,7 +134,16 @@ impl ResourceLedger {
 
 #[cfg(test)]
 mod tests {
-    use super::{present_due, probe_due, PROBE_INTERVAL_MS};
+    use super::{present_due, probe_due, wait_after_frame_ms, PROBE_INTERVAL_MS};
+
+    #[test]
+    fn the_next_wait_keeps_a_30_fps_period_after_the_paint() {
+        assert_eq!(wait_after_frame_ms(33, 0), 33);
+        assert_eq!(wait_after_frame_ms(33, 8), 25);
+        assert_eq!(wait_after_frame_ms(33, 33), 1);
+        assert_eq!(wait_after_frame_ms(33, 80), 1);
+        assert_eq!(wait_after_frame_ms(250, 10), 240);
+    }
 
     #[test]
     fn uia_is_not_every_frame_and_a_still_strip_is_not_presented() {

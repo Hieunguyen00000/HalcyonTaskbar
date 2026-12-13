@@ -102,12 +102,18 @@ jobs:
           if (-not (Test-Path $log)) { throw "smoke wrote no log" }
           $tail = Get-Content $log -Tail 40
           $tail | Write-Host
-          $text = $tail -join "`n"
+          $text = Get-Content $log -Raw
           if ($text -notmatch "fullscreen probe hid the overlay") {
             throw "smoke log never recorded that the fullscreen probe hid the overlay"
           }
           if ($text -match "fullscreen probe did not hide the overlay") {
             throw "smoke log says the fullscreen probe left the overlay visible"
+          }
+          if ($text -notmatch "mode=PerMonitorV2") {
+            throw "smoke log did not record PerMonitorV2 DPI awareness"
+          }
+          if ($text -notmatch "frame clock: waitable-hires") {
+            throw "smoke log did not record the high-resolution frame clock"
           }
           Get-FileHash .\target\release\halcyon-taskbar.exe -Algorithm SHA256 | Format-List
       - uses: actions/setup-dotnet@v6

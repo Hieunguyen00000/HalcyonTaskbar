@@ -28,19 +28,24 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
     DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::RegisterHotKey;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Threading::{CreateMutexW, OpenProcess, QueryFullProcessImageNameW};
+use windows_sys::Win32::System::Threading::{
+    CreateMutexW, CreateWaitableTimerExW, OpenProcess, QueryFullProcessImageNameW, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS,
+};
+use windows_sys::Win32::UI::HiDpi::{
+    AreDpiAwarenessContextsEqual, GetDpiForSystem, GetDpiForWindow, GetThreadDpiAwarenessContext, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW, FindWindowW, GetClassNameW, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, IsWindow, IsWindowVisible, PeekMessageW,
-    PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
-    UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW, ULW_ALPHA, WM_CLOSE, WM_DESTROY,
-    WM_DPICHANGED, WM_HOTKEY, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW, FindWindowW, GetClassNameW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, IsWindow, IsWindowVisible, MsgWaitForMultipleObjects,
+    PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
+    UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, MSG, PM_REMOVE, QS_ALLINPUT, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, ULW_ALPHA,
+    WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_HOTKEY, WM_QUIT, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
 };
 
 #[link(name = "user32")]
@@ -173,8 +178,10 @@ const WTS_SESSION_LOCK: WPARAM = 0x7;
 const WTS_SESSION_UNLOCK: WPARAM = 0x8;
 
 pub fn run(args: &[String]) -> Result<(), String> {
+    let dpi_line = enable_per_monitor_v2();
     install_panic_log();
     crate::host_log::line("startup");
+    crate::host_log::line(&dpi_line);
     let smoke = smoke_seconds(args);
     if smoke.is_some() {
         crate::host_log::line("smoke: message loop without TAP");
@@ -356,7 +363,6 @@ unsafe fn message_loop(cfg: &mut AppConfig, mut session: &mut ShellSession, mut 
     if let Some(hk) = crate::hotkey::try_parse(&cfg.hotkey) {
         RegisterHotKey(host, 1, hk.modifiers, hk.vk);
     }
-    SetTimer(host, 1, 33, None);
     let primary = FindWindowW(wide("Shell_TrayWnd").as_ptr(), std::ptr::null());
     let mut pid = 0u32;
     if !primary.is_null() {
@@ -424,59 +430,55 @@ unsafe fn message_loop(cfg: &mut AppConfig, mut session: &mut ShellSession, mut 
     let mut smoke_phase = 0u8;
     let mut probe: HWND = std::ptr::null_mut();
     let mut msg = MSG { hwnd: std::ptr::null_mut(), message: 0, wParam: 0, lParam: 0, time: 0, pt: POINT { x: 0, y: 0 } };
-    while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+    let period = pace::next_delay_ms(host_ctx.cfg.fps as u32, 0.0, false).unwrap_or(33);
+    let frame_timer = CreateWaitableTimerExW(std::ptr::null(), std::ptr::null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    let _timer_guard = FrameTimerGuard(frame_timer);
+    if frame_timer.is_null() {
+        FRAME_CLOCK.store(CLOCK_SETTIMER, Ordering::Relaxed);
+        crate::host_log::line(&format!("frame clock: settimer period_ms={period} (high-resolution timer unavailable, err={})", GetLastError()));
+        SetTimer(host, 1, period, None);
+    } else {
+        FRAME_CLOCK.store(CLOCK_HIRES, Ordering::Relaxed);
+        FRAME_TIMER.store(frame_timer as *mut c_void, Ordering::SeqCst);
+        crate::host_log::line(&format!("frame clock: waitable-hires period_ms={period}"));
+        arm_frame_timer(period);
+    }
+    let timer_count = if frame_timer.is_null() { 0 } else { 1 };
+    // SetTimer's WM_TIMER is coalesced onto the 15.6 ms system tick, so a 33 ms
+    // period lands near 47 ms and missed ticks push p95 to ~100 ms. The
+    // high-resolution waitable timer wakes this thread directly. Animation time
+    // is the wall clock, so a late frame still moves the scene by the real gap.
+    'messages: loop {
+        while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+            if msg.message == WM_QUIT {
+                break 'messages;
+            }
+            if smoke_deadline.is_some_and(|deadline| unix_now() >= deadline) {
+                note_quit("smoke deadline");
+                PostQuitMessage(0);
+            }
+            // Display, lock, and power are handled in host_proc. Logging them here as
+            // well doubled every event, because the broadcast also reaches the overlay.
+            // Dispatch first so a timer that hides the overlay is applied before the
+            // smoke check below reads IsWindowVisible.
+            if !(msg.message == WM_DPICHANGED && msg.lParam == 0) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if let Some(err) = smoke_step(smoke, started, &mut smoke_phase, &mut probe, host, instance, &host_ctx) {
+                return Err(err);
+            }
+        }
         if smoke_deadline.is_some_and(|deadline| unix_now() >= deadline) {
             note_quit("smoke deadline");
             PostQuitMessage(0);
+            continue;
         }
-        // Display, lock, and power are handled in host_proc. Logging them here as
-        // well doubled every event, because the broadcast also reaches the overlay.
-        // Dispatch first so a timer that hides the overlay is applied before the
-        // smoke check below reads IsWindowVisible.
-        if !(msg.message == WM_DPICHANGED && msg.lParam == 0) {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-        if smoke.is_some() {
-            let elapsed = unix_now() - started;
-            if smoke_phase == 0 && elapsed > 0.4 {
-                PostMessageW(host, WM_HOTKEY, 1, 0);
-                smoke_phase = 1;
-            } else if smoke_phase == 1 && elapsed > 0.9 {
-                PostMessageW(host, WM_HOTKEY, 1, 0);
-                smoke_phase = 2;
-            } else if smoke_phase == 2 && elapsed > 1.3 {
-                probe = create_fullscreen_probe(instance);
-                SMOKE_PROBE.store(probe as *mut c_void, Ordering::SeqCst);
-                if !probe.is_null() {
-                    SetForegroundWindow(probe);
-                }
-                PostMessageW(host, 0x0113, 1, 0);
-                smoke_phase = 3;
-            } else if smoke_phase == 3 && elapsed > 1.7 {
-                let visible = host_ctx.overlays.iter().any(|o| !o.hwnd.is_null() && IsWindowVisible(o.hwnd) != 0);
-                if visible {
-                    note_quit("smoke: fullscreen probe did not hide the overlay");
-                    crate::host_log::line("smoke: fullscreen probe did not hide the overlay");
-                    return Err("smoke: hideWhenFullscreen ignored a covering window".into());
-                }
-                crate::host_log::line("smoke: fullscreen probe hid the overlay");
-                if !probe.is_null() {
-                    DestroyWindow(probe);
-                    probe = std::ptr::null_mut();
-                }
-                SMOKE_PROBE.store(std::ptr::null_mut(), Ordering::SeqCst);
-                smoke_phase = 4;
-            } else if smoke_phase == 4 && elapsed > 2.1 {
-                let visible = host_ctx.overlays.iter().any(|o| !o.hwnd.is_null() && IsWindowVisible(o.hwnd) != 0);
-                if !visible {
-                    note_quit("smoke: overlay stayed hidden after the fullscreen window closed");
-                    return Err("smoke: overlay stayed hidden after the fullscreen window closed".into());
-                }
-                note_quit("smoke: WM_CLOSE after probe");
-                PostMessageW(host, WM_CLOSE, 0, 0);
-                smoke_phase = 5;
-            }
+        let wake = MsgWaitForMultipleObjects(timer_count, &frame_timer, 0, 500, QS_ALLINPUT);
+        if timer_count == 1 && wake == WAIT_OBJECT_0 {
+            on_timer(&mut host_ctx);
+        } else if wake == 0xFFFF_FFFF {
+            std::thread::sleep(std::time::Duration::from_millis(15));
         }
     }
     if winevent != 0 {
@@ -582,6 +584,11 @@ struct HostCtx<'a> {
 static HOST: AtomicPtr<HostCtx<'static>> = AtomicPtr::new(std::ptr::null_mut());
 static HOST_HWND: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static TASK_VIEW_HOLD: AtomicBool = AtomicBool::new(false);
+static OVERLAY_RECT_LOGGED: AtomicBool = AtomicBool::new(false);
+static FRAME_TIMER: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static FRAME_CLOCK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+const CLOCK_HIRES: u8 = 1;
+const CLOCK_SETTIMER: u8 = 2;
 static QUIT_REASON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 fn note_quit(reason: &str) {
@@ -657,7 +664,16 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
         return 0;
     }
     if msg == WM_DISPLAYCHANGE || msg == WM_DPICHANGED {
-        crate::host_log::line("display or dpi change");
+        if msg == WM_DPICHANGED && lparam != 0 {
+            let dpi = (wparam & 0xffff) as u32;
+            let suggested = &*(lparam as *const RECT);
+            let w = suggested.right - suggested.left;
+            let h = suggested.bottom - suggested.top;
+            crate::host_log::line(&format!("dpi change: dpi={dpi} suggested={},{} {w}x{h}", suggested.left, suggested.top));
+            SetWindowPos(hwnd, std::ptr::null_mut(), suggested.left, suggested.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        } else {
+            crate::host_log::line("display or dpi change");
+        }
         invalidate_overlays((*ctx).overlays);
         return 0;
     }
@@ -776,6 +792,7 @@ unsafe fn on_tray(ctx: &mut HostCtx<'_>, lparam: LPARAM) {
 }
 
 unsafe fn on_timer(ctx: &mut HostCtx<'_>) {
+    let started = unix_now();
     ctx.tap.poll_signals();
     if !tray_win::MENU_OPEN.load(Ordering::SeqCst) {
         if let Some(line) = ctx.tray.ensure() {
@@ -807,12 +824,25 @@ unsafe fn on_timer(ctx: &mut HostCtx<'_>) {
         ctx.synthetic,
         ctx.tap.attached,
     );
-    SetTimer(ctx.host, 1, delay, None);
+    let spent = ((unix_now() - started) * 1000.0).round().max(0.0) as u32;
+    let wait = pace::wait_after_frame_ms(delay, spent);
+    if FRAME_TIMER.load(Ordering::SeqCst).is_null() {
+        SetTimer(ctx.host, 1, wait, None);
+    } else {
+        arm_frame_timer(wait);
+    }
 }
 
 /// Overlay windows share no quit. Destroying one monitor must not re-enter the
 /// host proc or post quit, and must not run Drop on the window itself.
 unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if msg == WM_DPICHANGED {
+        let ctx = HOST.load(Ordering::SeqCst);
+        if !ctx.is_null() {
+            invalidate_overlays((*ctx).overlays);
+        }
+        return 0;
+    }
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
@@ -877,11 +907,12 @@ fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, c
     let snap = unsafe { foreground_snap(&bars) };
     let primary = bars.first().copied().unwrap_or(std::ptr::null_mut());
     let taskbar_visible = !primary.is_null() && unsafe { IsWindowVisible(primary) } != 0;
-    let taskbar_cloaked = unsafe { window_cloaked(primary) };
+    let taskbar_cloaked = window_cloaked(primary);
+    let bar_rect = if primary.is_null() { Rect::empty() } else { window_rect(primary) };
     let raise = crate::host_logic::raise_scene_over_task_view(snap.hold_band, snap.alt_held);
     if snap.hold_band && !TASK_VIEW_HOLD.swap(true, Ordering::Relaxed) {
         crate::host_log::line(&format!(
-            "task view: class={} frame={},{} {}x{} monitor={},{} {}x{} alt={} taskbar_visible={} cloaked={}; {}",
+            "task view: class={} frame={},{} {}x{} monitor={},{} {}x{} taskbar={},{} {}x{} alt={} taskbar_visible={} cloaked={}; {}",
             snap.frame_class,
             snap.frame.x,
             snap.frame.y,
@@ -891,6 +922,10 @@ fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, c
             snap.monitor.y,
             snap.monitor.w,
             snap.monitor.h,
+            bar_rect.x,
+            bar_rect.y,
+            bar_rect.w,
+            bar_rect.h,
             snap.alt_held as u8,
             taskbar_visible as u8,
             taskbar_cloaked as u8,
@@ -997,6 +1032,10 @@ fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, c
         let bar = if vertical { Rect::new(0, 0, rect.h, rect.w) } else { rect };
         let cuts: &[Rect] = if vertical { &[] } else { &cutouts };
         let place_changed = slot.last_place != rect;
+        if OVERLAY_RECT_LOGGED.compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
+            let dpi = unsafe { GetDpiForWindow(hwnd) };
+            crate::host_log::line(&format!("overlay: taskbar={},{} {}x{} window_dpi={dpi}", rect.x, rect.y, rect.w, rect.h));
+        }
         // C# redraws every timer tick at Fps. The skyline buffer is still rebuilt
         // only when static_key changes; clouds, the train and the stars move.
         // Fused: the scene stays continuous behind icons (C# does not punch).
@@ -1174,8 +1213,6 @@ fn probe_covers_screen(probe: HWND) -> bool {
 }
 
 struct TaskViewSearch {
-    mon_x: i32,
-    mon_y: i32,
     mon_w: i32,
     mon_h: i32,
     found: bool,
@@ -1230,8 +1267,6 @@ fn with_task_view(mut snap: ForegroundSnap) -> ForegroundSnap {
 
 fn task_view_state(mon: Rect) -> TaskViewSearch {
     let mut search = TaskViewSearch {
-        mon_x: mon.x,
-        mon_y: mon.y,
         mon_w: mon.w.max(1),
         mon_h: mon.h.max(1),
         found: false,
@@ -1430,6 +1465,96 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+fn frame_clock_label() -> &'static str {
+    match FRAME_CLOCK.load(Ordering::Relaxed) {
+        CLOCK_HIRES => "waitable-hires",
+        CLOCK_SETTIMER => "settimer",
+        _ => "unset",
+    }
+}
+
+fn arm_frame_timer(delay_ms: u32) {
+    let timer = FRAME_TIMER.load(Ordering::SeqCst);
+    if timer.is_null() {
+        return;
+    }
+    let due = -((delay_ms.max(1) as i64) * 10_000);
+    unsafe {
+        SetWaitableTimer(timer, &due, 0, None, std::ptr::null(), 0);
+    }
+}
+
+struct FrameTimerGuard(windows_sys::Win32::Foundation::HANDLE);
+
+impl Drop for FrameTimerGuard {
+    fn drop(&mut self) {
+        FRAME_TIMER.store(std::ptr::null_mut(), Ordering::SeqCst);
+        if !self.0.is_null() {
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
+fn enable_per_monitor_v2() -> String {
+    unsafe {
+        let set = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let actual = GetThreadDpiAwarenessContext();
+        let v2 = AreDpiAwarenessContextsEqual(actual, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let dpi = GetDpiForSystem();
+        let w = GetSystemMetrics(SM_CXSCREEN);
+        let h = GetSystemMetrics(SM_CYSCREEN);
+        let err = if set == 0 { GetLastError() } else { 0 };
+        let mode = if v2 != 0 { "PerMonitorV2" } else { "not-PerMonitorV2" };
+        format!("dpi: mode={mode} set={set} err={err} system_dpi={dpi} screen={w}x{h}")
+    }
+}
+
+unsafe fn smoke_step(smoke: Option<u64>, started: f64, phase: &mut u8, probe: &mut HWND, host: HWND, instance: windows_sys::Win32::Foundation::HINSTANCE, ctx: &HostCtx<'_>) -> Option<String> {
+    if smoke.is_none() {
+        return None;
+    }
+    let elapsed = unix_now() - started;
+    if *phase == 0 && elapsed > 0.4 {
+        PostMessageW(host, WM_HOTKEY, 1, 0);
+        *phase = 1;
+    } else if *phase == 1 && elapsed > 0.9 {
+        PostMessageW(host, WM_HOTKEY, 1, 0);
+        *phase = 2;
+    } else if *phase == 2 && elapsed > 1.3 {
+        *probe = create_fullscreen_probe(instance);
+        SMOKE_PROBE.store(*probe as *mut c_void, Ordering::SeqCst);
+        if !probe.is_null() {
+            SetForegroundWindow(*probe);
+        }
+        PostMessageW(host, 0x0113, 1, 0);
+        *phase = 3;
+    } else if *phase == 3 && elapsed > 1.7 {
+        let visible = ctx.overlays.iter().any(|o| !o.hwnd.is_null() && IsWindowVisible(o.hwnd) != 0);
+        if visible {
+            note_quit("smoke: fullscreen probe did not hide the overlay");
+            crate::host_log::line("smoke: fullscreen probe did not hide the overlay");
+            return Some("smoke: hideWhenFullscreen ignored a covering window".into());
+        }
+        crate::host_log::line("smoke: fullscreen probe hid the overlay");
+        if !probe.is_null() {
+            DestroyWindow(*probe);
+            *probe = std::ptr::null_mut();
+        }
+        SMOKE_PROBE.store(std::ptr::null_mut(), Ordering::SeqCst);
+        *phase = 4;
+    } else if *phase == 4 && elapsed > 2.1 {
+        let visible = ctx.overlays.iter().any(|o| !o.hwnd.is_null() && IsWindowVisible(o.hwnd) != 0);
+        if !visible {
+            note_quit("smoke: overlay stayed hidden after the fullscreen window closed");
+            return Some("smoke: overlay stayed hidden after the fullscreen window closed".into());
+        }
+        note_quit("smoke: WM_CLOSE after probe");
+        PostMessageW(host, WM_CLOSE, 0, 0);
+        *phase = 5;
+    }
+    None
+}
+
 fn note_frame_pace(now: f64) {
     use std::sync::Mutex;
     struct Pace {
@@ -1463,7 +1588,7 @@ fn note_frame_pace(now: f64) {
     sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let p95 = sorted[((n.saturating_mul(95)) / 100).min(n - 1)];
     let fps = if mean > 0.0 { 1000.0 / mean } else { 0.0 };
-    crate::host_log::line(&format!("frame pace: avg_fps={fps:.1} p95_ms={p95:.1} n={n}"));
+    crate::host_log::line(&format!("frame pace: avg_fps={fps:.1} p95_ms={p95:.1} n={n} clock={}", frame_clock_label()));
     pace.gaps.clear();
     pace.origin = now;
 }
