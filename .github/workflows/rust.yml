@@ -118,6 +118,9 @@ jobs:
           if ($text -notmatch "portal open/close x50 gdi") {
             throw "smoke log did not record the settings open/close cycle"
           }
+          if ($text -notmatch "tray menu x30 gdi") {
+            throw "smoke log did not record the tray menu cycle"
+          }
           if ($text -match "portal gui objects grew") {
             throw "settings open/close grew GDI or USER objects"
           }

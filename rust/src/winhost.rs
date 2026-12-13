@@ -279,6 +279,17 @@ unsafe fn smoke_exercise(host: HWND, instance: windows_sys::Win32::Foundation::H
     let pg1 = gui_objects(0);
     let pu1 = gui_objects(1);
     crate::host_log::line(&format!("portal open/close x50 gdi {pg0}->{pg1} user {pu0}->{pu1}"));
+    let tg0 = gui_objects(0);
+    let tu0 = gui_objects(1);
+    for _ in 0..30 {
+        crate::tray_win::build_and_destroy_menu(cfg);
+    }
+    let tg1 = gui_objects(0);
+    let tu1 = gui_objects(1);
+    crate::host_log::line(&format!("tray menu x30 gdi {tg0}->{tg1} user {tu0}->{tu1}"));
+    if tg1 > tg0 || tu1 > tu0 {
+        return Err(format!("tray menu gui objects grew gdi {tg0}->{tg1} user {tu0}->{tu1}"));
+    }
     if pg1 > pg0.saturating_add(2) || pu1 > pu0.saturating_add(2) {
         return Err(format!("portal gui objects grew gdi {pg0}->{pg1} user {pu0}->{pu1}"));
     }
@@ -818,13 +829,15 @@ unsafe fn on_taskbar_created(ctx: &mut HostCtx<'_>) {
 unsafe fn on_tray(ctx: &mut HostCtx<'_>, lparam: LPARAM) {
     let Some(id) = ctx.tray.on_callback(lparam, ctx.cfg) else { return };
     if id == "refresh" {
-        crate::host_log::line("weather refresh requested");
+        crate::host_log::line("tray: refresh");
         return;
     }
     if crate::portal_catalog::apply_action(ctx.cfg, &id) {
         ctx.cfg.retire_audio_engine();
         if config::save_path(&config::local_config_path(), ctx.cfg).is_err() {
-            crate::host_log::line("tray: config save failed");
+            crate::host_log::line(&format!("tray: {id} save failed"));
+        } else {
+            crate::host_log::line(&format!("tray: {id}"));
         }
         invalidate_overlays(ctx.overlays);
         return;
@@ -844,12 +857,17 @@ unsafe fn on_tray(ctx: &mut HostCtx<'_>, lparam: LPARAM) {
             PostQuitMessage(0);
         }
         "reload" => {
+            let g0 = gui_objects(0);
+            let u0 = gui_objects(1);
             let (fresh, err) = config::load_path(&config::local_config_path());
             if err.is_none() {
                 *ctx.cfg = fresh;
                 ctx.cfg.retire_audio_engine();
                 i18n::set(&ctx.cfg.language);
-                crate::host_log::line("config reloaded");
+                invalidate_overlays(ctx.overlays);
+                let g1 = gui_objects(0);
+                let u1 = gui_objects(1);
+                crate::host_log::line(&format!("config reloaded gdi {g0}->{g1} user {u0}->{u1}"));
             } else {
                 crate::host_log::line(&format!("config reload failed {err:?}"));
             }

@@ -83,117 +83,114 @@ impl TrayIcon {
 
     fn popup(&self, cfg: &crate::config::AppConfig) -> Option<String> {
         unsafe {
-            let menu = CreatePopupMenu();
-            if menu.is_null() {
-                return None;
-            }
-            let mut cmds = Vec::new();
-            append_command(menu, &mut cmds, &i18n::text("TrayOpen"), "open", false);
-            AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-            append_submenu(menu, &mut cmds, &i18n::text("TrayScene"), &scene_items(cfg));
-            append_submenu(menu, &mut cmds, &i18n::text("TrayTime"), &choice_items("time", &crate::portal_catalog::TIME_IDS, &cfg.time_mode));
-            append_submenu(menu, &mut cmds, &i18n::text("TraySeason"), &choice_items("season", &crate::portal_catalog::SEASON_IDS, &cfg.season));
-            append_submenu(menu, &mut cmds, &i18n::text("TrayRegion"), &region_items(cfg));
-            append_submenu(menu, &mut cmds, &i18n::text("TrayPreview"), &choice_items("weather", &crate::portal_catalog::WEATHER_IDS, &cfg.weather_preview));
-            append_command(menu, &mut cmds, &i18n::text("TrayRefresh"), "refresh", false);
-            AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-            append_command(menu, &mut cmds, &i18n::text("TrayReload"), "reload", false);
-            append_command(menu, &mut cmds, &i18n::text("ButtonUpdate"), "update", false);
-            AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-            append_command(menu, &mut cmds, &i18n::text("ButtonExit"), "exit", false);
+            let built = build_menu(cfg);
+            let Some(built) = built else { return None };
             let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
             GetCursorPos(&mut pt);
             SetForegroundWindow(self.hwnd);
             MENU_OPEN.store(true, Ordering::SeqCst);
-            let cmd = TrackPopupMenu(menu, TPM_RIGHTALIGN | 0x0100, pt.x, pt.y, 0, self.hwnd, std::ptr::null());
+            let cmd = TrackPopupMenu(built.menu, TPM_RIGHTALIGN | 0x0100, pt.x, pt.y, 0, self.hwnd, std::ptr::null());
             MENU_OPEN.store(false, Ordering::SeqCst);
+            // The popup window stays until WM_NULL is dispatched. Destroying the
+            // menu before that leaks a USER object on every open.
             PostMessageW(self.hwnd, 0, 0, 0);
-            DestroyMenu(menu);
-            if cmd == 0 {
-                return None;
+            pump_until_null(self.hwnd);
+            let action = if cmd == 0 { None } else { built.cmds.get((cmd as usize).wrapping_sub(CMD_BASE)).cloned() };
+            drop(built);
+            action
+        }
+    }
+}
+
+struct BuiltMenu {
+    menu: windows_sys::Win32::UI::WindowsAndMessaging::HMENU,
+    subs: Vec<windows_sys::Win32::UI::WindowsAndMessaging::HMENU>,
+    cmds: Vec<String>,
+}
+
+impl Drop for BuiltMenu {
+    fn drop(&mut self) {
+        unsafe {
+            // DestroyMenu walks submenus. Destroying a child while it is still
+            // attached would free it twice.
+            self.subs.clear();
+            if !self.menu.is_null() {
+                DestroyMenu(self.menu);
+                self.menu = std::ptr::null_mut();
             }
-            cmds.get((cmd as usize).wrapping_sub(CMD_BASE)).cloned()
         }
     }
 }
 
 const MF_POPUP: u32 = 0x0010;
 const MF_CHECKED: u32 = 0x0008;
+const MFT_RADIOCHECK: u32 = 0x0200;
 
-struct MenuChoice {
-    label: String,
-    action: String,
-    checked: bool,
-}
-
-fn scene_items(cfg: &crate::config::AppConfig) -> Vec<MenuChoice> {
-    let train = i18n::format_key("TrayTrain", &[&minutes_label(cfg.train_crossing_minutes)]);
-    let plane = i18n::format_key("TrayPlane", &[&minutes_label(cfg.airplane_cycle_minutes)]);
-    let mut items = vec![
-        MenuChoice { label: train, action: "toggle:train".into(), checked: cfg.show_train },
-        MenuChoice { label: plane, action: "toggle:plane".into(), checked: cfg.show_airplane },
-        toggle("TrayTraffic", "toggle:traffic", cfg.show_cyclist),
-        toggle("TrayAmbient", "toggle:ambient", cfg.show_ambient_details),
-        toggle("TrayWeatherEffects", "toggle:effects", cfg.show_weather_effects),
-        toggle("TrayIconPadding", "toggle:padding", cfg.show_icon_padding),
-    ];
-    for (id, label) in crate::tray::contrasts() {
-        items.push(MenuChoice { label, action: format!("contrast:{id}"), checked: cfg.tray_contrast == id });
-    }
-    items
-}
-
-fn minutes_label(value: f32) -> String {
-    if (value - value.round()).abs() < 0.05 {
-        format!("{}", value.round() as i32)
-    } else {
-        format!("{value:.1}")
+unsafe fn pump_until_null(hwnd: HWND) {
+    let mut msg = windows_sys::Win32::UI::WindowsAndMessaging::MSG {
+        hwnd: std::ptr::null_mut(),
+        message: 0,
+        wParam: 0,
+        lParam: 0,
+        time: 0,
+        pt: windows_sys::Win32::Foundation::POINT { x: 0, y: 0 },
+    };
+    for _ in 0..32 {
+        if windows_sys::Win32::UI::WindowsAndMessaging::PeekMessageW(&mut msg, hwnd, 0, 0, 1) == 0 {
+            break;
+        }
+        if msg.message == 0 {
+            break;
+        }
+        windows_sys::Win32::UI::WindowsAndMessaging::TranslateMessage(&msg);
+        windows_sys::Win32::UI::WindowsAndMessaging::DispatchMessageW(&msg);
     }
 }
 
-fn toggle(key: &str, action: &str, checked: bool) -> MenuChoice {
-    MenuChoice { label: i18n::text(key), action: action.into(), checked }
+pub unsafe fn build_and_destroy_menu(cfg: &crate::config::AppConfig) {
+    drop(build_menu(cfg));
 }
 
-fn choice_items(prefix: &str, ids: &[&str], current: &str) -> Vec<MenuChoice> {
-    ids.iter()
-        .map(|id| MenuChoice {
-            label: match prefix {
-                "time" => i18n::text(&format!("Time.{id}")),
-                "season" => i18n::text(&format!("Season.{id}")),
-                "weather" => i18n::text(&format!("Weather.{id}")),
-                "region" => i18n::text(&format!("Region.{id}")),
-                _ => (*id).to_string(),
-            },
-            action: format!("{prefix}:{id}"),
-            checked: *id == current,
-        })
-        .collect()
+unsafe fn build_menu(cfg: &crate::config::AppConfig) -> Option<BuiltMenu> {
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return None;
+    }
+    let mut built = BuiltMenu { menu, subs: Vec::new(), cmds: Vec::new() };
+    fill_menu(menu, &tray::popup_menu(cfg, false), &mut built);
+    Some(built)
 }
 
-fn region_items(cfg: &crate::config::AppConfig) -> Vec<MenuChoice> {
-    let mut items = choice_items("region", &crate::portal_catalog::REGION_IDS, &cfg.region_mode);
-    items.push(MenuChoice { label: i18n::text("TrayWeatherFollowsRegion"), action: "toggle:follows".into(), checked: cfg.weather_follows_region });
-    items
+unsafe fn fill_menu(menu: windows_sys::Win32::UI::WindowsAndMessaging::HMENU, nodes: &[tray::MenuNode], built: &mut BuiltMenu) {
+    for node in nodes {
+        match node {
+            tray::MenuNode::Sep => {
+                AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+            }
+            tray::MenuNode::Command { action, text } => append_item(menu, built, text, action, 0),
+            tray::MenuNode::Check { action, text, on } => append_item(menu, built, text, action, if *on { MF_CHECKED } else { 0 }),
+            tray::MenuNode::Radio { action, text, on } => {
+                let flags = if *on { MF_CHECKED | MFT_RADIOCHECK } else { 0 };
+                append_item(menu, built, text, action, flags);
+            }
+            tray::MenuNode::Sub { text, children, .. } => {
+                let sub = CreatePopupMenu();
+                if sub.is_null() {
+                    continue;
+                }
+                fill_menu(sub, children, built);
+                let label = wide(text);
+                AppendMenuW(menu, MF_POPUP | MF_STRING, sub as usize, label.as_ptr());
+                built.subs.push(sub);
+            }
+        }
+    }
 }
 
-unsafe fn append_command(menu: windows_sys::Win32::UI::WindowsAndMessaging::HMENU, cmds: &mut Vec<String>, label: &str, action: &str, checked: bool) {
-    let flags = MF_STRING | if checked { MF_CHECKED } else { 0 };
+unsafe fn append_item(menu: windows_sys::Win32::UI::WindowsAndMessaging::HMENU, built: &mut BuiltMenu, label: &str, action: &str, extra: u32) {
     let text = wide(label);
-    AppendMenuW(menu, flags, CMD_BASE + cmds.len(), text.as_ptr());
-    cmds.push(action.into());
-}
-
-unsafe fn append_submenu(menu: windows_sys::Win32::UI::WindowsAndMessaging::HMENU, cmds: &mut Vec<String>, title: &str, items: &[MenuChoice]) {
-    let sub = CreatePopupMenu();
-    if sub.is_null() {
-        return;
-    }
-    for item in items {
-        append_command(sub, cmds, &item.label, &item.action, item.checked);
-    }
-    let text = wide(title);
-    AppendMenuW(menu, MF_POPUP | MF_STRING, sub as usize, text.as_ptr());
+    AppendMenuW(menu, MF_STRING | extra, CMD_BASE + built.cmds.len(), text.as_ptr());
+    built.cmds.push(action.into());
 }
 
 impl Drop for TrayIcon {
@@ -209,22 +206,41 @@ unsafe fn notify(hwnd: HWND, msg: u32) -> (bool, u32) {
     data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
     data.hWnd = hwnd;
     data.uID = 1;
-    data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     data.uCallbackMessage = CALLBACK;
-    let (icon, owned) = app_icon();
-    data.hIcon = icon;
-    let tip = wide(&format!("{} ({})", i18n::APP_NAME, "F8"));
-    for (i, u) in tip.iter().take(127).enumerate() {
-        data.szTip[i] = *u;
+    // NIM_DELETE only needs the window and the id. Building a fresh icon for
+    // every delete or retry was a USER object each time.
+    data.uFlags = NIF_MESSAGE;
+    if msg == NIM_ADD {
+        data.uFlags |= NIF_ICON | NIF_TIP;
+        data.hIcon = cached_icon();
+        let tip = wide(&format!("{} ({})", i18n::APP_NAME, "F8"));
+        for (i, u) in tip.iter().take(127).enumerate() {
+            data.szTip[i] = *u;
+        }
     }
     let ok = Shell_NotifyIconW(msg, &data) != 0;
-    // The shell copies the icon. A created HICON left alive is a GDI/USER leak
-    // (smoke counted it: gdi grew by 6 and user by 2 after one settings+tray pass).
-    if owned && !icon.is_null() {
-        DestroyIcon(icon);
-    }
     let err = if ok { 0 } else { GetLastError() };
     (ok, err)
+}
+
+fn cached_icon() -> windows_sys::Win32::UI::WindowsAndMessaging::HICON {
+    static ICON: std::sync::atomic::AtomicPtr<std::ffi::c_void> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+    let existing = ICON.load(Ordering::SeqCst);
+    if !existing.is_null() {
+        return existing as windows_sys::Win32::UI::WindowsAndMessaging::HICON;
+    }
+    let (icon, owned) = app_icon();
+    if icon.is_null() {
+        return icon;
+    }
+    if !owned {
+        return icon;
+    }
+    if ICON.compare_exchange(std::ptr::null_mut(), icon as *mut std::ffi::c_void, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+        unsafe { DestroyIcon(icon) };
+        return ICON.load(Ordering::SeqCst) as windows_sys::Win32::UI::WindowsAndMessaging::HICON;
+    }
+    icon
 }
 
 fn app_icon() -> (windows_sys::Win32::UI::WindowsAndMessaging::HICON, bool) {
