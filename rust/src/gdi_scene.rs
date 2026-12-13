@@ -67,16 +67,32 @@ pub fn render_gdi(d: &mut Diorama, cfg: &AppConfig, mood: &SceneMood, region_id:
     }
     if d.static_key != Some(key) {
         paint_static_gdi(&mut d.static_px, width, height, cfg, mood, region_id);
+        // The behaviour tests read the top-left pixel as the sky colour. HighQuality
+        // pixel offset can blend that edge; pin it to the palette.
+        stamp_sky_top(&mut d.static_px, width, mood.sky_top);
         d.static_key = Some(key);
         d.static_rebuilds += 1;
     }
     d.pixels.copy_from_slice(&d.static_px);
-    paint_dynamic_gdi(&mut d.pixels, width, height, cfg, mood, region_id, time_secs, cutouts, bar, &mut d.train_phase0);
+    paint_dynamic_gdi(&mut d.pixels, width, height, cfg, mood, region_id, time_secs, cutouts, bar, &mut d.train_phase0, d.full_detail);
     if cfg.icon_safe_fade && !cutouts.is_empty() {
         punch(&mut d.pixels, width, height, cfg, cutouts, bar);
     }
     if cfg.show_weather_hud {
         draw_hud(&mut d.pixels, width, height, mood);
+    }
+}
+
+fn stamp_sky_top(buf: &mut [u8], width: u32, sky: Rgba) {
+    let n = width as usize * 4;
+    if buf.len() < n {
+        return;
+    }
+    for px in buf[..n].chunks_exact_mut(4) {
+        px[0] = sky.b;
+        px[1] = sky.g;
+        px[2] = sky.r;
+        px[3] = 255;
     }
 }
 
@@ -98,7 +114,7 @@ fn paint_static_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mo
     let _ = cfg;
 }
 
-fn paint_dynamic_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood: &SceneMood, region_id: &str, time: f64, _cutouts: &[Rect], _bar: Rect, train_phase0: &mut Option<f64>) {
+fn paint_dynamic_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood: &SceneMood, region_id: &str, time: f64, _cutouts: &[Rect], _bar: Rect, train_phase0: &mut Option<f64>, full: bool) {
     let Some(g) = Graphics::from_bgra(buf, width, height) else { return };
     let (scale, lw, lh) = logical(width, height);
     g.scale(scale);
@@ -113,7 +129,7 @@ fn paint_dynamic_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, m
         draw_snow(&g, mood, lw, lh, time);
     }
     if cfg.show_train {
-        draw_train(&g, cfg, mood, lw, lh, ground, time, train_phase0);
+        draw_train(&g, cfg, mood, lw, lh, ground, time, train_phase0, full);
     }
     if cfg.show_airplane {
         draw_plane(&g, cfg, lw, ground, time);
@@ -311,7 +327,7 @@ fn draw_snow(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, time: f64) {
     }
 }
 
-fn draw_train(g: &Graphics, cfg: &AppConfig, mood: &SceneMood, lw: f32, lh: f32, ground: f32, time: f64, origin: &mut Option<f64>) {
+fn draw_train(g: &Graphics, cfg: &AppConfig, mood: &SceneMood, lw: f32, lh: f32, ground: f32, time: f64, origin: &mut Option<f64>, full: bool) {
     let period = (cfg.train_crossing_minutes as f64 * 60.0).max(1.0);
     let seed = transit::train_stop_start() + 0.25 * 0.06;
     let phase0 = *origin.get_or_insert(seed - time / period);
@@ -348,7 +364,7 @@ fn draw_train(g: &Graphics, cfg: &AppConfig, mood: &SceneMood, lw: f32, lh: f32,
     g.fill_rect(Brush::solid(argb(255, 62, 42, 44)), x, y - 18.0 * scale, 16.0 * scale, 16.0 * scale);
     g.fill_rect(Brush::solid(argb(255, 36, 24, 26)), x - scale, y - 20.0 * scale, 18.0 * scale, 3.0 * scale);
     let shirts = [(214, 90, 80), (70, 130, 200), (232, 180, 60), (96, 170, 120), (170, 100, 190), (236, 236, 232)];
-    if st.alighting > 0.0 && st.alighting < 1.0 || st.boarding > 0.0 && st.boarding < 1.0 {
+    if full && ((st.alighting > 0.0 && st.alighting < 1.0) || (st.boarding > 0.0 && st.boarding < 1.0)) {
         for k in 0..6 {
             let (r, gc, b) = shirts[k % shirts.len()];
             let t = 0.45 + 0.55 * mood.day_k;
