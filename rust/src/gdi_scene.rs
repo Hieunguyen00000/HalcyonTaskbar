@@ -8,7 +8,7 @@ use crate::config::AppConfig;
 use crate::gdi_plus::{argb, from_rgba, Brush, Graphics, Path, Pen};
 use crate::layout::{self, Rect};
 use crate::net_random::NetRandom;
-use crate::regions::{self, WaterKind};
+use crate::regions::{self, VehicleKind, WaterKind};
 use crate::scene::SceneMood;
 use crate::transit;
 
@@ -79,7 +79,7 @@ pub fn render_gdi(d: &mut Diorama, cfg: &AppConfig, mood: &SceneMood, region_id:
     paint_far_gdi(&mut d.pixels, width, height, cfg, mood, time_secs);
     src_over(&d.work, &mut d.pixels);
     step_traffic(&mut d.bikes, &mut d.cars, cfg);
-    paint_near_gdi(&mut d.pixels, width, height, cfg, mood, time_secs, &mut d.train_phase0, &mut d.plane_phase0, d.full_detail, d.debug_train_cycle, d.debug_plane_cycle, cutouts, bar, &mut d.span_a, &mut d.span_b, &mut d.span_l);
+    paint_near_gdi(&mut d.pixels, width, height, cfg, mood, region_id, time_secs, &mut d.train_phase0, &mut d.plane_phase0, d.full_detail, d.debug_train_cycle, d.debug_plane_cycle, cutouts, bar, &mut d.span_a, &mut d.span_b, &mut d.span_l);
     // Pin the sampled corner, then let icon cutouts punch it back to transparent.
     stamp_corner(&mut d.pixels, mood.sky_top);
     if cfg.icon_safe_fade && !cutouts.is_empty() {
@@ -177,7 +177,7 @@ fn step_traffic(bikes: &mut [super::Mover], cars: &mut [super::Mover], cfg: &App
     }
 }
 
-fn paint_near_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood: &SceneMood, time: f64, train_phase0: &mut Option<f64>, plane_phase0: &mut Option<f64>, full: bool, debug_train: Option<f64>, debug_plane: Option<f64>, cutouts: &[Rect], bar: Rect, span_a: &mut Vec<(i32, i32)>, span_b: &mut Vec<(i32, i32)>, span_l: &mut Vec<(f32, f32)>) {
+fn paint_near_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood: &SceneMood, region_id: &str, time: f64, train_phase0: &mut Option<f64>, plane_phase0: &mut Option<f64>, full: bool, debug_train: Option<f64>, debug_plane: Option<f64>, cutouts: &[Rect], bar: Rect, span_a: &mut Vec<(i32, i32)>, span_b: &mut Vec<(i32, i32)>, span_l: &mut Vec<(f32, f32)>) {
     let Some(g) = Graphics::from_bgra(buf, width, height) else { return };
     let (scale, lw, lh) = logical(width, height);
     g.scale(scale);
@@ -187,6 +187,9 @@ fn paint_near_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood
     }
     if cfg.show_train {
         draw_train(&g, cfg, mood, lw, ground, time, train_phase0, full, debug_train, cutouts, bar, width, height, span_a, span_b, span_l);
+    }
+    if cfg.show_cyclist {
+        draw_road(&g, mood, region_id, lw, lh, time);
     }
     if cfg.show_airplane {
         draw_plane(&g, cfg, mood, lw, ground, time, plane_phase0, debug_plane, full);
@@ -204,6 +207,221 @@ fn paint_near_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood
     if cfg.show_ambient_details {
         draw_grass(&g, mood, lw, lh, time);
     }
+}
+
+struct Veh {
+    kind: VehicleKind,
+    dir: f32,
+    lane: i32,
+    scale: f32,
+    x: f32,
+    y: f32,
+    seed: i32,
+    paint: (u8, u8, u8),
+}
+
+fn veh_len(kind: VehicleKind) -> f32 {
+    match kind {
+        VehicleKind::CityBus => 26.0,
+        VehicleKind::TourBus => 24.0,
+        VehicleKind::Taxi | VehicleKind::ClassicTaxi | VehicleKind::YellowCab => 15.0,
+        VehicleKind::Car => 14.0,
+        VehicleKind::VintageCar => 13.0,
+        VehicleKind::KeiTruck => 12.0,
+        VehicleKind::Cyclo => 13.0,
+        VehicleKind::Ferry => 15.0,
+        VehicleKind::FishingBoat => 12.0,
+        VehicleKind::Sailboat => 9.0,
+        VehicleKind::LanternBoat => 8.0,
+        _ => 10.0,
+    }
+}
+
+fn veh_speed(kind: VehicleKind) -> (f32, f32) {
+    match kind {
+        VehicleKind::Motorbike => (20.0, 30.0),
+        VehicleKind::CityBus => (12.0, 16.0),
+        VehicleKind::Cyclo => (5.0, 7.0),
+        VehicleKind::Taxi => (20.0, 27.0),
+        VehicleKind::Bicycle => (8.0, 11.0),
+        VehicleKind::FlowerBike => (6.0, 8.0),
+        VehicleKind::Mamachari => (8.0, 10.0),
+        VehicleKind::ClassicTaxi => (18.0, 24.0),
+        VehicleKind::KeiTruck => (16.0, 21.0),
+        VehicleKind::VintageCar => (14.0, 18.0),
+        VehicleKind::TourBus => (10.0, 13.0),
+        VehicleKind::Car => (20.0, 28.0),
+        VehicleKind::YellowCab => (18.0, 25.0),
+        VehicleKind::Ferry => (2.6, 4.0),
+        VehicleKind::FishingBoat => (2.2, 3.6),
+        VehicleKind::Sailboat => (3.0, 5.0),
+        VehicleKind::LanternBoat => (1.6, 2.6),
+    }
+}
+
+const VEH_PAINTS: [(u8, u8, u8); 7] = [
+    (200, 48, 44),
+    (40, 92, 170),
+    (236, 236, 236),
+    (30, 30, 34),
+    (226, 180, 40),
+    (60, 140, 90),
+    (150, 150, 156),
+];
+
+fn pick_kind(rnd: &mut NetRandom, table: &[(VehicleKind, f32)]) -> VehicleKind {
+    let total: f32 = table.iter().map(|t| t.1).sum();
+    if total <= 0.0 {
+        return VehicleKind::Car;
+    }
+    let mut r = rnd.next_double() as f32 * total;
+    for (k, w) in table {
+        r -= *w;
+        if r <= 0.0 {
+            return *k;
+        }
+    }
+    table.last().map(|t| t.0).unwrap_or(VehicleKind::Car)
+}
+
+fn spawn_vehicle(rnd: &mut NetRandom, table: &[(VehicleKind, f32)], lane: i32, at_x: f32, lh: f32) -> Veh {
+    let kind = pick_kind(rnd, table);
+    let (mn, mx) = veh_speed(kind);
+    let dir = if lane == 0 { 1.0 } else { -1.0 };
+    let scale = if lane == 1 { 0.86 } else { 1.0 };
+    let _speed = mn + rnd.next_double() as f32 * (mx - mn);
+    let seed = rnd.next_max(1000);
+    let paint = match kind {
+        VehicleKind::CityBus => (40, 150, 80),
+        VehicleKind::Taxi => {
+            if rnd.next_double() < 0.5 {
+                (46, 160, 90)
+            } else {
+                (236, 236, 236)
+            }
+        }
+        VehicleKind::ClassicTaxi => (40, 40, 44),
+        VehicleKind::YellowCab => (244, 196, 36),
+        VehicleKind::Ferry => (236, 238, 240),
+        VehicleKind::TourBus => (200, 40, 44),
+        VehicleKind::KeiTruck => (236, 236, 236),
+        VehicleKind::VintageCar => {
+            if rnd.next_double() < 0.5 {
+                (120, 170, 200)
+            } else {
+                (200, 70, 60)
+            }
+        }
+        _ => VEH_PAINTS[rnd.next_max(VEH_PAINTS.len() as i32) as usize],
+    };
+    let y = if lane == 0 { lh - 1.6 } else { lh - 4.4 };
+    Veh { kind, dir, lane, scale, x: at_x, y, seed, paint }
+}
+
+fn seed_road(lw: f32, lh: f32, table: &[(VehicleKind, f32)]) -> Vec<Veh> {
+    let mut rnd = NetRandom::new(5);
+    let n = 3.max(lw as i32 / 260);
+    let mut out = Vec::new();
+    for _ in 0..n {
+        let x0 = rnd.next_double() as f32 * lw;
+        out.push(spawn_vehicle(&mut rnd, table, 0, x0, lh));
+        let x1 = rnd.next_double() as f32 * lw;
+        out.push(spawn_vehicle(&mut rnd, table, 1, x1, lh));
+    }
+    out
+}
+
+fn veh_rect(g: &Graphics, color: u32, dir: f32, s: f32, ox: f32, oy: f32, lx: f32, ly: f32, lw: f32, lh: f32) {
+    let x = if dir > 0.0 { ox + s * lx } else { ox - s * (lx + lw) };
+    g.fill_rect(Brush::solid(color), x, oy + s * ly, s * lw, s * lh);
+}
+
+fn veh_dot(g: &Graphics, color: u32, dir: f32, s: f32, ox: f32, oy: f32, lx: f32, ly: f32, d: f32) {
+    let cx = if dir > 0.0 { ox + s * lx } else { ox - s * lx };
+    g.fill_ellipse(Brush::solid(color), cx - s * d * 0.5, oy + s * ly - s * d * 0.5, s * d, s * d);
+}
+
+fn headlight(g: &Graphics, dir: f32, s: f32, ox: f32, oy: f32, lx: f32, ly: f32, reach: f32) {
+    let x0 = if dir > 0.0 { ox + s * lx } else { ox - s * lx };
+    let y0 = oy + s * ly;
+    let tip = if dir > 0.0 { x0 + s * reach } else { x0 - s * reach };
+    let path = Path::new();
+    path.poly(&[(x0, y0), (tip, y0 - s * 2.4), (tip, y0 + s * 1.8)]);
+    g.fill_path(Brush::path_fade(&path, x0, y0, argb(70, 255, 236, 180), argb(0, 255, 236, 180)), &path);
+    veh_dot(g, argb(255, 255, 240, 190), dir, s, ox, oy, lx, ly, 1.4);
+}
+
+fn draw_vehicle(g: &Graphics, v: &Veh, lit: bool, sil: (u8, u8, u8)) {
+    let body = if lit {
+        mix_u32(argb(255, v.paint.0, v.paint.1, v.paint.2), argb(255, 20, 22, 30), 0.55)
+    } else {
+        mix_u32(argb(255, v.paint.0, v.paint.1, v.paint.2), argb(255, sil.0, sil.1, sil.2), 0.2)
+    };
+    let glass = if lit { argb(220, 255, 214, 140) } else { argb(200, 150, 190, 220) };
+    let (dir, s, ox, oy) = (v.dir, v.scale, v.x, v.y);
+    match v.kind {
+        VehicleKind::CityBus | VehicleKind::TourBus => {
+            let hgt = if v.kind == VehicleKind::TourBus { 10.5 } else { 8.4 };
+            veh_rect(g, body, dir, s, ox, oy, 0.0, -hgt - 1.2, 25.0, hgt);
+            let mut wx = 2.0;
+            while wx < 22.0 {
+                veh_rect(g, glass, dir, s, ox, oy, wx, -hgt + 0.4, 2.4, 2.2);
+                wx += 3.4;
+            }
+            if lit {
+                headlight(g, dir, s, ox, oy, 25.2, -3.2, 18.0);
+            }
+            veh_rect(g, argb(if lit { 255 } else { 170 }, 255, 50, 40), dir, s, ox, oy, 0.0, -3.5, 0.8, 1.0);
+        }
+        VehicleKind::Bicycle | VehicleKind::FlowerBike | VehicleKind::Mamachari => {
+            veh_dot(g, argb(240, 22, 22, 26), dir, s, ox, oy, 0.4 + 1.9, -1.9, 3.8);
+            veh_dot(g, argb(240, 22, 22, 26), dir, s, ox, oy, 6.8 + 1.9, -1.9, 3.8);
+            let shirt = VEH_PAINTS[(v.seed.rem_euclid(VEH_PAINTS.len() as i32)) as usize];
+            let shirt = if lit {
+                mix_u32(argb(255, shirt.0, shirt.1, shirt.2), argb(255, sil.0, sil.1, sil.2), 0.6)
+            } else {
+                mix_u32(argb(255, shirt.0, shirt.1, shirt.2), argb(255, sil.0, sil.1, sil.2), 0.25)
+            };
+            veh_rect(g, shirt, dir, s, ox, oy, 3.3, -9.0, 1.9, 4.2);
+            if lit {
+                headlight(g, dir, s, ox, oy, 9.4, -4.4, 10.0);
+            }
+        }
+        _ => {
+            let len = match v.kind {
+                VehicleKind::ClassicTaxi => 15.0,
+                VehicleKind::Taxi | VehicleKind::YellowCab => 15.0,
+                _ => veh_len(v.kind).min(16.0),
+            };
+            veh_rect(g, body, dir, s, ox, oy, 0.0, -4.8, len, 3.4);
+            veh_rect(g, body, dir, s, ox, oy, 4.8, -7.6, 5.2, 2.8);
+            veh_rect(g, glass, dir, s, ox, oy, 5.2, -7.0, 2.2, 1.9);
+            veh_rect(g, glass, dir, s, ox, oy, 8.0, -7.0, 2.0, 1.9);
+            if matches!(v.kind, VehicleKind::Taxi | VehicleKind::ClassicTaxi | VehicleKind::YellowCab) {
+                veh_rect(g, argb(255, 255, 214, 90), dir, s, ox, oy, 6.4, -8.8, 2.4, 1.2);
+            }
+            if lit {
+                headlight(g, dir, s, ox, oy, len, -3.6, 18.0);
+            }
+            veh_rect(g, argb(if lit { 255 } else { 170 }, 255, 50, 40), dir, s, ox, oy, 0.0, -4.1, 0.8, 1.0);
+        }
+    }
+}
+
+fn draw_road(g: &Graphics, mood: &SceneMood, region_id: &str, lw: f32, lh: f32, time: f64) {
+    let region = regions::get(region_id);
+    if region.road.is_empty() {
+        return;
+    }
+    let lit = mood.lights_k > 0.3;
+    let sil = (mood.silhouette.r, mood.silhouette.g, mood.silhouette.b);
+    let mut fleet = seed_road(lw, lh, region.road);
+    // Far lane first, then the near lane, matching DrawRoadTraffic.
+    fleet.sort_by_key(|v| if v.lane == 1 { 0 } else { 1 });
+    for v in &fleet {
+        draw_vehicle(g, v, lit, sil);
+    }
+    let _ = time;
 }
 
 /// Grass x positions follow BuildHorizon's discarded hills, city and trees, which only exist to advance Random(1000+width).
