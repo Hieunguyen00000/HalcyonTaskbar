@@ -876,19 +876,78 @@ fn opt_f64(obj: &Map<String, Value>, key: &str) -> Result<Option<f64>, String> {
 
 /// C# writes `float` with a short round-trip. Casting the f32 bits to f64
 /// turns 0.78 into 0.7799999713897705. Format as f32 first, then parse that text.
+pub fn f32_token(n: f32) -> String {
+    if !n.is_finite() {
+        return "0".into();
+    }
+    if n.fract() == 0.0 && n.abs() < 1.0e15 {
+        format!("{}", n as i64)
+    } else {
+        format!("{n}")
+    }
+}
+
 pub fn json_f32(n: f32) -> Value {
+    let text = f32_token(n);
+    // Parsing the f32 text as f64 and letting serde reprint it turns some values
+    // back into the long expansion (0.78 → 0.7799999713897705). When the reprint
+    // matches, use a JSON number. When it does not, keep the f32 token for
+    // `to_pretty_json` to splice in.
+    if let Ok(num) = text.parse::<serde_json::Number>() {
+        if num.to_string() == text {
+            return Value::Number(num);
+        }
+    }
+    Value::String(format!("__HALCYON_F32__{text}"))
+}
+
+fn json_f64(n: f64) -> Value {
+    // A `float` that was widened to f64 (0.78 → 0.7799999713897705) is an exact
+    // f32 bit pattern. Write that float's short token. Real coordinates are not
+    // exact f32 values, so they keep their own shortest text.
+    if n.is_finite() && (n as f32) as f64 == n {
+        return json_f32(n as f32);
+    }
     if !n.is_finite() {
         return Value::from(0);
     }
-    // Same shortest round-trip System.Text.Json writes for `float`. Parsing the
-    // text as f64 and letting serde rewrite it turns some values back into the
-    // long expansion (0.78 → 0.7799999713897705). Keep the f32 token as written.
     let text = if n.fract() == 0.0 && n.abs() < 1.0e15 {
         format!("{}", n as i64)
     } else {
         format!("{n}")
     };
-    text.parse::<serde_json::Number>().map(Value::Number).unwrap_or(Value::from(0))
+    if let Ok(num) = text.parse::<serde_json::Number>() {
+        if num.to_string() == text {
+            return Value::Number(num);
+        }
+    }
+    Value::String(format!("__HALCYON_F32__{text}"))
+}
+
+fn splice_f32_tokens(raw: &str) -> String {
+    const MARK: &str = "\"__HALCYON_F32__";
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(at) = rest.find(MARK) {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + MARK.len()..];
+        let Some(end) = after.find('"') else {
+            out.push_str(&rest[at..]);
+            return out;
+        };
+        let token = &after[..end];
+        let ok = !token.is_empty()
+            && token.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'+' | b'e' | b'E'));
+        if ok {
+            out.push_str(token);
+            rest = &after[end + 1..];
+        } else {
+            out.push_str(&rest[at..at + MARK.len()]);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 pub fn to_pretty_json(cfg: &AppConfig) -> String {
@@ -939,10 +998,10 @@ pub fn to_pretty_json(cfg: &AppConfig) -> String {
     m.insert("weatherUnits".into(), Value::String(cfg.weather_units.clone()));
     m.insert("weatherCity".into(), Value::String(cfg.weather_city.clone()));
     if let Some(v) = cfg.weather_latitude {
-        m.insert("weatherLatitude".into(), serde_json::json!(v));
+        m.insert("weatherLatitude".into(), json_f64(v));
     }
     if let Some(v) = cfg.weather_longitude {
-        m.insert("weatherLongitude".into(), serde_json::json!(v));
+        m.insert("weatherLongitude".into(), json_f64(v));
     }
     m.insert("weatherRefreshMinutes".into(), num_i(cfg.weather_refresh_minutes));
     m.insert("weatherOnPrimaryOnly".into(), Value::Bool(cfg.weather_on_primary_only));
@@ -983,7 +1042,8 @@ pub fn to_pretty_json(cfg: &AppConfig) -> String {
     m.insert("language".into(), Value::String(cfg.language.clone()));
     m.insert("showAirplane".into(), Value::Bool(cfg.show_airplane));
     m.insert("airplaneCycleMinutes".into(), num_f(cfg.airplane_cycle_minutes));
-    serde_json::to_string_pretty(&Value::Object(m)).unwrap_or_else(|_| "{}".into())
+    let raw = serde_json::to_string_pretty(&Value::Object(m)).unwrap_or_else(|_| "{}".into());
+    splice_f32_tokens(&raw)
 }
 
 pub fn persisted_eq(a: &AppConfig, b: &AppConfig) -> bool {

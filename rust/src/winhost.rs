@@ -979,6 +979,7 @@ unsafe fn on_tray(ctx: &mut HostCtx<'_>, lparam: LPARAM) {
                 *ctx.cfg = fresh;
                 ctx.cfg.retire_audio_engine();
                 i18n::set(&ctx.cfg.language);
+                crate::portal_win::adopt(ctx.cfg);
                 invalidate_overlays(ctx.overlays);
                 let g1 = gui_objects(0);
                 let u1 = gui_objects(1);

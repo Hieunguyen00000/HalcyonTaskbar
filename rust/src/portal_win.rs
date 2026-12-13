@@ -640,14 +640,18 @@ unsafe fn on_control(state: &mut PortalState, hwnd: HWND, index: usize) {
                 set_autostart(on);
             } else {
                 portal_catalog::apply_check(&mut state.draft, spec.id, on);
+                if spec.id == "automix" {
+                    refresh_sound_labels(state, hwnd);
+                }
             }
         }
         Kind::Slider => {
             let value = SendMessageW(child, TBM_GETPOS, 0, 0) as i32;
             let before = state.draft.sound_manual.len();
             portal_catalog::apply_slider(&mut state.draft, spec.id, value);
-            if state.draft.sound_manual.len() > before {
+            if state.draft.sound_manual.len() != before {
                 crate::host_log::line(&format!("portal: manual {}", spec.id));
+                refresh_sound_labels(state, hwnd);
             }
         }
         Kind::Number => {
@@ -677,7 +681,9 @@ unsafe fn on_control(state: &mut PortalState, hwnd: HWND, index: usize) {
                     crate::host_log::line("portal: remix kept soundManual");
                     state.clean = false;
                     resync(state, false);
+                    refresh_sound_labels(state, hwnd);
                     retitle(state, hwnd);
+                    place(state, hwnd);
                     publish(&state.draft);
                 }
                 "update" => {
@@ -727,6 +733,9 @@ unsafe fn resync(state: &mut PortalState, skip_language: bool) {
             }
             Kind::Slider => {
                 let _ = SendMessageW(kid.hwnd, TBM_SETPOS, 1, portal_catalog::slider_value(&state.draft, spec.id) as isize);
+                if !kid.label.is_null() {
+                    set_text(kid.label, &portal_catalog::row_label(spec, &state.draft));
+                }
             }
             Kind::Number => set_text(kid.hwnd, &portal_catalog::number_text(&state.draft, spec.id)),
             _ => {}
@@ -823,6 +832,42 @@ unsafe fn confirm_close(state: &mut PortalState, hwnd: HWND) -> bool {
         }
         _ => false,
     }
+}
+
+/// The open portal picks up a config that was just loaded from disk.
+pub fn adopt(cfg: &AppConfig) {
+    unsafe {
+        let hwnd = PORTAL.load(Ordering::SeqCst) as HWND;
+        if hwnd.is_null() || IsWindow(hwnd) == 0 {
+            return;
+        }
+        let Some(state) = state_of(hwnd) else { return };
+        let lang_changed = state.draft.language != cfg.language;
+        state.saved = cfg.clone();
+        state.draft = cfg.clone();
+        state.clean = true;
+        if lang_changed {
+            i18n::set(&state.draft.language);
+            apply_font(state, hwnd);
+            let instance = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null());
+            rebuild_tips(state, hwnd, instance);
+        }
+        resync(state, false);
+        refresh_sound_labels(state, hwnd);
+        retitle(state, hwnd);
+        place(state, hwnd);
+    }
+}
+
+unsafe fn refresh_sound_labels(state: &mut PortalState, hwnd: HWND) {
+    for kid in &state.kids {
+        let Some(spec) = portal_catalog::specs().get(kid.index) else { continue };
+        if spec.kind != Kind::Slider || kid.label.is_null() {
+            continue;
+        }
+        set_text(kid.label, &portal_catalog::row_label(spec, &state.draft));
+    }
+    redraw_portal(hwnd);
 }
 
 fn publish(cfg: &AppConfig) {

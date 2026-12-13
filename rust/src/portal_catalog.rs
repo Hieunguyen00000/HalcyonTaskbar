@@ -456,12 +456,72 @@ mod tests {
         assert_eq!(config::json_f32(0.78).to_string(), "0.78");
         assert_eq!(config::json_f32(12.5).to_string(), "12.5");
         assert_eq!(config::json_f32(30.0).to_string(), "30");
+        for n in [0.52f32, 0.78, 0.72, 0.28, 0.07, 0.025, 1.6, 3.5, 12.5, 0.95, 0.005, 1.5] {
+            let got = config::json_f32(n).to_string();
+            let expect = config::f32_token(n);
+            assert_eq!(got, expect, "serde rewrote {n}");
+        }
+        assert_short_floats(&pretty);
+        let mut ugly = String::from('{');
+        for n in [0.52f32, 0.78, 0.72, 0.28, 0.07, 0.025, 1.6, 3.5, 12.5] {
+            let long = format!("{}", n as f64);
+            ugly.push_str(&format!("\"k{n}\": {long},"));
+        }
+        ugly.push_str("\"barOpacity\": ");
+        ugly.push_str(&format!("{}", 0.78f32 as f64));
+        ugly.push_str(", \"smoothing\": ");
+        ugly.push_str(&format!("{}", 0.72f32 as f64));
+        ugly.push_str(", \"colorRelease\": ");
+        ugly.push_str(&format!("{}", 0.07f32 as f64));
+        ugly.push_str(", \"peakDecay\": ");
+        ugly.push_str(&format!("{}", 0.025f32 as f64));
+        ugly.push_str(", \"idleFadeSeconds\": ");
+        ugly.push_str(&format!("{}", 1.6f32 as f64));
+        ugly.push_str(", \"opacity\": ");
+        ugly.push_str(&format!("{}", 0.52f32 as f64));
+        ugly.push_str(", \"colorAttack\": ");
+        ugly.push_str(&format!("{}", 0.28f32 as f64));
+        ugly.push_str(", \"tapTimeoutSeconds\": ");
+        ugly.push_str(&format!("{}", 3.5f32 as f64));
+        ugly.push_str(", \"intensity\": ");
+        ugly.push_str(&format!("{}", 1.0f32 as f64));
+        ugly.push_str(", \"backdropOpacity\": ");
+        ugly.push_str(&format!("{}", 1.0f32 as f64));
+        ugly.push('}');
+        let loaded = config::parse_config_str(&ugly).expect("ugly");
+        let again = config::to_pretty_json(&loaded);
+        assert_short_floats(&again);
+        assert!(again.contains("0.78"), "{again}");
+        assert!(again.contains("0.72"), "{again}");
+        assert!(again.contains("0.07"), "{again}");
+        assert!(again.contains("0.025"), "{again}");
+        assert!(again.contains("1.6"), "{again}");
+        assert!(!again.contains("__HALCYON_F32__"), "{again}");
+        let mut located = loaded;
+        located.weather_latitude = Some(0.78f32 as f64);
+        located.weather_longitude = Some(21.027763);
+        let located_json = config::to_pretty_json(&located);
+        assert!(located_json.contains("\"weatherLatitude\": 0.78"), "{located_json}");
+        assert!(!located_json.contains("779999"), "{located_json}");
+        assert!(located_json.contains("weatherLongitude"), "{located_json}");
+        assert_short_floats(&located_json.lines().filter(|l| !l.contains("weatherLongitude")).collect::<Vec<_>>().join("\n"));
         assert!((back.weather_cycle_random_minutes - 12.5).abs() < 0.01);
         assert!((back.train_crossing_minutes - 1.5).abs() < 0.01);
         let fresh = AppConfig::fresh();
         let again = config::parse_config_str(&config::to_pretty_json(&fresh)).unwrap();
         assert!(persisted_eq(&fresh, &again));
     }
+
+fn assert_short_floats(pretty: &str) {
+    for line in pretty.lines() {
+        let Some((_, rest)) = line.split_once(':') else { continue };
+        let token = rest.trim().trim_end_matches(',');
+        if let Some((_, frac)) = token.split_once('.') {
+            let digits = frac.chars().take_while(|c| c.is_ascii_digit()).count();
+            assert!(digits < 6, "long float {line}");
+        }
+    }
+}
 
     #[test]
     fn a_dragged_slider_is_manual_until_remix() {
