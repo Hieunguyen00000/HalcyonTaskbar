@@ -254,8 +254,8 @@ unsafe fn cycle_overlay_and_settings(host: HWND, instance: windows_sys::Win32::F
     }
     let mut dib = Dib::empty();
     for i in 0..passes {
-        let w = 16 + (i % 17) * 8;
-        let h = 8 + (i % 5) * 4;
+        let w = 16 + (i % 17) as i32 * 8;
+        let h = 8 + (i % 5) as i32 * 4;
         if !dib.ensure(w, h) {
             return Err(format!("dib ensure {w}x{h} failed"));
         }
