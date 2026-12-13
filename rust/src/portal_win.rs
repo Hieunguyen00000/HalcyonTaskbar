@@ -1,24 +1,93 @@
-//! Owner-drawn settings window. DPI comes from `GetDpiForWindow`. The scrollbar
-//! is painted in the dark palette. Wheel and collapse behaviour live in `PortalView`.
+//! Settings window built from real Win32 controls so UI Automation sees
+//! ComboBox, CheckBox, Slider, Edit and Button, each with the Vietnamese name
+//! of the C# 5.5.0 row. Tab and the arrow keys are the dialog manager.
+//! A change is applied to the running scene immediately. Save writes
+//! `config.json` (the previous file is kept as `config.json.bak`).
 
-use crate::config::AppConfig;
+#![cfg(windows)]
+
+use crate::config::{self, persisted_eq, AppConfig};
 use crate::i18n;
-use crate::portal::Portal;
-use crate::portal_view::{self, PortalView, RowKind, WheelTarget};
+use crate::portal_catalog::{self, Kind, Spec};
 use std::ffi::c_void;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, GetStockObject, SelectObject, SetBkMode, SetTextColor, TextOutW, PAINTSTRUCT, DEFAULT_GUI_FONT,
-};
-use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use std::sync::atomic::{AtomicPtr, Ordering};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{BeginPaint, EndPaint, FillRect, GetStockObject, PAINTSTRUCT, DEFAULT_GUI_FONT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, MessageBoxW, RegisterClassExW, SetForegroundWindow, SetWindowLongPtrW,
-    CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HMENU, MSG, SW_SHOW, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_PAINT, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
-    WS_VISIBLE, ShowWindow,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetParent, GetWindowLongPtrW, IsDialogMessageW, IsWindow, MessageBoxW, PostMessageW,
+    RegisterClassExW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HMENU, MSG, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOZORDER, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_MOUSEWHEEL, WM_PAINT, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
 };
+
+const ID_BASE: u16 = 1100;
+const CB_ADDSTRING: u32 = 0x0143;
+const CB_RESETCONTENT: u32 = 0x014B;
+const CB_SETCURSEL: u32 = 0x014E;
+const CB_GETCURSEL: u32 = 0x0147;
+const CBN_SELCHANGE: u16 = 1;
+const CBN_DROPDOWN: u16 = 7;
+const CBN_CLOSEUP: u16 = 8;
+const BM_GETCHECK: u32 = 0x00F0;
+const BM_SETCHECK: u32 = 0x00F1;
+const BST_CHECKED: usize = 1;
+const BN_CLICKED: u16 = 0;
+const EN_CHANGE: u16 = 0x0300;
+const TBM_GETPOS: u32 = 0x0400;
+const TBM_SETPOS: u32 = 0x0405;
+const TBM_SETRANGE: u32 = 0x0406;
+const WM_SETTEXT: u32 = 0x000C;
+const WM_GETTEXT: u32 = 0x000D;
+const WM_SETFONT: u32 = 0x0030;
+const CBS_DROPDOWNLIST: u32 = 0x0003;
+const CBS_HASSTRINGS: u32 = 0x0200;
+const BS_AUTOCHECKBOX: u32 = 0x0003;
+const ES_AUTOHSCROLL: u32 = 0x0080;
+const WS_BORDER: u32 = 0x0080_0000;
+const WS_EX_CONTROLPARENT: u32 = 0x0001_0000;
+
+static PORTAL: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static APPLIER: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static UPDATER: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static ANNOTATION: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+pub type Applier = unsafe fn(&AppConfig);
+pub type Updater = unsafe fn();
+
+pub fn set_applier(f: Applier) {
+    APPLIER.store(f as *mut c_void, Ordering::SeqCst);
+}
+
+pub fn set_updater(f: Updater) {
+    UPDATER.store(f as *mut c_void, Ordering::SeqCst);
+}
+
+struct Kid {
+    hwnd: HWND,
+    index: usize,
+}
+
+struct PortalState {
+    host: HWND,
+    saved: AppConfig,
+    draft: AppConfig,
+    kids: Vec<Kid>,
+    scroll: i32,
+    content: i32,
+    syncing: bool,
+    close_after: bool,
+    exit_after: bool,
+}
 
 pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
     unsafe {
+        let existing = PORTAL.load(Ordering::SeqCst) as HWND;
+        if !existing.is_null() && IsWindow(existing) != 0 {
+            ShowWindow(existing, 5);
+            SetForegroundWindow(existing);
+            return existing;
+        }
+        ensure_common_controls();
+        ensure_annotation();
         let class = wide("HalcyonRustPortal");
         let instance = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null());
         let wc = WNDCLASSEXW {
@@ -37,14 +106,14 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
         };
         let _ = RegisterClassExW(&wc);
         let hwnd = CreateWindowExW(
-            0,
+            WS_EX_CONTROLPARENT,
             class.as_ptr(),
             wide(&i18n::text("SettingsTitle")).as_ptr(),
-            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN,
             80,
-            80,
-            520,
-            640,
+            60,
+            540,
+            720,
             host,
             std::ptr::null_mut(),
             instance,
@@ -53,192 +122,568 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
         if hwnd.is_null() {
             return hwnd;
         }
-        let dpi = GetDpiForWindow(hwnd).max(96) as i32;
-        let view = PortalView::open(Portal::open(cfg.clone()), 600, dpi);
-        // One disabled-looking static per row so UI Automation can read the
-        // same labels a WinForms card would expose. WS_EX_TRANSPARENT lets
-        // clicks fall through to the owner-drawn parent.
-        for row in view.rows() {
-            let _child = CreateWindowExW(
-                0x20,
-                wide("STATIC").as_ptr(),
-                wide(&row.text).as_ptr(),
-                0x4000_0000 | 0x1000_0000,
-                12,
-                row.y,
-                480,
-                row.h.max(1),
-                hwnd,
-                std::ptr::null_mut(),
-                instance,
-                std::ptr::null(),
-            );
+        let mut state = PortalState {
+            host,
+            saved: cfg.clone(),
+            draft: cfg.clone(),
+            kids: Vec::new(),
+            scroll: 0,
+            content: 0,
+            syncing: true,
+            close_after: false,
+            exit_after: false,
+        };
+        let font = GetStockObject(DEFAULT_GUI_FONT);
+        for (index, spec) in portal_catalog::specs().iter().enumerate() {
+            let child = create_child(hwnd, instance, font, index as u16 + ID_BASE, spec, &state.draft);
+            if !child.is_null() {
+                state.kids.push(Kid { hwnd: child, index });
+            }
         }
-        let boxed = Box::new(view);
+        state.syncing = false;
+        place(&mut state, hwnd);
+        let n = state.kids.len();
+        let boxed = Box::new(state);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(boxed) as isize);
-        ShowWindow(hwnd, SW_SHOW);
+        PORTAL.store(hwnd as *mut c_void, Ordering::SeqCst);
+        ShowWindow(hwnd, 5);
         SetForegroundWindow(hwnd);
+        crate::host_log::line(&format!("portal: interactive controls n={n}"));
         hwnd
     }
 }
 
+pub unsafe fn run_probe() -> Result<(), String> {
+    let cfg = AppConfig::fresh();
+    i18n::set(&cfg.language);
+    let hwnd = open(std::ptr::null_mut(), &cfg);
+    if hwnd.is_null() {
+        return Err("settings probe window was not created".into());
+    }
+    crate::host_log::line("settings probe ready");
+    let started = std::time::Instant::now();
+    let mut msg = MSG { hwnd: std::ptr::null_mut(), message: 0, wParam: 0, lParam: 0, time: 0, pt: windows_sys::Win32::Foundation::POINT { x: 0, y: 0 } };
+    while windows_sys::Win32::UI::WindowsAndMessaging::GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+        if filter_dialog(&msg) {
+            continue;
+        }
+        windows_sys::Win32::UI::WindowsAndMessaging::TranslateMessage(&msg);
+        windows_sys::Win32::UI::WindowsAndMessaging::DispatchMessageW(&msg);
+        if started.elapsed().as_secs() > 20 {
+            break;
+        }
+    }
+    if IsWindow(hwnd) != 0 {
+        DestroyWindow(hwnd);
+    }
+    Ok(())
+}
+
+pub unsafe fn filter_dialog(msg: &MSG) -> bool {
+    let portal = PORTAL.load(Ordering::SeqCst) as HWND;
+    if portal.is_null() || IsWindow(portal) == 0 {
+        return false;
+    }
+    let owned = msg.hwnd == portal || GetParent(msg.hwnd) == portal;
+    if owned && msg.message == WM_MOUSEWHEEL {
+        if let Some(state) = state_of(portal) {
+            let delta = ((msg.wParam >> 16) & 0xffff) as i16 as i32;
+            scroll_by(state, portal, -delta / 40);
+        }
+        return true;
+    }
+    if owned && msg.message == WM_KEYDOWN && msg.wParam == 0x1B {
+        let _ = SendMessageW(portal, WM_CLOSE, 0, 0);
+        return true;
+    }
+    IsDialogMessageW(portal, msg) != 0
+}
+
+unsafe fn create_child(parent: HWND, instance: windows_sys::Win32::Foundation::HINSTANCE, font: windows_sys::Win32::Graphics::Gdi::HGDIOBJ, id: u16, spec: &Spec, cfg: &AppConfig) -> HWND {
+    let name = portal_catalog::accessible_name(spec);
+    let (class, style, text) = match spec.kind {
+        Kind::Combo => ("COMBOBOX", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL_STYLE, String::new()),
+        Kind::Check => ("BUTTON", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, name.clone()),
+        Kind::Button => ("BUTTON", WS_CHILD | WS_VISIBLE | WS_TABSTOP, name.clone()),
+        Kind::Slider => ("msctls_trackbar32", WS_CHILD | WS_VISIBLE | WS_TABSTOP, String::new()),
+        Kind::Number => ("EDIT", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, portal_catalog::number_text(cfg, spec.id)),
+    };
+    let hwnd = CreateWindowExW(
+        0,
+        wide(class).as_ptr(),
+        wide(&text).as_ptr(),
+        style,
+        16,
+        16,
+        480,
+        if spec.kind == Kind::Combo { 240 } else { 26 },
+        parent,
+        id as isize as HMENU,
+        instance,
+        std::ptr::null(),
+    );
+    if hwnd.is_null() {
+        return hwnd;
+    }
+    let _ = SendMessageW(hwnd, WM_SETFONT, font as usize, 1);
+    annotate(hwnd, &name);
+    match spec.kind {
+        Kind::Combo => fill_combo(hwnd, spec.id, cfg),
+        Kind::Check => {
+            let on = if spec.id == "autostart" { autostart_enabled() } else { portal_catalog::checked(cfg, spec.id) };
+            let _ = SendMessageW(hwnd, BM_SETCHECK, if on { BST_CHECKED } else { 0 }, 0);
+        }
+        Kind::Slider => {
+            let _ = SendMessageW(hwnd, TBM_SETRANGE, 0, (100i32 as isize) << 16);
+            let _ = SendMessageW(hwnd, TBM_SETPOS, 1, portal_catalog::slider_value(cfg, spec.id) as isize);
+        }
+        Kind::Number | Kind::Button => {}
+    }
+    hwnd
+}
+
+const WS_VSCROLL_STYLE: u32 = 0x0020_0000;
+
+unsafe fn fill_combo(hwnd: HWND, id: &str, cfg: &AppConfig) {
+    let _ = SendMessageW(hwnd, CB_RESETCONTENT, 0, 0);
+    for label in portal_catalog::combo_labels(id) {
+        let w = wide(&label);
+        let _ = SendMessageW(hwnd, CB_ADDSTRING, 0, w.as_ptr() as isize);
+    }
+    let _ = SendMessageW(hwnd, CB_SETCURSEL, portal_catalog::combo_index(cfg, id), 0);
+}
+
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-        if msg == WM_DESTROY {
+    if msg == WM_DESTROY {
+        PORTAL.store(std::ptr::null_mut(), Ordering::SeqCst);
         let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
         if p != 0 {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-            drop(Box::from_raw(p as *mut PortalView));
+            drop(Box::from_raw(p as *mut PortalState));
         }
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
-    let view = view_of(hwnd);
+    let Some(state) = state_of(hwnd) else {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    };
     match msg {
-        WM_MOUSEWHEEL => {
-            if let Some(v) = view {
-                let delta = ((wparam >> 16) & 0xffff) as i16 as i32;
-                let y = (lparam >> 16) as i16 as i32;
-                let target = combo_at(v, y);
-                let selected_before: Vec<usize> = v.combos.iter().map(|c| c.selected).collect();
-                v.wheel(target, delta);
-                for (i, sel) in selected_before.iter().enumerate() {
-                    if !v.combos[i].open {
-                        v.combos[i].selected = *sel;
+        WM_COMMAND => {
+            let id = (wparam & 0xffff) as u16;
+            let code = ((wparam >> 16) & 0xffff) as u16;
+            if id >= ID_BASE {
+                let index = (id - ID_BASE) as usize;
+                if code == CBN_DROPDOWN {
+                    if let Some(kid) = state.kids.iter().find(|k| k.index == index) {
+                        let _ = SetWindowPos(kid.hwnd, std::ptr::null_mut(), 0, 0, 480, 240, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                    }
+                } else if code == CBN_CLOSEUP {
+                    if let Some(kid) = state.kids.iter().find(|k| k.index == index) {
+                        let _ = SetWindowPos(kid.hwnd, std::ptr::null_mut(), 0, 0, 480, 28, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
                     }
                 }
-                let _ = windows_sys::Win32::Graphics::Gdi::InvalidateRect(hwnd, std::ptr::null(), 1);
+                if code == CBN_SELCHANGE || code == BN_CLICKED || code == 0x0200 {
+                    on_control(state, hwnd, index);
+                    let host = state.host;
+                    let exit_after = state.exit_after;
+                    let close_after = state.close_after;
+                    if close_after || exit_after {
+                        DestroyWindow(hwnd);
+                        if exit_after && !host.is_null() {
+                            PostMessageW(host, WM_CLOSE, 0, 0);
+                        }
+                    }
+                }
             }
             0
         }
-        WM_LBUTTONUP => {
-            if let Some(v) = view {
-                let y = ((lparam >> 16) as i16 as i32) + v.scroll_y;
-                for row in v.rows() {
-                    if y >= row.y && y < row.y + row.h {
-                        match row.kind {
-                            RowKind::ExpanderSettings => v.set_settings_expanded(!v.settings_expanded),
-                            RowKind::ExpanderSound => v.set_sound_expanded(!v.sound_expanded),
-                            RowKind::Combo(i) => v.click_combo(i),
-                            RowKind::Check(i) => {
-                                if let Some(c) = v.checks.get_mut(i) {
-                                    c.1 = !c.1;
-                                }
-                            }
-                            RowKind::ButtonSave => v.portal.save(),
-                            RowKind::ButtonClose | RowKind::ButtonExit => {
-                                let _ = hwnd;
-                            }
-                            RowKind::Title => {}
-                        }
-                        break;
-                    }
-                }
-                let _ = windows_sys::Win32::Graphics::Gdi::InvalidateRect(hwnd, std::ptr::null(), 1);
+        0x0114 => {
+            // WM_HSCROLL from a trackbar. lParam is the slider.
+            let slider = lparam as HWND;
+            if let Some(kid) = state.kids.iter().find(|k| k.hwnd == slider) {
+                on_control(state, hwnd, kid.index);
             }
+            0
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam >> 16) & 0xffff) as i16 as i32;
+            scroll_by(state, hwnd, -delta / 40);
+            0
+        }
+        WM_KEYDOWN if wparam == 0x1B => {
+            let _ = SendMessageW(hwnd, WM_CLOSE, 0, 0);
             0
         }
         WM_CLOSE => {
-            let dirty = view.map(|v| v.portal.dirty()).unwrap_or(false);
-            if dirty {
-                let answer = MessageBoxW(hwnd, wide(&i18n::text("UnsavedPrompt")).as_ptr(), wide(i18n::APP_NAME).as_ptr(), 0x3);
-                let choice = match answer {
-                    6 => Some(crate::portal::CloseChoice::Save),
-                    7 => Some(crate::portal::CloseChoice::Discard),
-                    _ => Some(crate::portal::CloseChoice::Cancel),
-                };
-                if let Some(v) = view_of(hwnd) {
-                    if !v.request_close(choice) {
-                        return 0;
-                    }
-                }
+            if confirm_close(state, hwnd) {
+                DestroyWindow(hwnd);
             }
-            DestroyWindow(hwnd);
             0
         }
         WM_DPICHANGED => {
-            if let Some(v) = view_of(hwnd) {
-                let dpi = (wparam & 0xffff) as i32;
-                v.set_dpi(dpi.max(96));
-            }
+            place(state, hwnd);
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_PAINT => {
-            paint(hwnd);
+            paint_back(hwnd);
             0
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
 
-fn combo_at(v: &PortalView, y_client: i32) -> WheelTarget {
-    let y = y_client + v.scroll_y;
-    for row in v.rows() {
-        if y >= row.y && y < row.y + row.h {
-            if let RowKind::Combo(i) = row.kind {
-                return WheelTarget::Combo(i);
+unsafe fn on_control(state: &mut PortalState, hwnd: HWND, index: usize) {
+    if state.syncing {
+        return;
+    }
+    let Some(spec) = portal_catalog::specs().get(index) else { return };
+    let Some(kid) = state.kids.iter().find(|k| k.index == index) else { return };
+    let child = kid.hwnd;
+    let before_lang = state.draft.language.clone();
+    match spec.kind {
+        Kind::Combo => {
+            let sel = SendMessageW(child, CB_GETCURSEL, 0, 0) as usize;
+            portal_catalog::apply_combo(&mut state.draft, spec.id, sel);
+        }
+        Kind::Check => {
+            let on = SendMessageW(child, BM_GETCHECK, 0, 0) == BST_CHECKED as isize;
+            if spec.id == "autostart" {
+                set_autostart(on);
+            } else {
+                portal_catalog::apply_check(&mut state.draft, spec.id, on);
             }
         }
+        Kind::Slider => {
+            let value = SendMessageW(child, TBM_GETPOS, 0, 0) as i32;
+            portal_catalog::apply_slider(&mut state.draft, spec.id, value);
+        }
+        Kind::Number => {
+            let text = window_text(child);
+            if !portal_catalog::apply_number(&mut state.draft, spec.id, &text) {
+                return;
+            }
+        }
+        Kind::Button => {
+            match spec.id {
+                "save" => persist(state),
+                "close" => {
+                    if confirm_close(state, hwnd) {
+                        state.close_after = true;
+                    }
+                }
+                "exit" => {
+                    if confirm_close(state, hwnd) {
+                        state.exit_after = true;
+                    }
+                }
+                "remix" => {
+                    portal_catalog::remix(&mut state.draft);
+                    resync(state);
+                    publish(&state.draft);
+                }
+                "update" => {
+                    let f = UPDATER.load(Ordering::SeqCst);
+                    if !f.is_null() {
+                        let update: Updater = std::mem::transmute(f);
+                        update();
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
     }
-    WheelTarget::Panel
+    let lang_changed = state.draft.language != before_lang;
+    if lang_changed {
+        i18n::set(&state.draft.language);
+    }
+    resync(state);
+    if lang_changed {
+        retitle(state, hwnd);
+    }
+    place(state, hwnd);
+    publish(&state.draft);
 }
 
-unsafe fn view_of<'a>(hwnd: HWND) -> Option<&'a mut PortalView> {
-    let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
-    if p == 0 {
-        None
-    } else {
-        Some(&mut *(p as *mut PortalView))
+unsafe fn resync(state: &mut PortalState) {
+    state.syncing = true;
+    for kid in &state.kids {
+        let Some(spec) = portal_catalog::specs().get(kid.index) else { continue };
+        match spec.kind {
+            Kind::Combo => fill_combo(kid.hwnd, spec.id, &state.draft),
+            Kind::Check if spec.id != "autostart" => {
+                let on = portal_catalog::checked(&state.draft, spec.id);
+                let _ = SendMessageW(kid.hwnd, BM_SETCHECK, if on { BST_CHECKED } else { 0 }, 0);
+            }
+            Kind::Slider => {
+                let _ = SendMessageW(kid.hwnd, TBM_SETPOS, 1, portal_catalog::slider_value(&state.draft, spec.id) as isize);
+            }
+            Kind::Number => set_text(kid.hwnd, &portal_catalog::number_text(&state.draft, spec.id)),
+            _ => {}
+        }
+    }
+    state.syncing = false;
+}
+
+unsafe fn retitle(state: &PortalState, hwnd: HWND) {
+    set_text(hwnd, &i18n::text("SettingsTitle"));
+    for kid in &state.kids {
+        let Some(spec) = portal_catalog::specs().get(kid.index) else { continue };
+        let name = portal_catalog::accessible_name(spec);
+        annotate(kid.hwnd, &name);
+        if matches!(spec.kind, Kind::Check | Kind::Button) {
+            set_text(kid.hwnd, &name);
+        }
     }
 }
 
-unsafe fn paint(hwnd: HWND) {
-    let mut ps = std::mem::zeroed::<PAINTSTRUCT>();
-    let hdc = BeginPaint(hwnd, &mut ps);
-    let Some(v) = view_of(hwnd) else {
-        EndPaint(hwnd, &ps);
+unsafe fn persist(state: &mut PortalState) {
+    state.draft.normalize();
+    match config::save_path(&config::local_config_path(), &state.draft) {
+        Ok(()) => {
+            state.saved = state.draft.clone();
+            publish(&state.draft);
+            crate::host_log::line("portal: saved config.json");
+        }
+        Err(err) => {
+            crate::host_log::line(&format!("portal: save failed {err}"));
+        }
+    }
+}
+
+unsafe fn confirm_close(state: &mut PortalState, hwnd: HWND) -> bool {
+    if persisted_eq(&state.saved, &state.draft) {
+        return true;
+    }
+    let answer = MessageBoxW(hwnd, wide(&i18n::text("UnsavedPrompt")).as_ptr(), wide(i18n::APP_NAME).as_ptr(), 0x3);
+    match answer {
+        6 => {
+            persist(state);
+            true
+        }
+        7 => {
+            state.draft = state.saved.clone();
+            publish(&state.saved);
+            true
+        }
+        _ => false,
+    }
+}
+
+fn publish(cfg: &AppConfig) {
+    let f = APPLIER.load(Ordering::SeqCst);
+    if f.is_null() {
         return;
-    };
-    let pal = portal_view::dark_scrollbar();
+    }
+    let apply: Applier = unsafe { std::mem::transmute(f) };
+    unsafe { apply(cfg) };
+}
+
+unsafe fn place(state: &mut PortalState, hwnd: HWND) {
     let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     GetClientRect(hwnd, &mut client);
-    let brush = CreateSolidBrush((pal.track.b as u32) | ((pal.track.g as u32) << 8) | ((pal.track.r as u32) << 16));
-    FillRect(hdc, &client, brush);
-    DeleteObject(brush);
-    SetBkMode(hdc, 1);
-    SetTextColor(hdc, (236u32) | (238 << 8) | (242 << 16));
-    let font = GetStockObject(DEFAULT_GUI_FONT);
-    let old = SelectObject(hdc, font);
-    for row in v.rows() {
-        let y = row.y - v.scroll_y;
-        if y + row.h < 0 || y > client.bottom {
+    let view = (client.bottom - client.top).max(1);
+    let mut y = 12 - state.scroll;
+    let mut content_bottom = 12;
+    for kid in &state.kids {
+        let Some(spec) = portal_catalog::specs().get(kid.index) else { continue };
+        let show = spec.kind != Kind::Number || portal_catalog::number_visible(&state.draft, spec.id);
+        if !show {
+            ShowWindow(kid.hwnd, 0);
             continue;
         }
-        let t = wide(&row.text);
-        TextOutW(hdc, 12, y + 4, t.as_ptr(), (t.len() - 1) as i32);
+        ShowWindow(kid.hwnd, 5);
+        let h = if spec.kind == Kind::Combo { 28 } else { 26 };
+        let _ = SetWindowPos(kid.hwnd, std::ptr::null_mut(), 16, y, (client.right - 32).max(120), h, SWP_NOZORDER | SWP_NOACTIVATE);
+        y += h + 6;
+        content_bottom = y + state.scroll;
     }
-    if v.scrolling() {
-        let bar_w = portal_view::scrollbar_width(v.dpi);
-        let track = RECT { left: client.right - bar_w, top: 0, right: client.right, bottom: client.bottom };
-        let tb = CreateSolidBrush((pal.track.b as u32) | ((pal.track.g as u32) << 8) | ((pal.track.r as u32) << 16));
-        FillRect(hdc, &track, tb);
-        DeleteObject(tb);
-        let span = (client.bottom - 8).max(8);
-        let thumb_h = (span * v.viewport_h / v.content_h.max(1)).clamp(8, span);
-        let travel = (span - thumb_h).max(1);
-        let top = 4 + travel * v.scroll_y / v.scroll_max().max(1);
-        let thumb = RECT { left: track.left + 2, top, right: track.right - 2, bottom: top + thumb_h };
-        let hb = CreateSolidBrush((pal.idle.b as u32) | ((pal.idle.g as u32) << 8) | ((pal.idle.r as u32) << 16));
-        FillRect(hdc, &thumb, hb);
-        DeleteObject(hb);
+    state.content = content_bottom + 12;
+    let max_scroll = (state.content - view).max(0);
+    if state.scroll > max_scroll {
+        state.scroll = max_scroll;
+        place(state, hwnd);
     }
-    SelectObject(hdc, old);
+}
+
+unsafe fn scroll_by(state: &mut PortalState, hwnd: HWND, dy: i32) {
+    let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    GetClientRect(hwnd, &mut client);
+    let max_scroll = (state.content - (client.bottom - client.top)).max(0);
+    state.scroll = (state.scroll + dy).clamp(0, max_scroll);
+    place(state, hwnd);
+}
+
+unsafe fn paint_back(hwnd: HWND) {
+    let mut ps = std::mem::zeroed::<PAINTSTRUCT>();
+    let hdc = BeginPaint(hwnd, &mut ps);
+    let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    GetClientRect(hwnd, &mut client);
+    let brush = windows_sys::Win32::Graphics::Gdi::CreateSolidBrush(0x00262120);
+    FillRect(hdc, &client, brush);
+    windows_sys::Win32::Graphics::Gdi::DeleteObject(brush);
     EndPaint(hwnd, &ps);
+}
+
+unsafe fn state_of<'a>(hwnd: HWND) -> Option<&'a mut PortalState> {
+    let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if p == 0 { None } else { Some(&mut *(p as *mut PortalState)) }
+}
+
+unsafe fn window_text(hwnd: HWND) -> String {
+    let mut buf = [0u16; 64];
+    let n = SendMessageW(hwnd, WM_GETTEXT, buf.len(), buf.as_mut_ptr() as isize) as usize;
+    String::from_utf16_lossy(&buf[..n.min(buf.len())])
+}
+
+unsafe fn set_text(hwnd: HWND, text: &str) {
+    let w = wide(text);
+    let _ = SendMessageW(hwnd, WM_SETTEXT, 0, w.as_ptr() as isize);
 }
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-#[allow(dead_code)]
-fn _unused(m: MSG, p: POINT, h: HMENU, w: *mut c_void) -> bool {
-    m.hwnd.is_null() && p.x == 0 && h.is_null() && w.is_null()
+unsafe fn ensure_common_controls() {
+    #[repr(C)]
+    struct Init {
+        size: u32,
+        icc: u32,
+    }
+    #[link(name = "comctl32")]
+    extern "system" {
+        fn InitCommonControlsEx(init: *const Init) -> i32;
+    }
+    let init = Init { size: std::mem::size_of::<Init>() as u32, icc: 0x00000004 };
+    let _ = InitCommonControlsEx(&init);
 }
+
+#[repr(C)]
+struct Guid {
+    d1: u32,
+    d2: u16,
+    d3: u16,
+    d4: [u8; 8],
+}
+
+unsafe fn ensure_annotation() {
+    if !ANNOTATION.load(Ordering::SeqCst).is_null() {
+        return;
+    }
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoInitializeEx(reserved: *mut c_void, model: u32) -> i32;
+        fn CoCreateInstance(clsid: *const Guid, outer: *mut c_void, ctx: u32, iid: *const Guid, out: *mut *mut c_void) -> i32;
+    }
+    let _ = CoInitializeEx(std::ptr::null_mut(), 2);
+    let clsid = Guid { d1: 0xb5f8350b, d2: 0x0548, d3: 0x48b1, d4: [0xa6, 0xee, 0x88, 0xbd, 0x00, 0xb4, 0xa5, 0xe7] };
+    let iid = Guid { d1: 0x6e26e776, d2: 0x04f0, d3: 0x495d, d4: [0x80, 0xe4, 0x33, 0x30, 0x35, 0x2e, 0x31, 0x69] };
+    let mut obj = std::ptr::null_mut();
+    let hr = CoCreateInstance(&clsid, std::ptr::null_mut(), 1, &iid, &mut obj);
+    if hr >= 0 && !obj.is_null() {
+        ANNOTATION.store(obj, Ordering::SeqCst);
+    }
+}
+
+unsafe fn annotate(hwnd: HWND, name: &str) {
+    let services = ANNOTATION.load(Ordering::SeqCst);
+    if services.is_null() {
+        return;
+    }
+    let vtbl = *(services as *mut *const usize);
+    let set_str: unsafe extern "system" fn(*mut c_void, HWND, u32, u32, *const Guid, *const u16) -> i32 = std::mem::transmute(*vtbl.add(7));
+    let prop = Guid { d1: 0x608d3df8, d2: 0x8128, d3: 0x4aa7, d4: [0xa4, 0x28, 0xf5, 0x5e, 0x49, 0x26, 0x72, 0x91] };
+    let w = wide(name);
+    let _ = set_str(services, hwnd, 0xFFFF_FFFC, 0, &prop, w.as_ptr());
+}
+
+fn autostart_enabled() -> bool {
+    unsafe { reg_query() }.is_some()
+}
+
+fn set_autostart(on: bool) {
+    unsafe {
+        if on {
+            let mut buf = [0u16; 512];
+            let n = windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW(std::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32);
+            if n == 0 {
+                return;
+            }
+            let exe = String::from_utf16_lossy(&buf[..n as usize]);
+            let _ = reg_set(&format!("\"{exe}\""));
+        } else {
+            let _ = reg_delete();
+        }
+    }
+}
+
+unsafe fn reg_open(write: bool) -> isize {
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegOpenKeyExW(key: isize, sub: *const u16, opts: u32, sam: u32, out: *mut isize) -> i32;
+    }
+    let path = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+    let mut key = 0isize;
+    let sam = if write { 0x20006 } else { 0x20019 };
+    let hr = RegOpenKeyExW(0x8000_0001u32 as isize, path.as_ptr(), 0, sam, &mut key);
+    if hr == 0 { key } else { 0 }
+}
+
+unsafe fn reg_query() -> Option<String> {
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegQueryValueExW(key: isize, name: *const u16, reserved: *mut u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32;
+        fn RegCloseKey(key: isize) -> i32;
+    }
+    let key = reg_open(false);
+    if key == 0 {
+        return None;
+    }
+    let name = wide("AudioTaskbar");
+    let mut buf = [0u8; 1024];
+    let mut len = buf.len() as u32;
+    let mut kind = 0u32;
+    let hr = RegQueryValueExW(key, name.as_ptr(), std::ptr::null_mut(), &mut kind, buf.as_mut_ptr(), &mut len);
+    let _ = RegCloseKey(key);
+    if hr != 0 || len < 4 {
+        return None;
+    }
+    let n = (len as usize / 2).saturating_sub(1);
+    let words = std::slice::from_raw_parts(buf.as_ptr() as *const u16, n);
+    let text = String::from_utf16_lossy(words);
+    if text.is_empty() { None } else { Some(text) }
+}
+
+unsafe fn reg_set(value: &str) -> bool {
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegSetValueExW(key: isize, name: *const u16, reserved: u32, kind: u32, data: *const u8, len: u32) -> i32;
+        fn RegCloseKey(key: isize) -> i32;
+    }
+    let key = reg_open(true);
+    if key == 0 {
+        return false;
+    }
+    let name = wide("AudioTaskbar");
+    let data = wide(value);
+    let hr = RegSetValueExW(key, name.as_ptr(), 0, 1, data.as_ptr() as *const u8, (data.len() * 2) as u32);
+    let _ = RegCloseKey(key);
+    hr == 0
+}
+
+unsafe fn reg_delete() -> bool {
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegDeleteValueW(key: isize, name: *const u16) -> i32;
+        fn RegCloseKey(key: isize) -> i32;
+    }
+    let key = reg_open(true);
+    if key == 0 {
+        return false;
+    }
+    let name = wide("AudioTaskbar");
+    let hr = RegDeleteValueW(key, name.as_ptr());
+    let _ = RegCloseKey(key);
+    hr == 0 || hr == 2
+}
+

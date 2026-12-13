@@ -646,11 +646,42 @@ pub fn save_path(path: &Path, cfg: &AppConfig) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
+    if path.exists() {
+        let bak = path.with_file_name("config.json.bak");
+        fs::copy(path, &bak).map_err(|e| format!("config backup: {e}"))?;
+    }
     let body = to_pretty_json(&cfg);
-    let tmp = path.with_extension("json.tmp");
+    let tmp = path.with_file_name("config.json.tmp");
     fs::write(&tmp, body).map_err(|e| e.to_string())?;
-    fs::rename(&tmp, path).map_err(|e| e.to_string())?;
-    Ok(())
+    replace_file(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        e
+    })
+}
+
+fn replace_file(from: &Path, to: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+        }
+        let wide = |p: &Path| p.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<_>>();
+        let from_w = wide(from);
+        let to_w = wide(to);
+        // REPLACE_EXISTING | WRITE_THROUGH. Rename on Windows will not replace an existing file.
+        let ok = unsafe { MoveFileExW(from_w.as_ptr(), to_w.as_ptr(), 0x1 | 0x8) };
+        if ok == 0 {
+            Err("config replace failed".into())
+        } else {
+            Ok(())
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(from, to).map_err(|e| e.to_string())
+    }
 }
 
 pub fn local_config_path() -> PathBuf {

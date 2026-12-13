@@ -33,7 +33,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
     DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::RegisterHotKey;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, CreateWaitableTimerExW, OpenProcess, QueryFullProcessImageNameW, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS,
@@ -182,6 +182,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     install_panic_log();
     crate::host_log::line("startup");
     crate::host_log::line(&dpi_line);
+    if args.iter().any(|a| a == "--settings-probe") {
+        return unsafe { crate::portal_win::run_probe() };
+    }
     let smoke = smoke_seconds(args);
     if smoke.is_some() {
         crate::host_log::line("smoke: message loop without TAP");
@@ -220,6 +223,36 @@ fn gui_objects(flag: u32) -> u32 {
     unsafe { GetGuiResources(windows_sys::Win32::System::Threading::GetCurrentProcess(), flag) }
 }
 
+unsafe fn apply_portal_config(cfg: &AppConfig) {
+    let ctx = HOST.load(Ordering::SeqCst);
+    if ctx.is_null() {
+        return;
+    }
+    let ctx = &mut *ctx;
+    let hotkey_changed = ctx.cfg.hotkey != cfg.hotkey;
+    let lang_changed = ctx.cfg.language != cfg.language;
+    *ctx.cfg = cfg.clone();
+    ctx.cfg.retire_audio_engine();
+    if lang_changed {
+        i18n::set(&ctx.cfg.language);
+    }
+    if hotkey_changed {
+        UnregisterHotKey(ctx.host, 1);
+        if let Some(hk) = crate::hotkey::try_parse(&ctx.cfg.hotkey) {
+            RegisterHotKey(ctx.host, 1, hk.modifiers, hk.vk);
+        }
+    }
+    invalidate_overlays(ctx.overlays);
+}
+
+unsafe fn run_portal_update() {
+    let ctx = HOST.load(Ordering::SeqCst);
+    if ctx.is_null() {
+        return;
+    }
+    try_self_update((*ctx).cfg);
+}
+
 fn invalidate_overlays(overlays: &mut [Overlay]) {
     for o in overlays {
         o.last_probe_ms = None;
@@ -234,6 +267,21 @@ unsafe fn smoke_exercise(host: HWND, instance: windows_sys::Win32::Foundation::H
     // The first real window loads theme brushes that stay for the process.
     // Count objects only after that warmup, then require the stress pass to stay flat.
     cycle_overlay_and_settings(host, instance, overlay_class, cfg, 4)?;
+    let pg0 = gui_objects(0);
+    let pu0 = gui_objects(1);
+    for _ in 0..50 {
+        let settings = crate::portal_win::open(host, cfg);
+        if settings.is_null() {
+            return Err("settings window was not created".into());
+        }
+        DestroyWindow(settings);
+    }
+    let pg1 = gui_objects(0);
+    let pu1 = gui_objects(1);
+    crate::host_log::line(&format!("portal open/close x50 gdi {pg0}->{pg1} user {pu0}->{pu1}"));
+    if pg1 > pg0.saturating_add(2) || pu1 > pu0.saturating_add(2) {
+        return Err(format!("portal gui objects grew gdi {pg0}->{pg1} user {pu0}->{pu1}"));
+    }
     let g0 = gui_objects(0);
     let u0 = gui_objects(1);
     cycle_overlay_and_settings(host, instance, overlay_class, cfg, 4000)?;
@@ -426,6 +474,8 @@ unsafe fn message_loop(cfg: &mut AppConfig, mut session: &mut ShellSession, mut 
     };
     HOST.store(&mut host_ctx as *mut HostCtx<'_> as *mut HostCtx<'static>, Ordering::SeqCst);
     HOST_HWND.store(host as *mut c_void, Ordering::SeqCst);
+    crate::portal_win::set_applier(apply_portal_config);
+    crate::portal_win::set_updater(run_portal_update);
     let winevent = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, 0, Some(on_foreground), 0, 0, WINEVENT_SKIPOWNPROCESS);
     let mut smoke_phase = 0u8;
     let mut probe: HWND = std::ptr::null_mut();
@@ -452,6 +502,9 @@ unsafe fn message_loop(cfg: &mut AppConfig, mut session: &mut ShellSession, mut 
         while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
             if msg.message == WM_QUIT {
                 break 'messages;
+            }
+            if crate::portal_win::filter_dialog(&msg) {
+                continue;
             }
             if smoke_deadline.is_some_and(|deadline| unix_now() >= deadline) {
                 note_quit("smoke deadline");
@@ -763,7 +816,19 @@ unsafe fn on_taskbar_created(ctx: &mut HostCtx<'_>) {
 }
 
 unsafe fn on_tray(ctx: &mut HostCtx<'_>, lparam: LPARAM) {
-    let Some(id) = ctx.tray.on_callback(lparam) else { return };
+    let Some(id) = ctx.tray.on_callback(lparam, ctx.cfg) else { return };
+    if id == "refresh" {
+        crate::host_log::line("weather refresh requested");
+        return;
+    }
+    if crate::portal_catalog::apply_action(ctx.cfg, &id) {
+        ctx.cfg.retire_audio_engine();
+        if config::save_path(&config::local_config_path(), ctx.cfg).is_err() {
+            crate::host_log::line("tray: config save failed");
+        }
+        invalidate_overlays(ctx.overlays);
+        return;
+    }
     match id.as_str() {
         "open" => {
             let hwnd = crate::portal_win::open(ctx.host, &*ctx.cfg);

@@ -70,48 +70,130 @@ impl TrayIcon {
         self.tries = 0;
     }
 
-    pub fn on_callback(&self, lparam: LPARAM) -> Option<String> {
+    pub fn on_callback(&self, lparam: LPARAM, cfg: &crate::config::AppConfig) -> Option<String> {
         let msg = lparam as u32;
         if msg == WM_LBUTTONDBLCLK {
             return Some(tray::OPEN.into());
         }
         if msg == WM_RBUTTONUP {
-            return self.popup();
+            return self.popup(cfg);
         }
         None
     }
 
-    fn popup(&self) -> Option<String> {
+    fn popup(&self, cfg: &crate::config::AppConfig) -> Option<String> {
         unsafe {
             let menu = CreatePopupMenu();
             if menu.is_null() {
                 return None;
             }
-            let entries = tray::top_level(false);
-            for (i, e) in entries.iter().enumerate() {
-                if e.id == tray::SEP {
-                    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-                } else {
-                    let t = wide(&e.text);
-                    AppendMenuW(menu, MF_STRING, CMD_BASE + i, t.as_ptr());
-                }
-            }
+            let mut cmds = Vec::new();
+            append_command(menu, &mut cmds, &i18n::text("TrayOpen"), "open", false);
+            AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+            append_submenu(menu, &mut cmds, &i18n::text("TrayScene"), &scene_items(cfg));
+            append_submenu(menu, &mut cmds, &i18n::text("TrayTime"), &choice_items("time", &crate::portal_catalog::TIME_IDS, &cfg.time_mode));
+            append_submenu(menu, &mut cmds, &i18n::text("TraySeason"), &choice_items("season", &crate::portal_catalog::SEASON_IDS, &cfg.season));
+            append_submenu(menu, &mut cmds, &i18n::text("TrayRegion"), &region_items(cfg));
+            append_submenu(menu, &mut cmds, &i18n::text("TrayPreview"), &choice_items("weather", &crate::portal_catalog::WEATHER_IDS, &cfg.weather_preview));
+            append_command(menu, &mut cmds, &i18n::text("TrayRefresh"), "refresh", false);
+            AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+            append_command(menu, &mut cmds, &i18n::text("TrayReload"), "reload", false);
+            append_command(menu, &mut cmds, &i18n::text("ButtonUpdate"), "update", false);
+            AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+            append_command(menu, &mut cmds, &i18n::text("ButtonExit"), "exit", false);
             let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
             GetCursorPos(&mut pt);
             SetForegroundWindow(self.hwnd);
             MENU_OPEN.store(true, Ordering::SeqCst);
             let cmd = TrackPopupMenu(menu, TPM_RIGHTALIGN | 0x0100, pt.x, pt.y, 0, self.hwnd, std::ptr::null());
             MENU_OPEN.store(false, Ordering::SeqCst);
-            // Lets the modal menu see a posted message so Esc dismisses it.
             PostMessageW(self.hwnd, 0, 0, 0);
             DestroyMenu(menu);
             if cmd == 0 {
                 return None;
             }
-            let idx = (cmd as usize).wrapping_sub(CMD_BASE);
-            entries.get(idx).map(|e| e.id.clone())
+            cmds.get((cmd as usize).wrapping_sub(CMD_BASE)).cloned()
         }
     }
+}
+
+const MF_POPUP: u32 = 0x0010;
+const MF_CHECKED: u32 = 0x0008;
+
+struct MenuChoice {
+    label: String,
+    action: String,
+    checked: bool,
+}
+
+fn scene_items(cfg: &crate::config::AppConfig) -> Vec<MenuChoice> {
+    let train = i18n::format_key("TrayTrain", &[&minutes_label(cfg.train_crossing_minutes)]);
+    let plane = i18n::format_key("TrayPlane", &[&minutes_label(cfg.airplane_cycle_minutes)]);
+    let mut items = vec![
+        MenuChoice { label: train, action: "toggle:train".into(), checked: cfg.show_train },
+        MenuChoice { label: plane, action: "toggle:plane".into(), checked: cfg.show_airplane },
+        toggle("TrayTraffic", "toggle:traffic", cfg.show_cyclist),
+        toggle("TrayAmbient", "toggle:ambient", cfg.show_ambient_details),
+        toggle("TrayWeatherEffects", "toggle:effects", cfg.show_weather_effects),
+        toggle("TrayIconPadding", "toggle:padding", cfg.show_icon_padding),
+    ];
+    for (id, label) in crate::tray::contrasts() {
+        items.push(MenuChoice { label, action: format!("contrast:{id}"), checked: cfg.tray_contrast == id });
+    }
+    items
+}
+
+fn minutes_label(value: f32) -> String {
+    if (value - value.round()).abs() < 0.05 {
+        format!("{}", value.round() as i32)
+    } else {
+        format!("{value:.1}")
+    }
+}
+
+fn toggle(key: &str, action: &str, checked: bool) -> MenuChoice {
+    MenuChoice { label: i18n::text(key), action: action.into(), checked }
+}
+
+fn choice_items(prefix: &str, ids: &[&str], current: &str) -> Vec<MenuChoice> {
+    ids.iter()
+        .map(|id| MenuChoice {
+            label: match prefix {
+                "time" => i18n::text(&format!("Time.{id}")),
+                "season" => i18n::text(&format!("Season.{id}")),
+                "weather" => i18n::text(&format!("Weather.{id}")),
+                "region" => i18n::text(&format!("Region.{id}")),
+                _ => (*id).to_string(),
+            },
+            action: format!("{prefix}:{id}"),
+            checked: *id == current,
+        })
+        .collect()
+}
+
+fn region_items(cfg: &crate::config::AppConfig) -> Vec<MenuChoice> {
+    let mut items = choice_items("region", &crate::portal_catalog::REGION_IDS, &cfg.region_mode);
+    items.push(MenuChoice { label: i18n::text("TrayWeatherFollowsRegion"), action: "toggle:follows".into(), checked: cfg.weather_follows_region });
+    items
+}
+
+unsafe fn append_command(menu: windows_sys::Win32::UI::WindowsAndMessaging::HMENU, cmds: &mut Vec<String>, label: &str, action: &str, checked: bool) {
+    let flags = MF_STRING | if checked { MF_CHECKED } else { 0 };
+    let text = wide(label);
+    AppendMenuW(menu, flags, CMD_BASE + cmds.len(), text.as_ptr());
+    cmds.push(action.into());
+}
+
+unsafe fn append_submenu(menu: windows_sys::Win32::UI::WindowsAndMessaging::HMENU, cmds: &mut Vec<String>, title: &str, items: &[MenuChoice]) {
+    let sub = CreatePopupMenu();
+    if sub.is_null() {
+        return;
+    }
+    for item in items {
+        append_command(sub, cmds, &item.label, &item.action, item.checked);
+    }
+    let text = wide(title);
+    AppendMenuW(menu, MF_POPUP | MF_STRING, sub as usize, text.as_ptr());
 }
 
 impl Drop for TrayIcon {

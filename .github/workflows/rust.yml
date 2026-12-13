@@ -115,6 +115,63 @@ jobs:
           if ($text -notmatch "frame clock: waitable-hires") {
             throw "smoke log did not record the high-resolution frame clock"
           }
+          if ($text -notmatch "portal open/close x50 gdi") {
+            throw "smoke log did not record the settings open/close cycle"
+          }
+          if ($text -match "portal gui objects grew") {
+            throw "settings open/close grew GDI or USER objects"
+          }
+      - name: Settings controls are real UIA elements
+        working-directory: rust
+        shell: pwsh
+        run: |
+          $proc = Start-Process -FilePath .\target\release\halcyon-taskbar.exe -ArgumentList '--settings-probe' -PassThru
+          try {
+            $log = Join-Path $env:LOCALAPPDATA "AudioTaskbar\halcyon-taskbar.log"
+            $ready = $false
+            for ($i = 0; $i -lt 40; $i++) {
+              Start-Sleep -Milliseconds 250
+              if ((Test-Path $log) -and (Select-String -Path $log -Pattern "settings probe ready" -Quiet)) { $ready = $true; break }
+            }
+            if (-not $ready) { throw "settings probe did not open" }
+            Add-Type -AssemblyName UIAutomationClient
+            $root = [System.Windows.Automation.AutomationElement]::RootElement
+            $classCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, "HalcyonRustPortal")
+            $win = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $classCond)
+            if (-not $win) { throw "HalcyonRustPortal is not a top-level UIA window" }
+            $wanted = @(
+              @{ n = "Khu vực"; t = "ComboBox" },
+              @{ n = "Thời tiết"; t = "ComboBox" },
+              @{ n = "Mùa"; t = "ComboBox" },
+              @{ n = "Ngày & đêm"; t = "ComboBox" },
+              @{ n = "Phím tắt bật/tắt"; t = "ComboBox" },
+              @{ n = "Ngôn ngữ"; t = "ComboBox" },
+              @{ n = "Hiệu ứng thời tiết"; t = "CheckBox" },
+              @{ n = "Tàu hỏa"; t = "CheckBox" },
+              @{ n = "Máy bay"; t = "CheckBox" },
+              @{ n = "Phương tiện"; t = "CheckBox" },
+              @{ n = "Chi tiết nền"; t = "CheckBox" },
+              @{ n = "Vùng đệm xám"; t = "CheckBox" },
+              @{ n = "Tự phối theo cảnh"; t = "CheckBox" },
+              @{ n = "Khởi động cùng Windows"; t = "CheckBox" },
+              @{ n = "Âm lượng tổng"; t = "Slider" },
+              @{ n = "Mưa rơi"; t = "Slider" },
+              @{ n = "Lưu cấu hình"; t = "Button" },
+              @{ n = "Đóng (Ẩn xuống khay)"; t = "Button" },
+              @{ n = "Kết thúc (Thoát)"; t = "Button" },
+              @{ n = "Độ dài chu kỳ (phút / ngày)"; t = "Edit" }
+            )
+            foreach ($w in $wanted) {
+              $nameCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $w.n)
+              $el = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $nameCond)
+              if (-not $el) { throw "UIA control missing: $($w.n)" }
+              $kind = $el.Current.ControlType.ProgrammaticName
+              if ($kind -notmatch $w.t) { throw "$($w.n) is $kind, expected $($w.t)" }
+              Write-Host "uia $($w.t) $($w.n)"
+            }
+          } finally {
+            if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+          }
           Get-FileHash .\target\release\halcyon-taskbar.exe -Algorithm SHA256 | Format-List
       - uses: actions/setup-dotnet@v6
         with:

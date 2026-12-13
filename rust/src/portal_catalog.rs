@@ -1,0 +1,454 @@
+//! Every control the C# 5.5.0 settings window exposes, plus the tray actions
+//! that change the same config keys. Names come from the interface language.
+//! Values are clamped by `AppConfig::normalize` before they are shown or saved.
+
+use crate::config::AppConfig;
+use crate::i18n;
+use crate::regions;
+use crate::sounds;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Combo,
+    Check,
+    Slider,
+    Number,
+    Button,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Spec {
+    pub id: &'static str,
+    pub kind: Kind,
+    pub name_key: &'static str,
+    pub unit_key: Option<&'static str>,
+    /// JSON key. Empty for buttons and for the registry-backed autostart check.
+    pub config_key: &'static str,
+}
+
+pub const REGION_IDS: [&str; 10] = [
+    "auto", "hcmc", "baria-vungtau", "hanoi", "danang-hoian", "tokyo", "paris", "sydney", "newyork", "default",
+];
+pub const WEATHER_IDS: [&str; 8] = ["live", "random", "sunny", "cloudy", "rain", "storm", "snow", "night"];
+pub const SEASON_IDS: [&str; 6] = ["real", "cycle", "spring", "summer", "autumn", "winter"];
+pub const TIME_IDS: [&str; 4] = ["cycle", "real", "day", "night"];
+pub const HOTKEY_IDS: [&str; 4] = ["F8", "F9", "Ctrl+Alt+F8", "Ctrl+Shift+F8"];
+pub const LANG_IDS: [&str; 4] = ["vi", "en", "ja", "zh-Hans"];
+
+pub fn specs() -> &'static [Spec] {
+    &SPECS
+}
+
+const SPECS: [Spec; 38] = [
+    spec("region", Kind::Combo, "RowRegion", None, "regionMode"),
+    spec("weather", Kind::Combo, "RowWeather", None, "weatherPreview"),
+    spec("weatherMinutes", Kind::Number, "RowChangeEvery", Some("UnitMinutes"), "weatherCycleRandomMinutes"),
+    spec("effects", Kind::Check, "RowWeatherEffects", None, "showWeatherEffects"),
+    spec("season", Kind::Combo, "RowSeason", None, "season"),
+    spec("seasonMinutes", Kind::Number, "RowSeasonLength", Some("UnitMinutes"), "seasonCycleMinutes"),
+    spec("time", Kind::Combo, "RowDayNight", None, "timeMode"),
+    spec("cycleMinutes", Kind::Number, "RowCycleLength", Some("UnitMinPerDay"), "dayCycleMinutes"),
+    spec("train", Kind::Check, "RowTrain", None, "showTrain"),
+    spec("trainMinutes", Kind::Number, "RowTrain", Some("UnitMinPerRun"), "trainCrossingMinutes"),
+    spec("plane", Kind::Check, "RowPlane", None, "showAirplane"),
+    spec("planeMinutes", Kind::Number, "RowPlane", Some("UnitMinPerRun"), "airplaneCycleMinutes"),
+    spec("traffic", Kind::Check, "RowVehicles", None, "showCyclist"),
+    spec("ambient", Kind::Check, "RowBackground", None, "showAmbientDetails"),
+    spec("padding", Kind::Check, "RowPadding", None, "showIconPadding"),
+    spec("master", Kind::Slider, "RowMasterVolume", None, "soundMasterVolume"),
+    spec("automix", Kind::Check, "CheckAutoMix", None, "soundAutoMix"),
+    spec("remix", Kind::Button, "ButtonRemix", None, ""),
+    spec("hotkey", Kind::Combo, "RowHotkey", None, "hotkey"),
+    spec("language", Kind::Combo, "RowLanguage", None, "language"),
+    spec("autostart", Kind::Check, "CheckAutostart", None, ""),
+    spec("autoupdate", Kind::Check, "CheckAutoUpdate", None, "autoUpdateEnabled"),
+    spec("startmin", Kind::Check, "CheckStartMinimized", None, "startMinimized"),
+    spec("update", Kind::Button, "ButtonUpdate", None, ""),
+    spec("close", Kind::Button, "ButtonClose", None, ""),
+    spec("exit", Kind::Button, "ButtonExit", None, ""),
+    spec("save", Kind::Button, "ButtonSave", None, ""),
+    spec("rain", Kind::Slider, "Sound.rain", None, "soundVolumes"),
+    spec("thunder", Kind::Slider, "Sound.thunder", None, "soundVolumes"),
+    spec("wind", Kind::Slider, "Sound.wind", None, "soundVolumes"),
+    spec("traffic-sound", Kind::Slider, "Sound.traffic", None, "soundVolumes"),
+    spec("horns", Kind::Slider, "Sound.horns", None, "soundVolumes"),
+    spec("train-sound", Kind::Slider, "Sound.train", None, "soundVolumes"),
+    spec("airplane", Kind::Slider, "Sound.airplane", None, "soundVolumes"),
+    spec("birds", Kind::Slider, "Sound.birds", None, "soundVolumes"),
+    spec("insects", Kind::Slider, "Sound.insects", None, "soundVolumes"),
+    spec("animals", Kind::Slider, "Sound.animals", None, "soundVolumes"),
+    spec("waves", Kind::Slider, "Sound.waves", None, "soundVolumes"),
+];
+
+const fn spec(id: &'static str, kind: Kind, name_key: &'static str, unit_key: Option<&'static str>, config_key: &'static str) -> Spec {
+    Spec { id, kind, name_key, unit_key, config_key }
+}
+
+pub fn accessible_name(item: &Spec) -> String {
+    let label = i18n::text(item.name_key);
+    match item.unit_key {
+        Some(unit) => format!("{label} ({})", i18n::text(unit)),
+        None => label,
+    }
+}
+
+pub fn uia_named_controls() -> Vec<(String, &'static str)> {
+    specs()
+        .iter()
+        .map(|s| {
+            let role = match s.kind {
+                Kind::Combo => "ComboBox",
+                Kind::Check => "CheckBox",
+                Kind::Slider => "Slider",
+                Kind::Number => "Edit",
+                Kind::Button => "Button",
+            };
+            (accessible_name(s), role)
+        })
+        .collect()
+}
+
+pub fn combo_ids(id: &str) -> &'static [&'static str] {
+    match id {
+        "region" => &REGION_IDS,
+        "weather" => &WEATHER_IDS,
+        "season" => &SEASON_IDS,
+        "time" => &TIME_IDS,
+        "hotkey" => &HOTKEY_IDS,
+        "language" => &LANG_IDS,
+        _ => &[],
+    }
+}
+
+pub fn combo_labels(id: &str) -> Vec<String> {
+    match id {
+        "region" => REGION_IDS.iter().map(|id| i18n::text(&format!("Region.{id}"))).collect(),
+        "weather" => WEATHER_IDS.iter().map(|id| i18n::text(&format!("Weather.{id}"))).collect(),
+        "season" => SEASON_IDS.iter().map(|id| i18n::text(&format!("Season.{id}"))).collect(),
+        "time" => TIME_IDS.iter().map(|id| i18n::text(&format!("Time.{id}"))).collect(),
+        "hotkey" => HOTKEY_IDS.iter().map(|s| (*s).to_string()).collect(),
+        "language" => vec!["Tiếng Việt".into(), "English".into(), "日本語".into(), "中文（简体）".into()],
+        _ => Vec::new(),
+    }
+}
+
+pub fn combo_index(cfg: &AppConfig, id: &str) -> usize {
+    let current = match id {
+        "region" => cfg.region_mode.as_str(),
+        "weather" => cfg.weather_preview.as_str(),
+        "season" => cfg.season.as_str(),
+        "time" => cfg.time_mode.as_str(),
+        "hotkey" => cfg.hotkey.as_str(),
+        "language" => cfg.language.as_str(),
+        _ => return 0,
+    };
+    combo_ids(id).iter().position(|item| *item == current).unwrap_or(0)
+}
+
+pub fn checked(cfg: &AppConfig, id: &str) -> bool {
+    match id {
+        "effects" => cfg.show_weather_effects,
+        "train" => cfg.show_train,
+        "plane" => cfg.show_airplane,
+        "traffic" => cfg.show_cyclist,
+        "ambient" => cfg.show_ambient_details,
+        "padding" => cfg.show_icon_padding,
+        "automix" => cfg.sound_auto_mix,
+        "autoupdate" => cfg.auto_update_enabled,
+        "startmin" => cfg.start_minimized,
+        _ => false,
+    }
+}
+
+pub fn slider_value(cfg: &AppConfig, id: &str) -> i32 {
+    if id == "master" {
+        return cfg.sound_master_volume.clamp(0, 100);
+    }
+    let effect = sound_id(id);
+    cfg.sound_volumes.get(effect).copied().unwrap_or(0).clamp(0, 100)
+}
+
+pub fn number_text(cfg: &AppConfig, id: &str) -> String {
+    let value = match id {
+        "weatherMinutes" => cfg.weather_cycle_random_minutes,
+        "seasonMinutes" => cfg.season_cycle_minutes,
+        "cycleMinutes" => cfg.day_cycle_minutes,
+        "trainMinutes" => cfg.train_crossing_minutes,
+        "planeMinutes" => cfg.airplane_cycle_minutes,
+        _ => 0.0,
+    };
+    format_minutes(value)
+}
+
+pub fn number_visible(cfg: &AppConfig, id: &str) -> bool {
+    match id {
+        "weatherMinutes" => cfg.weather_preview == "random",
+        "seasonMinutes" => cfg.season == "cycle",
+        "cycleMinutes" => cfg.time_mode == "cycle",
+        _ => true,
+    }
+}
+
+pub fn apply_combo(cfg: &mut AppConfig, id: &str, index: usize) {
+    let Some(value) = combo_ids(id).get(index).copied() else { return };
+    match id {
+        "region" => {
+            cfg.region_mode = regions::normalize_mode(value);
+        }
+        "weather" => {
+            cfg.apply_weather_override_selection(value);
+        }
+        "season" => cfg.apply_season_selection(value),
+        "time" => cfg.time_mode = value.into(),
+        "hotkey" => {
+            if crate::hotkey::try_parse(value).is_some() {
+                cfg.hotkey = value.into();
+            }
+        }
+        "language" => cfg.language = i18n::normalize(value).into(),
+        _ => {}
+    }
+    cfg.normalize();
+}
+
+pub fn apply_check(cfg: &mut AppConfig, id: &str, on: bool) {
+    match id {
+        "effects" => cfg.show_weather_effects = on,
+        "train" => cfg.show_train = on,
+        "plane" => cfg.show_airplane = on,
+        "traffic" => cfg.show_cyclist = on,
+        "ambient" => cfg.show_ambient_details = on,
+        "padding" => cfg.show_icon_padding = on,
+        "automix" => sounds::set_auto_mix(cfg, on, None),
+        "autoupdate" => cfg.auto_update_enabled = on,
+        "startmin" => cfg.start_minimized = on,
+        _ => return,
+    }
+    cfg.normalize();
+}
+
+pub fn apply_slider(cfg: &mut AppConfig, id: &str, value: i32) {
+    let value = value.clamp(0, 100);
+    if id == "master" {
+        cfg.sound_master_volume = value;
+    } else {
+        sounds::set_manual(cfg, sound_id(id), value);
+    }
+    cfg.normalize();
+}
+
+/// Rejects a blank or non-numeric edit. A valid number is clamped into the C# range.
+pub fn apply_number(cfg: &mut AppConfig, id: &str, text: &str) -> bool {
+    let Some(value) = parse_minutes(text) else { return false };
+    match id {
+        "weatherMinutes" => cfg.weather_cycle_random_minutes = value,
+        "seasonMinutes" => cfg.season_cycle_minutes = value,
+        "cycleMinutes" => cfg.day_cycle_minutes = value,
+        "trainMinutes" => cfg.train_crossing_minutes = value,
+        "planeMinutes" => cfg.airplane_cycle_minutes = value,
+        _ => return false,
+    }
+    cfg.normalize();
+    true
+}
+
+pub fn remix(cfg: &mut AppConfig) {
+    sounds::reset_to_scene(cfg);
+    cfg.normalize();
+}
+
+/// Tray menu command. `weather:rain`, `time:night`, `season:winter`, `region:hanoi`,
+/// `toggle:train`, `contrast:plate`, `toggle:follows`.
+pub fn apply_action(cfg: &mut AppConfig, action: &str) -> bool {
+    if let Some(id) = action.strip_prefix("weather:") {
+        if WEATHER_IDS.contains(&id) {
+            cfg.apply_weather_override_selection(id);
+            return true;
+        }
+        return false;
+    }
+    if let Some(id) = action.strip_prefix("time:") {
+        if TIME_IDS.contains(&id) {
+            cfg.time_mode = id.into();
+            cfg.normalize();
+            return true;
+        }
+        return false;
+    }
+    if let Some(id) = action.strip_prefix("season:") {
+        if SEASON_IDS.contains(&id) {
+            cfg.apply_season_selection(id);
+            cfg.normalize();
+            return true;
+        }
+        return false;
+    }
+    if let Some(id) = action.strip_prefix("region:") {
+        let mode = regions::normalize_mode(id);
+        let known = id.eq_ignore_ascii_case("auto") || regions::ALL.iter().any(|r| r.id == mode) && mode != "auto";
+        if known {
+            cfg.region_mode = mode;
+            cfg.normalize();
+            return true;
+        }
+        return false;
+    }
+    if let Some(id) = action.strip_prefix("contrast:") {
+        if matches!(id, "auto" | "plate" | "off") {
+            cfg.tray_contrast = id.into();
+            cfg.normalize();
+            return true;
+        }
+        return false;
+    }
+    if let Some(id) = action.strip_prefix("toggle:") {
+        match id {
+            "train" => cfg.show_train = !cfg.show_train,
+            "plane" => cfg.show_airplane = !cfg.show_airplane,
+            "traffic" => cfg.show_cyclist = !cfg.show_cyclist,
+            "ambient" => cfg.show_ambient_details = !cfg.show_ambient_details,
+            "effects" => cfg.show_weather_effects = !cfg.show_weather_effects,
+            "padding" => cfg.show_icon_padding = !cfg.show_icon_padding,
+            "follows" => cfg.weather_follows_region = !cfg.weather_follows_region,
+            _ => return false,
+        }
+        cfg.normalize();
+        return true;
+    }
+    false
+}
+
+fn sound_id(control_id: &str) -> &str {
+    match control_id {
+        "traffic-sound" => "traffic",
+        "train-sound" => "train",
+        other => other,
+    }
+}
+
+pub fn parse_minutes(text: &str) -> Option<f32> {
+    let trimmed = text.trim().replace(',', ".");
+    if trimmed.is_empty() {
+        return None;
+    }
+    let value = trimmed.parse::<f32>().ok()?;
+    if value.is_finite() { Some(value) } else { None }
+}
+
+fn format_minutes(value: f32) -> String {
+    if (value - value.round()).abs() < 0.001 {
+        format!("{}", value.round() as i32)
+    } else {
+        format!("{value:.2}").trim_end_matches('0').trim_end_matches('.').to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{self, persisted_eq, AppConfig};
+
+    #[test]
+    fn every_portal_control_has_a_unique_name_and_a_role() {
+        i18n::set("vi");
+        let named = uia_named_controls();
+        assert!(named.len() >= 30);
+        let mut seen = std::collections::BTreeSet::new();
+        for (name, role) in &named {
+            assert!(!name.trim().is_empty(), "{role}");
+            assert!(seen.insert(name.clone()), "duplicate UIA name {name}");
+            assert!(matches!(*role, "ComboBox" | "CheckBox" | "Slider" | "Edit" | "Button"));
+        }
+        assert!(named.iter().any(|(n, r)| n == "Khu vực" && *r == "ComboBox"));
+        assert!(named.iter().any(|(n, r)| n == "Lưu cấu hình" && *r == "Button"));
+        assert!(named.iter().any(|(n, r)| n == "Âm lượng tổng" && *r == "Slider"));
+    }
+
+    #[test]
+    fn every_portal_key_round_trips_through_config_json() {
+        let mut cfg = AppConfig::fresh();
+        apply_combo(&mut cfg, "region", 3);
+        apply_combo(&mut cfg, "weather", 4);
+        apply_combo(&mut cfg, "season", 4);
+        apply_combo(&mut cfg, "time", 0);
+        apply_combo(&mut cfg, "hotkey", 2);
+        apply_combo(&mut cfg, "language", 0);
+        apply_check(&mut cfg, "effects", false);
+        apply_check(&mut cfg, "train", false);
+        apply_check(&mut cfg, "plane", false);
+        apply_check(&mut cfg, "traffic", false);
+        apply_check(&mut cfg, "ambient", false);
+        apply_check(&mut cfg, "padding", false);
+        apply_check(&mut cfg, "automix", false);
+        apply_check(&mut cfg, "autoupdate", false);
+        apply_check(&mut cfg, "startmin", true);
+        apply_slider(&mut cfg, "master", 40);
+        for id in crate::effects::IDS {
+            apply_slider(&mut cfg, id, 15);
+        }
+        assert!(apply_number(&mut cfg, "weatherMinutes", "12,5"));
+        assert!(apply_number(&mut cfg, "seasonMinutes", "45"));
+        assert!(apply_number(&mut cfg, "cycleMinutes", "20"));
+        assert!(apply_number(&mut cfg, "trainMinutes", "1.5"));
+        assert!(apply_number(&mut cfg, "planeMinutes", "4"));
+        assert!(!apply_number(&mut cfg, "cycleMinutes", "nope"));
+        cfg.normalize();
+        let back = config::parse_config_str(&config::to_pretty_json(&cfg)).expect("json");
+        assert!(persisted_eq(&cfg, &back));
+        assert_eq!(back.region_mode, "hanoi");
+        assert_eq!(back.weather_preview, "rain");
+        assert_eq!(back.hotkey, "Ctrl+Alt+F8");
+        assert!(!back.show_train);
+        assert_eq!(back.sound_master_volume, 40);
+        assert_eq!(back.sound_volumes.get("rain"), Some(&15));
+        assert!((back.weather_cycle_random_minutes - 12.5).abs() < 0.01);
+        assert!((back.train_crossing_minutes - 1.5).abs() < 0.01);
+        let fresh = AppConfig::fresh();
+        let again = config::parse_config_str(&config::to_pretty_json(&fresh)).unwrap();
+        assert!(persisted_eq(&fresh, &again));
+    }
+
+    #[test]
+    fn tray_actions_use_the_same_keys_and_reject_unknown_values() {
+        let mut cfg = AppConfig::fresh();
+        assert!(apply_action(&mut cfg, "region:tokyo"));
+        assert_eq!(cfg.region_mode, "tokyo");
+        assert!(apply_action(&mut cfg, "weather:snow"));
+        assert_eq!(cfg.season, "winter");
+        assert!(apply_action(&mut cfg, "toggle:padding"));
+        assert!(!cfg.show_icon_padding);
+        assert!(apply_action(&mut cfg, "contrast:off"));
+        assert_eq!(cfg.tray_contrast, "off");
+        assert!(!apply_action(&mut cfg, "weather:hail"));
+        assert!(!apply_action(&mut cfg, "region:rome"));
+        let back = config::parse_config_str(&config::to_pretty_json(&cfg)).unwrap();
+        assert_eq!(back.region_mode, "tokyo");
+        assert_eq!(back.tray_contrast, "off");
+    }
+
+    #[test]
+    fn save_keeps_a_backup_of_the_previous_file() {
+        let dir = std::env::temp_dir().join(format!("halcyon-cfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let mut first = AppConfig::fresh();
+        first.hotkey = "F9".into();
+        config::save_path(&path, &first).unwrap();
+        assert!(!dir.join("config.json.bak").exists());
+        let mut second = first.clone();
+        second.region_mode = "paris".into();
+        config::save_path(&path, &second).unwrap();
+        let bak = std::fs::read_to_string(dir.join("config.json.bak")).unwrap();
+        let live = std::fs::read_to_string(&path).unwrap();
+        assert!(bak.contains("F9"));
+        assert!(live.contains("paris"));
+        let junk = dir.join("config.json");
+        std::fs::write(&junk, "{ not json").unwrap();
+        let (loaded, err) = config::load_path(&junk);
+        assert!(err.is_some());
+        assert_eq!(loaded.language, "vi");
+        assert!(std::fs::read_dir(&dir).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("config.json.corrupt-")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

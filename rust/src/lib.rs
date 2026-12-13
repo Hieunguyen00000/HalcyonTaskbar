@@ -20,6 +20,7 @@ pub mod mixer;
 pub mod net_random;
 pub mod pace;
 pub mod portal;
+pub mod portal_catalog;
 pub mod portal_view;
 pub mod regions;
 pub mod render;
