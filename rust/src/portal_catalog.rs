@@ -300,7 +300,9 @@ pub fn apply_number(cfg: &mut AppConfig, id: &str, text: &str) -> bool {
 }
 
 pub fn remix(cfg: &mut AppConfig) {
-    sounds::reset_to_scene(cfg);
+    // Automatic mix turns back on. Effects the user moved stay in `soundManual`;
+    // only a slider edit changes that list.
+    cfg.sound_auto_mix = true;
     cfg.normalize();
 }
 
@@ -451,6 +453,9 @@ mod tests {
         let pretty = config::to_pretty_json(&AppConfig::fresh());
         assert!(pretty.contains("0.78"), "{pretty}");
         assert!(!pretty.contains("779999"), "{pretty}");
+        assert_eq!(config::json_f32(0.78).to_string(), "0.78");
+        assert_eq!(config::json_f32(12.5).to_string(), "12.5");
+        assert_eq!(config::json_f32(30.0).to_string(), "30");
         assert!((back.weather_cycle_random_minutes - 12.5).abs() < 0.01);
         assert!((back.train_crossing_minutes - 1.5).abs() < 0.01);
         let fresh = AppConfig::fresh();
@@ -468,9 +473,9 @@ mod tests {
         assert_eq!(cfg.sound_volumes.get("rain"), Some(&40));
         assert!(!row_label(specs().iter().find(|s| s.id == "rain").unwrap(), &cfg).contains("tự phối"));
         remix(&mut cfg);
-        assert!(cfg.sound_manual.is_empty());
+        assert!(cfg.sound_manual.iter().any(|id| id == "rain"), "remix keeps a slider the user moved: {:?}", cfg.sound_manual);
         assert!(cfg.sound_auto_mix);
-        assert!(row_label(specs().iter().find(|s| s.id == "rain").unwrap(), &cfg).contains("tự phối"));
+        assert!(!row_label(specs().iter().find(|s| s.id == "rain").unwrap(), &cfg).contains("tự phối"));
         assert_eq!(active_hotkey("F8", "Ctrl+Alt+F8", false), "F8");
         assert_eq!(active_hotkey("F8", "Ctrl+Alt+F8", true), "Ctrl+Alt+F8");
         assert_eq!(button_caption("Ngày & đêm"), "Ngày && đêm");
@@ -479,7 +484,7 @@ mod tests {
         assert_eq!(button_caption("Check & update"), "Check && update");
         assert_eq!(combo_index(&cfg, "language"), 0);
         let back = config::parse_config_str(&config::to_pretty_json(&cfg)).unwrap();
-        assert!(back.sound_manual.is_empty());
+        assert!(back.sound_manual.iter().any(|id| id == "rain"));
     }
 
     #[test]

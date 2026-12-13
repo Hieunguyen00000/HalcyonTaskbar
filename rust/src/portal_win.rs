@@ -86,6 +86,9 @@ struct PortalState {
     syncing: bool,
     close_after: bool,
     exit_after: bool,
+    /// False after an edit. Save sets it true and the status line follows it,
+    /// instead of a JSON compare that can stay dirty after a successful write.
+    clean: bool,
     hotkey_note: HWND,
     font: HFONT,
     bg_brush: HBRUSH,
@@ -128,6 +131,7 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
             syncing: true,
             close_after: false,
             exit_after: false,
+            clean: true,
             hotkey_note: std::ptr::null_mut(),
             font: std::ptr::null_mut(),
             bg_brush: CreateSolidBrush(bg_color),
@@ -238,7 +242,7 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
             std::ptr::null(),
         );
         state.syncing = false;
-        let _ = SetWindowPos(hwnd, std::ptr::null_mut(), 80, 60, 640, 780, SWP_NOZORDER);
+        let _ = SetWindowPos(hwnd, std::ptr::null_mut(), 80, 60, 720, 780, SWP_NOZORDER);
         set_text(hwnd, &i18n::text("SettingsTitle"));
         theme_child(hwnd, light);
         rebuild_tips(&mut state, hwnd, instance);
@@ -403,6 +407,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 }
                 if code == CBN_SELCHANGE || code == BN_CLICKED || code == 0x0200 {
                     on_control(state, hwnd, index);
+                    // The click was handled. Returning 0 lets the dialog treat it
+                    // as unhandled and the status line never settles on Saved.
                     let host = state.host;
                     let exit_after = state.exit_after;
                     let close_after = state.close_after;
@@ -414,7 +420,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                     }
                 }
             }
-            0
+            1
         }
         0x0114 => {
             // WM_HSCROLL from a trackbar. lParam is the slider.
@@ -436,6 +442,48 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         WM_CLOSE => {
             if confirm_close(state, hwnd) {
                 DestroyWindow(hwnd);
+            }
+            0
+        }
+        0x0005 => {
+            // WM_SIZE. A narrower window has to lay the rows out again or the
+            // controls stay at the width they had when the dialog opened.
+            place(state, hwnd);
+            1
+        }
+        0x0024 => {
+            // WM_GETMINMAXINFO. 540 px clips Vietnamese and Japanese labels.
+            #[repr(C)]
+            struct MinMax {
+                reserved: windows_sys::Win32::Foundation::POINT,
+                max_size: windows_sys::Win32::Foundation::POINT,
+                max_pos: windows_sys::Win32::Foundation::POINT,
+                min_track: windows_sys::Win32::Foundation::POINT,
+                max_track: windows_sys::Win32::Foundation::POINT,
+            }
+            let info = &mut *(lparam as *mut MinMax);
+            info.min_track.x = 720;
+            info.min_track.y = 560;
+            0
+        }
+        0x004E => {
+            // WM_NOTIFY. TTN_SHOW (-521): the tooltip paints its text from an
+            // internal buffer and leaves the window text empty, so UI Automation
+            // reports a blank name. Copy the tool's string onto the window.
+            #[repr(C)]
+            struct NmHdr {
+                hwnd: HWND,
+                id: usize,
+                code: i32,
+            }
+            let hdr = &*(lparam as *const NmHdr);
+            if hdr.code == -521 {
+                let hover = HOVER.load(Ordering::Relaxed) as HWND;
+                if let Some(text) = state.kids.iter().find(|k| k.hwnd == hover).and_then(|k| {
+                    portal_catalog::specs().get(k.index).map(|s| portal_catalog::accessible_name(s))
+                }) {
+                    set_text(hdr.hwnd, &text);
+                }
             }
             0
         }
@@ -544,6 +592,7 @@ unsafe fn on_control(state: &mut PortalState, hwnd: HWND, index: usize) {
         Kind::Button => {
             match spec.id {
                 "save" => {
+                    crate::host_log::line("portal: save clicked");
                     persist(state, hwnd);
                 }
                 "close" => {
@@ -558,7 +607,8 @@ unsafe fn on_control(state: &mut PortalState, hwnd: HWND, index: usize) {
                 }
                 "remix" => {
                     portal_catalog::remix(&mut state.draft);
-                    crate::host_log::line("portal: remix cleared the manual mix");
+                    crate::host_log::line("portal: remix kept soundManual");
+                    state.clean = false;
                     resync(state, false);
                     retitle(state, hwnd);
                     publish(&state.draft);
@@ -589,6 +639,7 @@ unsafe fn on_control(state: &mut PortalState, hwnd: HWND, index: usize) {
         let instance = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null());
         rebuild_tips(state, hwnd, instance);
     }
+    state.clean = false;
     refresh_status(state);
     place(state, hwnd);
     publish(&state.draft);
@@ -668,6 +719,7 @@ unsafe fn persist(state: &mut PortalState, hwnd: HWND) -> bool {
     match config::save_path(&config::local_config_path(), &state.draft) {
         Ok(()) => {
             state.saved = state.draft.clone();
+            state.clean = true;
             publish(&state.draft);
             refresh_status(state);
             crate::host_log::line("portal: saved config.json");
@@ -683,7 +735,7 @@ unsafe fn persist(state: &mut PortalState, hwnd: HWND) -> bool {
 }
 
 unsafe fn confirm_close(state: &mut PortalState, hwnd: HWND) -> bool {
-    if persisted_eq(&state.saved, &state.draft) {
+    if state.clean || persisted_eq(&state.saved, &state.draft) {
         return true;
     }
     let answer = MessageBoxW(hwnd, wide(&i18n::text("UnsavedPrompt")).as_ptr(), wide(i18n::APP_NAME).as_ptr(), 0x3);
@@ -883,8 +935,9 @@ unsafe fn refresh_status(state: &PortalState) {
     if state.status.is_null() {
         return;
     }
-    let key = if persisted_eq(&state.saved, &state.draft) { "Saved" } else { "Unsaved" };
+    let key = if state.clean { "Saved" } else { "Unsaved" };
     set_text(state.status, &i18n::text(key));
+    invalidate_window(state.status);
 }
 
 unsafe fn rebuild_tips(state: &mut PortalState, hwnd: HWND, instance: windows_sys::Win32::Foundation::HINSTANCE) {
@@ -892,7 +945,6 @@ unsafe fn rebuild_tips(state: &mut PortalState, hwnd: HWND, instance: windows_sy
         DestroyWindow(state.tip);
     }
     state.tip = std::ptr::null_mut();
-    state.tip_text.clear();
     let tools: Vec<(HWND, String)> = state
         .kids
         .iter()
@@ -901,6 +953,10 @@ unsafe fn rebuild_tips(state: &mut PortalState, hwnd: HWND, instance: windows_sy
             Some((kid.hwnd, portal_catalog::accessible_name(spec)))
         })
         .collect();
+    // Build every string before taking pointers. Pushing during the loop
+    // reallocates and the tooltip keeps a dangling lpszText, so UI Automation
+    // reads an empty name.
+    state.tip_text = tools.iter().map(|(_, name)| wide(name)).collect();
     state.tip = CreateWindowExW(
         0,
         wide("tooltips_class32").as_ptr(),
@@ -929,20 +985,21 @@ unsafe fn rebuild_tips(state: &mut PortalState, hwnd: HWND, instance: windows_sy
         inst: isize,
         text: *mut u16,
         param: isize,
+        reserved: usize,
     }
     let tip = state.tip;
-    for (tool, name) in tools {
-        state.tip_text.push(wide(&name));
-        let text = state.tip_text.last_mut().unwrap().as_mut_ptr();
+    for (i, (tool, _)) in tools.iter().enumerate() {
+        let text = state.tip_text[i].as_mut_ptr();
         let info = ToolInfo {
             cb_size: std::mem::size_of::<ToolInfo>() as u32,
-            flags: 0x0011,
+            flags: 0x0011, // TTF_IDISHWND | TTF_SUBCLASS
             hwnd,
-            id: tool as usize,
+            id: *tool as usize,
             rect: RECT { left: 0, top: 0, right: 0, bottom: 0 },
             inst: 0,
             text,
             param: 0,
+            reserved: 0,
         };
         let _ = SendMessageW(tip, 0x0432, 0, &info as *const ToolInfo as isize);
     }

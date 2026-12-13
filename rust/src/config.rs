@@ -880,12 +880,15 @@ pub fn json_f32(n: f32) -> Value {
     if !n.is_finite() {
         return Value::from(0);
     }
-    if n.fract() == 0.0 && n.abs() < 1.0e15 {
-        return Value::Number((n as i64).into());
-    }
-    let text = format!("{n}");
-    let parsed = text.parse::<f64>().unwrap_or(n as f64);
-    serde_json::Number::from_f64(parsed).map(Value::Number).unwrap_or(Value::Null)
+    // Same shortest round-trip System.Text.Json writes for `float`. Parsing the
+    // text as f64 and letting serde rewrite it turns some values back into the
+    // long expansion (0.78 → 0.7799999713897705). Keep the f32 token as written.
+    let text = if n.fract() == 0.0 && n.abs() < 1.0e15 {
+        format!("{}", n as i64)
+    } else {
+        format!("{n}")
+    };
+    text.parse::<serde_json::Number>().map(Value::Number).unwrap_or(Value::from(0))
 }
 
 pub fn to_pretty_json(cfg: &AppConfig) -> String {
