@@ -122,8 +122,18 @@ pub fn accessible_name(item: &Spec) -> String {
 pub fn row_label(item: &Spec, cfg: &AppConfig) -> String {
     let name = accessible_name(item);
     let effect = sound_id(item.id);
-    if item.kind == Kind::Slider && item.id != "master" && cfg.sound_auto_mix && !cfg.sound_manual.iter().any(|s| s == effect) {
+    let name = if item.kind == Kind::Slider && item.id != "master" && cfg.sound_auto_mix && !cfg.sound_manual.iter().any(|s| s == effect) {
         format!("{name}{}", i18n::text("AutoSuffix"))
+    } else {
+        name
+    };
+    if item.kind == Kind::Slider {
+        let value = if item.id == "master" {
+            cfg.sound_master_volume
+        } else {
+            cfg.sound_volumes.get(effect).copied().unwrap_or(0)
+        };
+        format!("{name}  {value}")
     } else {
         name
     }

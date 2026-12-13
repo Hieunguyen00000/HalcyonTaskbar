@@ -95,7 +95,10 @@ struct PortalState {
     font: HFONT,
     heading: HFONT,
     bg_brush: HBRUSH,
+    card_brush: HBRUSH,
     bg_color: u32,
+    card_color: u32,
+    border_color: u32,
     text_color: u32,
     title_color: u32,
     light: bool,
@@ -119,7 +122,7 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
             return hwnd;
         }
         let light = system_uses_light();
-        let (bg_color, text_color, title_color) = chrome_colors(light);
+        let chrome = chrome_colors(light);
         let mut state = PortalState {
             host,
             saved: cfg.clone(),
@@ -140,10 +143,13 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
             hotkey_note: std::ptr::null_mut(),
             font: std::ptr::null_mut(),
             heading: std::ptr::null_mut(),
-            bg_brush: CreateSolidBrush(bg_color),
-            bg_color,
-            text_color,
-            title_color,
+            bg_brush: CreateSolidBrush(chrome.bg),
+            card_brush: CreateSolidBrush(chrome.card),
+            bg_color: chrome.bg,
+            card_color: chrome.card,
+            border_color: chrome.border,
+            text_color: chrome.text,
+            title_color: chrome.accent,
             light,
         };
         state.font = make_font(hwnd, &cfg.language, false);
@@ -608,8 +614,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             let paired_hot = !paired.is_null() && (focus == paired || HOVER.load(Ordering::Relaxed) == paired as isize);
             let unsaved = child == state.status && !state.clean;
             SetTextColor(hdc, if unsaved || title || focused || hover || paired_hot { state.title_color } else { state.text_color });
-            SetBkColor(hdc, state.bg_color);
-            state.bg_brush as LRESULT
+            SetBkColor(hdc, state.card_color);
+            state.card_brush as LRESULT
         }
         // A dialog returns 0 so DefDlgProc can supply the UI Automation proxies.
         _ => 0,
@@ -960,7 +966,7 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
         let section = portal_catalog::section_key(spec.id);
         if section != last {
             if !last.is_empty() {
-                y += 18;
+                y += 28;
             }
             if !section.is_empty() {
                 if let Some(head) = state.sections.iter().find(|h| h.key == section) {
@@ -1069,9 +1075,81 @@ unsafe fn paint_back(hwnd: HWND, brush: HBRUSH) {
     if !owned.is_null() {
         DeleteObject(owned);
     }
+    paint_cards(hwnd, hdc);
     paint_focus_ring(hwnd, hdc);
     paint_button_hover(hwnd, hdc);
     EndPaint(hwnd, &ps);
+}
+
+unsafe fn paint_cards(hwnd: HWND, hdc: HDC) {
+    let Some(state) = state_of(hwnd) else { return };
+    if state.card_color == state.bg_color {
+        return;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> i32;
+        fn ScreenToClient(hwnd: HWND, pt: *mut windows_sys::Win32::Foundation::POINT) -> i32;
+        fn IsWindowVisible(hwnd: HWND) -> i32;
+    }
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreatePen(style: i32, width: i32, color: u32) -> *mut c_void;
+        fn CreateSolidBrush(color: u32) -> HBRUSH;
+        fn SelectObject(hdc: HDC, object: *mut c_void) -> *mut c_void;
+        fn DeleteObject(object: *mut c_void) -> i32;
+        fn RoundRect(hdc: HDC, left: i32, top: i32, right: i32, bottom: i32, w: i32, h: i32) -> i32;
+    }
+    let client_of = |window: HWND| -> Option<RECT> {
+        if window.is_null() || IsWindowVisible(window) == 0 {
+            return None;
+        }
+        let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        if GetWindowRect(window, &mut rect) == 0 {
+            return None;
+        }
+        let mut a = windows_sys::Win32::Foundation::POINT { x: rect.left, y: rect.top };
+        let mut b = windows_sys::Win32::Foundation::POINT { x: rect.right, y: rect.bottom };
+        ScreenToClient(hwnd, &mut a);
+        ScreenToClient(hwnd, &mut b);
+        Some(RECT { left: a.x, top: a.y, right: b.x, bottom: b.y })
+    };
+    let pen = CreatePen(0, 1, state.border_color);
+    let brush = CreateSolidBrush(state.card_color);
+    let old_pen = SelectObject(hdc, pen);
+    let old_brush = SelectObject(hdc, brush as *mut c_void);
+    let mut last = "";
+    let mut card: Option<RECT> = None;
+    let flush = |card: &Option<RECT>| {
+        let Some(r) = card else { return };
+        let _ = RoundRect(hdc, r.left - 10, r.top - 8, r.right + 10, r.bottom + 10, 16, 16);
+    };
+    for kid in &state.kids {
+        let Some(spec) = portal_catalog::specs().get(kid.index) else { continue };
+        let section = portal_catalog::section_key(spec.id);
+        if section != last {
+            flush(&card);
+            card = None;
+            last = section;
+        }
+        for window in [kid.label, kid.hwnd] {
+            let Some(r) = client_of(window) else { continue };
+            card = Some(match card {
+                None => r,
+                Some(b) => RECT {
+                    left: b.left.min(r.left),
+                    top: b.top.min(r.top),
+                    right: b.right.max(r.right),
+                    bottom: b.bottom.max(r.bottom),
+                },
+            });
+        }
+    }
+    flush(&card);
+    SelectObject(hdc, old_brush);
+    SelectObject(hdc, old_pen);
+    DeleteObject(brush as *mut c_void);
+    DeleteObject(pen);
 }
 
 unsafe fn paint_button_hover(hwnd: HWND, hdc: HDC) {
@@ -1241,11 +1319,20 @@ unsafe fn release_working_set() {
     crate::host_log::line("portal: working set released");
 }
 
-fn chrome_colors(light: bool) -> (u32, u32, u32) {
+struct Chrome {
+    bg: u32,
+    card: u32,
+    border: u32,
+    text: u32,
+    accent: u32,
+}
+
+fn chrome_colors(light: bool) -> Chrome {
+    // C# Palette.LightTheme / DarkTheme, stored as COLORREF (0x00BBGGRR).
     if light {
-        (0x00F7_F4F2, 0x0028_201C, 0x0078_4828)
+        Chrome { bg: 0x00F7_F4F2, card: 0x00FF_FFFF, border: 0x00E2_DBD6, text: 0x0028_201C, accent: 0x0074_8A0E }
     } else {
-        (0x0026_2120, 0x00FF_FFFF, 0x0060_B4F0)
+        Chrome { bg: 0x0026_2120, card: 0x0034_2D2B, border: 0x0054_4A46, text: 0x00F2_EEEC, accent: 0x0085_A016 }
     }
 }
 
@@ -1276,19 +1363,27 @@ fn sys_color(index: i32) -> u32 {
 unsafe fn apply_chrome(state: &mut PortalState, hwnd: HWND) {
     let contrast = system_high_contrast();
     let light = system_uses_light();
-    let (bg, text, title) = if contrast {
-        (sys_color(5), sys_color(8), sys_color(13))
+    let (bg, card, border, text, title) = if contrast {
+        let bg = sys_color(5);
+        (bg, bg, bg, sys_color(8), sys_color(13))
     } else {
-        chrome_colors(light)
+        let c = chrome_colors(light);
+        (c.bg, c.card, c.border, c.text, c.accent)
     };
     state.light = light || contrast;
     state.bg_color = bg;
+    state.card_color = card;
+    state.border_color = border;
     state.text_color = text;
     state.title_color = title;
     if !state.bg_brush.is_null() {
         DeleteObject(state.bg_brush);
     }
     state.bg_brush = CreateSolidBrush(bg);
+    if !state.card_brush.is_null() {
+        DeleteObject(state.card_brush);
+    }
+    state.card_brush = CreateSolidBrush(card);
     theme_child(hwnd, state.light);
     for kid in &state.kids {
         theme_child(kid.hwnd, state.light);
@@ -1487,6 +1582,9 @@ impl Drop for PortalState {
             }
             if !self.bg_brush.is_null() {
                 DeleteObject(self.bg_brush);
+            }
+            if !self.card_brush.is_null() {
+                DeleteObject(self.card_brush);
             }
         }
     }
