@@ -100,7 +100,12 @@ fn render_preview(args: &[String], path: &str) -> Result<(), String> {
         cfg.normalize();
     }
     let hour = flag_value(args, "--hour").and_then(|s| s.parse::<f32>().ok());
-    let local = CivilTime::new(2026, 6, 15, hour.unwrap_or(12.0) as u32, 0, 0);
+    // Moon phase follows the machine date, the same `DateTime.Now` the C# preview uses.
+    // `--hour` only replaces the clock hour.
+    let now = CivilTime::from_unix_seconds(
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0),
+    );
+    let local = CivilTime::new(now.year, now.month, now.day, hour.unwrap_or(now.hour as f32) as u32, 0, 0);
     let mut cycler = SeasonCycler::new();
     let season = cycler.current(local, &cfg.season, cfg.season_cycle_minutes, seasons::FALLBACK_LATITUDE);
     let preview = cfg.weather_preview.clone();

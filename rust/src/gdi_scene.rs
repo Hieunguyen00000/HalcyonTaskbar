@@ -306,15 +306,18 @@ fn draw_snow_ground(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, ground: f3
     let ha = ((if mood.day_k > 0.5 { 46.0 } else { 34.0 }) * amt) as u8;
     let band = Brush::vertical(0.0, ground - 12.0, lw, 16.0, argb(0, hr, hg, hb), argb(ha, hr, hg, hb));
     g.fill_rect(band, 0.0, ground - 12.0, lw, 16.0);
+    let snow = mix_u32(argb(255, 150, 164, 206), argb(255, 236, 242, 252), mood.day_k);
+    let snow = mix_u32(snow, argb(255, 246, 206, 220), 0.45 * mood.warm_k);
+    let (sr, sg, sb) = rgb_of(snow);
     let a = (200.0 * amt) as u8;
-    g.fill_rect(Brush::solid(argb(a, 246, 249, 255)), 0.0, ground - 0.6, lw, 1.6);
-    g.fill_rect(Brush::solid(argb((90.0 * amt) as u8, 246, 249, 255)), 0.0, lh - 5.4, lw, 0.9);
+    g.fill_rect(Brush::solid(argb(a, sr, sg, sb)), 0.0, ground - 0.6, lw, 1.6);
+    g.fill_rect(Brush::solid(argb((90.0 * amt) as u8, sr, sg, sb)), 0.0, lh - 5.4, lw, 0.9);
     let mut rnd = NetRandom::new(77 + lw as i32);
     let mut x = -10.0_f32;
     while x < lw {
         let dw = 14.0 + rnd.next_double() as f32 * 30.0;
         let dh = 1.2 + rnd.next_double() as f32 * 1.6;
-        g.fill_ellipse(Brush::solid(argb(a, 246, 249, 255)), x, ground - dh * 0.6, dw, dh + 0.8);
+        g.fill_ellipse(Brush::solid(argb(a, sr, sg, sb)), x, ground - dh * 0.6, dw, dh + 0.8);
         x += dw * (0.8 + rnd.next_double() as f32 * 0.9);
     }
 }
