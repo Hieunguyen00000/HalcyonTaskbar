@@ -1226,6 +1226,18 @@ unsafe fn scroll_edge(state: &mut PortalState, hwnd: HWND, top: bool) {
 unsafe fn close_portal(hwnd: HWND) {
     let _ = fade_portal(hwnd, true);
     DestroyWindow(hwnd);
+    // The portal's pages are free, but they stay in the working set until the
+    // process asks Windows to take them back. One trim, after the fade.
+    release_working_set();
+}
+
+unsafe fn release_working_set() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn SetProcessWorkingSetSize(process: isize, min: usize, max: usize) -> i32;
+    }
+    let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
 }
 
 fn chrome_colors(light: bool) -> (u32, u32, u32) {
@@ -1447,6 +1459,25 @@ unsafe fn rebuild_tips(state: &mut PortalState, hwnd: HWND, instance: windows_sy
 impl Drop for PortalState {
     fn drop(&mut self) {
         unsafe {
+            let stock = GetStockObject(DEFAULT_GUI_FONT);
+            let clear = |window: HWND| {
+                if !window.is_null() && IsWindow(window) != 0 {
+                    let _ = SendMessageW(window, WM_SETFONT, stock as usize, 0);
+                }
+            };
+            for kid in &self.kids {
+                clear(kid.hwnd);
+                clear(kid.label);
+            }
+            for head in &self.sections {
+                clear(head.hwnd);
+            }
+            clear(self.status);
+            clear(self.hotkey_note);
+            if !self.tip.is_null() && IsWindow(self.tip) != 0 {
+                DestroyWindow(self.tip);
+            }
+            self.tip_text.clear();
             if !self.font.is_null() {
                 DeleteObject(self.font);
             }
