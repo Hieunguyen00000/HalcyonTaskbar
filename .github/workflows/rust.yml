@@ -120,15 +120,22 @@ jobs:
             @{ n = "sydney-clear-night-60"; region = "sydney"; hour = "23"; preview = "sunny"; season = "summer"; size = "1920x60" }
           )
           $scores = @()
+          $root = (Get-Location).Path
+          $rustExe = Join-Path $root "rust\target\release\halcyon-taskbar.exe"
           foreach ($s in $scenes) {
-            $png = "rust/docs/visual/$($s.n)-csharp.png"
-            $bmp = "rust/docs/visual/$($s.n)-rust.bmp"
-            $side = "rust/docs/visual/$($s.n)-side.png"
-            & $cs.FullName --render $png --size $s.size --region $s.region --hour $s.hour --preview $s.preview --season $s.season --frames 1 --t 40 --padding 0 --hud 0
-            if ($LASTEXITCODE -ne 0) { throw "C# render failed for $($s.n)" }
-            & .\rust\target\release\halcyon-taskbar.exe --render $bmp --size $s.size --region $s.region --hour $s.hour --preview $s.preview --season $s.season --frames 1 --t 40
-            if ($LASTEXITCODE -ne 0) { throw "Rust render failed for $($s.n)" }
-            $line = python rust/tools/visual_diff.py --csharp $png --rust $bmp --out $side --label $s.n
+            $png = Join-Path $root "rust\docs\visual\$($s.n)-csharp.png"
+            $bmp = Join-Path $root "rust\docs\visual\$($s.n)-rust.bmp"
+            $side = Join-Path $root "rust\docs\visual\$($s.n)-side.png"
+            $csProc = Start-Process -FilePath $cs.FullName -Wait -PassThru -WindowStyle Hidden -ArgumentList @(
+              "--render", $png, "--size", $s.size, "--region", $s.region, "--hour", $s.hour,
+              "--preview", $s.preview, "--season", $s.season, "--frames", "1", "--t", "40", "--padding", "0", "--hud", "0")
+            if ($csProc.ExitCode -ne 0 -or -not (Test-Path $png)) { throw "C# render failed for $($s.n) exit=$($csProc.ExitCode)" }
+            $rsProc = Start-Process -FilePath $rustExe -Wait -PassThru -WindowStyle Hidden -ArgumentList @(
+              "--render", $bmp, "--size", $s.size, "--region", $s.region, "--hour", $s.hour,
+              "--preview", $s.preview, "--season", $s.season, "--frames", "1", "--t", "40")
+            if ($rsProc.ExitCode -ne 0 -or -not (Test-Path $bmp)) { throw "Rust render failed for $($s.n) exit=$($rsProc.ExitCode)" }
+            $line = python (Join-Path $root "rust\tools\visual_diff.py") --csharp $png --rust $bmp --out $side --label $s.n
+            if ($LASTEXITCODE -ne 0) { throw "diff failed for $($s.n)" }
             Write-Host $line
             $scores += $line
           }
