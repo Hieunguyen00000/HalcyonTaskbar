@@ -564,9 +564,12 @@ unsafe fn message_loop(cfg: &mut AppConfig, mut session: &mut ShellSession, mut 
             continue;
         }
         let wake = MsgWaitForMultipleObjects(timer_count, &frame_timer, 0, 500, QS_ALLINPUT);
-        if timer_count == 1 && wake == WAIT_OBJECT_0 {
+        // 0 is the timer. 0x102 is the timeout: the one-shot was not re-armed or
+        // its due time was stale, so paint and arm again instead of sleeping on.
+        if timer_count == 1 && (wake == WAIT_OBJECT_0 || wake == 0x102) {
             on_timer(&mut host_ctx);
         } else if wake == 0xFFFF_FFFF {
+            schedule_frame(period);
             std::thread::sleep(std::time::Duration::from_millis(15));
         }
     }
@@ -1583,15 +1586,16 @@ fn frame_clock_label() -> &'static str {
 }
 
 fn schedule_frame(period_ms: u32) {
-    // Absolute FILETIME wakes are still quantized to the 15.6 ms system tick.
-    // A high-resolution timer honors a relative due time, so the deadline is
-    // kept on the performance counter and only the remaining wait is armed.
+    // The high-resolution timer only honors a relative (negative) due time.
+    // The deadline stays on the performance counter. The armed delay is clamped
+    // to two periods so a stale deadline cannot sleep for seconds.
     let now = qpc_100ns();
     let period = (period_ms.max(8) as i64) * 10_000;
     let previous = NEXT_FIRE.load(Ordering::SeqCst);
     let due = pace::next_deadline_100ns(previous, now, period);
     NEXT_FIRE.store(due, Ordering::SeqCst);
-    let remain = (due - qpc_100ns()).max(1);
+    let remain = pace::relative_wait_100ns(due, qpc_100ns(), period);
+    LAST_WAIT_100NS.store(remain, Ordering::Relaxed);
     arm_relative(remain);
 }
 
@@ -1611,7 +1615,7 @@ fn qpc_100ns() -> i64 {
     }
     let mut now = 0i64;
     unsafe { QueryPerformanceCounter(&mut now) };
-    now.saturating_mul(10_000_000) / freq
+    pace::qpc_to_100ns(now, freq)
 }
 
 fn arm_relative(hundred_ns: i64) {
@@ -1619,11 +1623,15 @@ fn arm_relative(hundred_ns: i64) {
     if timer.is_null() {
         return;
     }
-    let due = -hundred_ns.max(1);
+    // Zero signals immediately. A positive value would be an absolute FILETIME
+    // and would sleep until the year 1601 plus that many 100 ns ticks.
+    let due = if hundred_ns <= 0 { 0 } else { -hundred_ns };
     unsafe {
         SetWaitableTimer(timer, &due, 0, None, std::ptr::null(), 0);
     }
 }
+
+static LAST_WAIT_100NS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 static NEXT_FIRE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
@@ -1741,7 +1749,13 @@ fn note_frame_pace(now: f64) {
         return;
     }
     let n = pace.gaps.len();
+    let wait_ms = LAST_WAIT_100NS.load(Ordering::Relaxed) as f32 / 10_000.0;
     if n == 0 {
+        crate::host_log::line(&format!(
+            "frame pace: avg_fps=0.0 p95_ms=0.0 n=0 render_avg_ms=0.00 render_p95_ms=0.00 wait_ms={wait_ms:.2} clock={} stalled=1",
+            frame_clock_label()
+        ));
+        pace.render.clear();
         pace.origin = now;
         return;
     }
@@ -1752,8 +1766,10 @@ fn note_frame_pace(now: f64) {
     let render_n = pace.render.len().max(1) as f32;
     let render_avg = pace.render.iter().sum::<f32>() / render_n;
     let render_p95 = percentile(&mut pace.render, 95);
+    // render_* is wall-clock milliseconds inside on_timer (paint, present, and
+    // the icon probe when that frame ran one). It is not the armed timer delay.
     crate::host_log::line(&format!(
-        "frame pace: avg_fps={fps:.1} p95_ms={p95:.1} n={n} render_avg_ms={render_avg:.2} render_p95_ms={render_p95:.2} clock={}",
+        "frame pace: avg_fps={fps:.1} p95_ms={p95:.1} n={n} render_avg_ms={render_avg:.2} render_p95_ms={render_p95:.2} wait_ms={wait_ms:.2} clock={}",
         frame_clock_label()
     ));
     pace.gaps.clear();

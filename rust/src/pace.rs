@@ -51,6 +51,34 @@ pub fn next_deadline_100ns(previous: i64, now: i64, period_100ns: i64) -> i64 {
     if next > now.saturating_add(10_000) { next } else { now.saturating_add(10_000) }
 }
 
+/// Convert a performance-counter reading to 100 ns units without overflowing `i64`.
+/// `counter * 10_000_000` saturates once the machine has been up for about a day
+/// at 10 MHz, and a saturated clock makes every later deadline one period later.
+pub fn qpc_to_100ns(counter: i64, freq: i64) -> i64 {
+    let freq = freq.max(1) as i128;
+    let ticks = (counter.max(0) as i128).saturating_mul(10_000_000) / freq;
+    if ticks >= i64::MAX as i128 {
+        i64::MAX
+    } else {
+        ticks as i64
+    }
+}
+
+/// Relative delay passed to `SetWaitableTimer`, in 100 ns units.
+/// Negative means the deadline already passed. Anything past two periods is a
+/// stale deadline, not a real wait.
+pub fn relative_wait_100ns(due_100ns: i64, now_100ns: i64, period_100ns: i64) -> i64 {
+    let cap = period_100ns.max(10_000).saturating_mul(2);
+    let remain = due_100ns.saturating_sub(now_100ns);
+    if remain <= 0 {
+        0
+    } else if remain > cap {
+        cap
+    } else {
+        remain
+    }
+}
+
 pub fn motion_of(rain: f32, snow: f32, storm: bool, train_visible: bool, plane_visible: bool, ambient: bool, cyclist: bool) -> f32 {
     let mut m: f32 = 0.04;
     if storm || rain > 0.2 || snow > 0.2 {
@@ -147,7 +175,7 @@ impl ResourceLedger {
 
 #[cfg(test)]
 mod tests {
-    use super::{next_deadline_100ns, present_due, probe_due, wait_after_frame_ms, PROBE_INTERVAL_MS};
+    use super::{next_deadline_100ns, present_due, probe_due, qpc_to_100ns, relative_wait_100ns, wait_after_frame_ms, PROBE_INTERVAL_MS};
 
     #[test]
     fn the_next_wait_keeps_a_30_fps_period_after_the_paint() {
@@ -160,6 +188,22 @@ mod tests {
         assert_eq!(next_deadline_100ns(1_000_000, 1_050_000, period), 1_330_000);
         assert_eq!(next_deadline_100ns(1_000_000, 1_400_000, period), 1_410_000);
         assert_eq!(next_deadline_100ns(0, 5_000, period), 335_000);
+    }
+
+    #[test]
+    fn qpc_conversion_survives_a_long_uptime_and_the_wait_stays_inside_two_periods() {
+        let freq = 10_000_000;
+        let day = 86_400 * freq;
+        let later = day + freq;
+        assert_eq!(qpc_to_100ns(later, freq) - qpc_to_100ns(day, freq), 10_000_000);
+        // The i64 multiply of this counter saturates; the wide conversion must not.
+        let huge = 3_000_000_000_000i64;
+        assert_eq!(qpc_to_100ns(huge, freq), huge);
+        let period = 330_000;
+        let now = 50_000_000;
+        assert_eq!(relative_wait_100ns(now + period, now, period), period);
+        assert_eq!(relative_wait_100ns(now - 1, now, period), 0);
+        assert_eq!(relative_wait_100ns(now + period * 10, now, period), period * 2);
     }
 
     #[test]
