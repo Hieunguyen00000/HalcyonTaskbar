@@ -119,7 +119,7 @@ pub fn set_cycle_minutes(cfg: &mut AppConfig, minutes: f32, now: CivilTime) {
     let secs = now.unix_seconds();
     let base = secs.rem_euclid(period) / period;
     let off = (before as f64 / 24.0 - base) * 24.0;
-    cfg.day_cycle_offset_hours = off.rem_euclid(24.0) as f32;
+    cfg.day_cycle_offset_hours = crate::config::round_cycle_offset(off as f32);
 }
 
 fn virtual_hour_cycle(cfg: &AppConfig, local: CivilTime) -> f32 {

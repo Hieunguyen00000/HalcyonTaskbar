@@ -82,6 +82,8 @@ struct PortalState {
     tip: HWND,
     tip_text: Vec<Vec<u16>>,
     scroll: i32,
+    applied_scroll: i32,
+    scroll_queued: bool,
     content: i32,
     syncing: bool,
     close_after: bool,
@@ -128,6 +130,8 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
             tip: std::ptr::null_mut(),
             tip_text: Vec::new(),
             scroll: 0,
+            applied_scroll: 0,
+            scroll_queued: false,
             content: 0,
             syncing: true,
             close_after: false,
@@ -394,6 +398,7 @@ const SS_NOPREFIX: u32 = 0x0080;
 const WM_APP_LANG: u32 = 0x8000 + 9;
 const WM_APP_SAVE: u32 = 0x8000 + 10;
 const WM_APP_JUMP: u32 = 0x8000 + 11;
+const WM_APP_SCROLL: u32 = 0x8000 + 12;
 
 unsafe fn fill_combo(hwnd: HWND, id: &str, cfg: &AppConfig) {
     let _ = SendMessageW(hwnd, CB_RESETCONTENT, 0, 0);
@@ -511,7 +516,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             if hdr.code == -521 {
                 let hover = HOVER.load(Ordering::Relaxed) as HWND;
                 if let Some(text) = state.kids.iter().find(|k| k.hwnd == hover).and_then(|k| {
-                    portal_catalog::specs().get(k.index).map(|s| portal_catalog::accessible_name(s))
+                    portal_catalog::specs().get(k.index).map(|s| portal_catalog::row_label(s, &state.draft))
                 }) {
                     set_text(hdr.hwnd, &text);
                 }
@@ -533,6 +538,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         }
         WM_APP_JUMP => {
             jump_section(state, hwnd, wparam);
+            1
+        }
+        WM_APP_SCROLL => {
+            flush_scroll(state, hwnd);
             1
         }
         0x0015 | 0x001A => {
@@ -629,6 +638,7 @@ unsafe fn on_control(state: &mut PortalState, hwnd: HWND, index: usize) {
     let Some(kid) = state.kids.iter().find(|k| k.index == index) else { return };
     let child = kid.hwnd;
     let before_lang = state.draft.language.clone();
+    let mut layout = true;
     match spec.kind {
         Kind::Combo => {
             let sel = SendMessageW(child, CB_GETCURSEL, 0, 0) as usize;
@@ -641,7 +651,7 @@ unsafe fn on_control(state: &mut PortalState, hwnd: HWND, index: usize) {
             } else {
                 portal_catalog::apply_check(&mut state.draft, spec.id, on);
                 if spec.id == "automix" {
-                    refresh_sound_labels(state, hwnd);
+                    refresh_sound_labels(state);
                 }
             }
         }
@@ -651,8 +661,11 @@ unsafe fn on_control(state: &mut PortalState, hwnd: HWND, index: usize) {
             portal_catalog::apply_slider(&mut state.draft, spec.id, value);
             if state.draft.sound_manual.len() != before {
                 crate::host_log::line(&format!("portal: manual {}", spec.id));
-                refresh_sound_labels(state, hwnd);
             }
+            // A thumb drag does not move the rows. Relayout only when the
+            // auto-mix tag appears or disappears, so the frame loop is not
+            // stuck inside SetWindowPos for every tick.
+            layout = state.draft.sound_manual.len() != before;
         }
         Kind::Number => {
             let text = window_text(child);
@@ -681,7 +694,7 @@ unsafe fn on_control(state: &mut PortalState, hwnd: HWND, index: usize) {
                     crate::host_log::line("portal: remix kept soundManual");
                     state.clean = false;
                     resync(state, false);
-                    refresh_sound_labels(state, hwnd);
+                    refresh_sound_labels(state);
                     retitle(state, hwnd);
                     place(state, hwnd);
                     publish(&state.draft);
@@ -713,8 +726,12 @@ unsafe fn on_control(state: &mut PortalState, hwnd: HWND, index: usize) {
         rebuild_tips(state, hwnd, instance);
     }
     state.clean = false;
-    refresh_status(state);
-    place(state, hwnd);
+    // Every edit, including a slider tick, rewrites row labels. That is what
+    // drops " · tự phối" the moment the effect joins soundManual.
+    retitle(state, hwnd);
+    if layout {
+        place(state, hwnd);
+    }
     publish(&state.draft);
 }
 
@@ -751,6 +768,7 @@ unsafe fn retitle(state: &PortalState, hwnd: HWND) {
         let name = portal_catalog::row_label(spec, &state.draft);
         if !kid.label.is_null() {
             set_text(kid.label, &name);
+            invalidate_window(kid.label);
         }
         if matches!(spec.kind, Kind::Check | Kind::Button) {
             set_text(kid.hwnd, &portal_catalog::button_caption(&portal_catalog::accessible_name(spec)));
@@ -853,21 +871,21 @@ pub fn adopt(cfg: &AppConfig) {
             rebuild_tips(state, hwnd, instance);
         }
         resync(state, false);
-        refresh_sound_labels(state, hwnd);
+        refresh_sound_labels(state);
         retitle(state, hwnd);
         place(state, hwnd);
     }
 }
 
-unsafe fn refresh_sound_labels(state: &mut PortalState, hwnd: HWND) {
+unsafe fn refresh_sound_labels(state: &mut PortalState) {
     for kid in &state.kids {
         let Some(spec) = portal_catalog::specs().get(kid.index) else { continue };
         if spec.kind != Kind::Slider || kid.label.is_null() {
             continue;
         }
         set_text(kid.label, &portal_catalog::row_label(spec, &state.draft));
+        invalidate_window(kid.label);
     }
-    redraw_portal(hwnd);
 }
 
 fn publish(cfg: &AppConfig) {
@@ -957,6 +975,8 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
         content_bottom = y + state.scroll;
     }
     state.content = content_bottom + 16;
+    state.applied_scroll = state.scroll;
+    state.scroll_queued = false;
     let max_scroll = (state.content - view).max(0);
     if state.scroll > max_scroll {
         state.scroll = max_scroll;
@@ -967,11 +987,38 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
 }
 
 unsafe fn scroll_by(state: &mut PortalState, hwnd: HWND, dy: i32) {
+    if dy == 0 {
+        return;
+    }
     let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     GetClientRect(hwnd, &mut client);
     let max_scroll = (state.content - (client.bottom - client.top)).max(0);
-    state.scroll = (state.scroll + dy).clamp(0, max_scroll);
-    place(state, hwnd);
+    let next = (state.scroll + dy).clamp(0, max_scroll);
+    if next == state.scroll {
+        return;
+    }
+    state.scroll = next;
+    // One posted flush covers a burst of wheel messages. The handler moves
+    // the children once, instead of SetWindowPos on every row per notch.
+    if !state.scroll_queued {
+        state.scroll_queued = true;
+        let _ = PostMessageW(hwnd, WM_APP_SCROLL, 0, 0);
+    }
+}
+
+unsafe fn flush_scroll(state: &mut PortalState, hwnd: HWND) {
+    state.scroll_queued = false;
+    let dy = state.applied_scroll - state.scroll;
+    if dy == 0 {
+        return;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn ScrollWindowEx(hwnd: HWND, dx: i32, dy: i32, scroll: *const RECT, clip: *const RECT, rgn: *mut c_void, update: *mut RECT, flags: u32) -> i32;
+    }
+    // SW_SCROLLCHILDREN | SW_INVALIDATE | SW_ERASE. No smooth-scroll timer.
+    let _ = ScrollWindowEx(hwnd, 0, dy, std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), 0x0001 | 0x0002 | 0x0004);
+    state.applied_scroll = state.scroll;
 }
 
 unsafe fn paint_back(hwnd: HWND, brush: HBRUSH) {
@@ -1292,6 +1339,28 @@ fn invalidate_window(hwnd: HWND) {
     }
 }
 
+unsafe fn relay_tooltip(tool: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) {
+    let parent = GetParent(tool);
+    let Some(state) = state_of(parent) else { return };
+    if state.tip.is_null() {
+        return;
+    }
+    // TTF_SUBCLASS is set on the tool. Dialog children also go through our
+    // subclass, so hand the same message to the tooltip with TTM_RELAYEVENT.
+    let packed = MSG {
+        hwnd: tool,
+        message: msg,
+        wParam: wparam,
+        lParam: lparam,
+        time: 0,
+        pt: windows_sys::Win32::Foundation::POINT {
+            x: (lparam & 0xffff) as i16 as i32,
+            y: ((lparam >> 16) & 0xffff) as i16 as i32,
+        },
+    };
+    let _ = SendMessageW(state.tip, 0x0407, 0, &packed as *const MSG as isize);
+}
+
 fn note_hover(hwnd: HWND) {
     let prev = HOVER.swap(hwnd as isize, Ordering::Relaxed);
     if prev == hwnd as isize {
@@ -1335,6 +1404,9 @@ unsafe extern "system" fn child_accessible(hwnd: HWND, msg: u32, wparam: WPARAM,
     // OBJID_CLIENT. The standard proxy is what turns a Button into a CheckBox
     // or Button pattern and a trackbar into a Slider. Without it, UI Automation
     // reports every native control as a Pane.
+    if msg == 0x0200 || msg == 0x0201 || msg == 0x0202 || msg == 0x00A0 || msg == 0x02A2 {
+        relay_tooltip(hwnd, msg, wparam, lparam);
+    }
     if msg == 0x0200 {
         note_hover(hwnd);
     } else if msg == 0x02A2 && HOVER.load(Ordering::Relaxed) == hwnd as isize {

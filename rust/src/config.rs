@@ -328,11 +328,7 @@ impl AppConfig {
         } else {
             30.0
         };
-        self.day_cycle_offset_hours = if self.day_cycle_offset_hours.is_finite() {
-            self.day_cycle_offset_hours.rem_euclid(24.0)
-        } else {
-            0.0
-        };
+        self.day_cycle_offset_hours = round_cycle_offset(self.day_cycle_offset_hours);
         self.region_mode = regions::normalize_mode(&self.region_mode);
         let tap = self.tap_mode.trim().to_lowercase();
         self.tap_mode = if matches!(tap.as_str(), "off" | "safe" | "false") { "off" } else { "auto" }.into();
@@ -876,6 +872,18 @@ fn opt_f64(obj: &Map<String, Value>, key: &str) -> Result<Option<f64>, String> {
 
 /// C# writes `float` with a short round-trip. Casting the f32 bits to f64
 /// turns 0.78 into 0.7799999713897705. Format as f32 first, then parse that text.
+/// Two decimal places. A computed offset such as 1.6276245 is a hundredth of
+/// an hour (about half a second on a 30 minute cycle), which is inside the
+/// sky-jump tolerance and writes as a short float.
+pub fn round_cycle_offset(hours: f32) -> f32 {
+    if !hours.is_finite() {
+        return 0.0;
+    }
+    let wrapped = hours.rem_euclid(24.0);
+    let rounded = (wrapped * 100.0).round() / 100.0;
+    if rounded >= 24.0 { 0.0 } else { rounded }
+}
+
 pub fn f32_token(n: f32) -> String {
     if !n.is_finite() {
         return "0".into();

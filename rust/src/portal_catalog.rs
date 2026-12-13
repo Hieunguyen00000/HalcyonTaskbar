@@ -456,6 +456,14 @@ mod tests {
         assert_eq!(config::json_f32(0.78).to_string(), "0.78");
         assert_eq!(config::json_f32(12.5).to_string(), "12.5");
         assert_eq!(config::json_f32(30.0).to_string(), "30");
+        assert!((config::round_cycle_offset(1.6276245) - 1.63).abs() < 1e-4);
+        assert_eq!(config::f32_token(config::round_cycle_offset(1.6276245)), "1.63");
+        let mut offset = AppConfig::fresh();
+        offset.day_cycle_offset_hours = 1.6276245;
+        offset.normalize();
+        let offset_json = config::to_pretty_json(&offset);
+        assert!(offset_json.contains("\"dayCycleOffsetHours\": 1.63"), "{offset_json}");
+        assert!(!offset_json.contains("1.6276245"), "{offset_json}");
         for n in [0.52f32, 0.78, 0.72, 0.28, 0.07, 0.025, 1.6, 3.5, 12.5, 0.95, 0.005, 1.5] {
             let got = config::json_f32(n).to_string();
             let expect = config::f32_token(n);
