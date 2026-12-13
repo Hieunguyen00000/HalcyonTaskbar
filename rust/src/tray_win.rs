@@ -172,7 +172,7 @@ unsafe fn fill_menu(menu: windows_sys::Win32::UI::WindowsAndMessaging::HMENU, no
             tray::MenuNode::Command { action, text } => append_item(menu, built, text, action, 0),
             tray::MenuNode::Check { action, text, on } => append_item(menu, built, text, action, if *on { MF_CHECKED } else { 0 }),
             tray::MenuNode::Radio { action, text, on } => {
-                let flags = if *on { MF_CHECKED | MFT_RADIOCHECK } else { 0 };
+                let flags = if *on { MF_CHECKED | MFT_RADIOCHECK } else { MFT_RADIOCHECK };
                 append_item(menu, built, text, action, flags);
             }
             tray::MenuNode::Sub { text, children, .. } => {

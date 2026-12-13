@@ -872,7 +872,7 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
         let section = portal_catalog::section_key(spec.id);
         if section != last {
             if !last.is_empty() {
-                y += 14;
+                y += 18;
             }
             if !section.is_empty() {
                 if let Some(head) = state.sections.iter().find(|h| h.key == section) {

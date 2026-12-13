@@ -50,6 +50,45 @@ impl AudioIo {
         unsafe { open_both() }
     }
 
+    /// RMS of the capture buffer, no FFT and no extra allocation. 0 when capture is idle.
+    pub fn pump_rms(&mut self) -> f32 {
+        let Some(cap) = self.capture.as_ref() else { return 0.0 };
+        if cap.service.is_null() {
+            return 0.0;
+        }
+        unsafe {
+            type Next = unsafe extern "system" fn(*mut c_void, *mut u32) -> i32;
+            type GetBuf = unsafe extern "system" fn(*mut c_void, *mut *mut u8, *mut u32, *mut u32, *mut u64, *mut u64) -> i32;
+            type Rel = unsafe extern "system" fn(*mut c_void, u32) -> i32;
+            let next: Next = win_com::vtable_fn(cap.service.as_ptr(), 5);
+            let get: GetBuf = win_com::vtable_fn(cap.service.as_ptr(), 3);
+            let rel: Rel = win_com::vtable_fn(cap.service.as_ptr(), 4);
+            let mut frames = 0u32;
+            if next(cap.service.as_ptr(), &mut frames) < 0 || frames == 0 {
+                return 0.0;
+            }
+            let mut data = std::ptr::null_mut();
+            let mut n = 0u32;
+            let mut flags = 0u32;
+            let mut pos = 0u64;
+            let mut qpc = 0u64;
+            if get(cap.service.as_ptr(), &mut data, &mut n, &mut flags, &mut pos, &mut qpc) < 0 || data.is_null() || n == 0 {
+                return 0.0;
+            }
+            let samples = std::slice::from_raw_parts(data as *const f32, n.min(4096) as usize);
+            let mut sum = 0.0f32;
+            for s in samples {
+                sum += s * s;
+            }
+            let _ = rel(cap.service.as_ptr(), n);
+            if samples.is_empty() {
+                0.0
+            } else {
+                (sum / samples.len() as f32).sqrt().clamp(0.0, 1.0)
+            }
+        }
+    }
+
     pub fn pump_capture(&mut self, analyzer: &mut Analyzer, cfg: &AppConfig) {
         let Some(cap) = self.capture.as_ref() else { return };
         if cap.service.is_null() {
@@ -189,6 +228,17 @@ static DEVICE_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 /// True once after the default render device changes. The host drops its clients and opens them again.
 pub fn take_device_change() -> bool {
     DEVICE_CHANGED.swap(false, std::sync::atomic::Ordering::SeqCst)
+}
+
+static AUDIO_LEVEL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn audio_level() -> f32 {
+    AUDIO_LEVEL.load(std::sync::atomic::Ordering::Relaxed) as f32 / 1000.0
+}
+
+pub fn note_audio_level(level: f32) {
+    let q = (level.clamp(0.0, 1.0) * 1000.0) as u32;
+    AUDIO_LEVEL.store(q, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// `IMMNotificationClient::OnDefaultDeviceChanged`. One process-lifetime callback.

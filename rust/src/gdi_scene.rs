@@ -259,7 +259,8 @@ fn paint_near_gdi(
         draw_plane(&g, cfg, mood, lw, ground, time, plane_phase0, debug_plane, full);
     }
     if cfg.show_ambient_details && mood.lights_k > 0.02 {
-        draw_lamps_and_windows(&g, mood, lw, lh, ground, time, live_glow);
+        let pulse = crate::pace::audio_glow(cfg.enable_audio, crate::wasapi::audio_level(), live_glow);
+        draw_lamps_and_windows(&g, mood, lw, lh, ground, time, live_glow, pulse);
     }
     if cfg.show_weather_effects && mood.is_rainy {
         draw_rain(&g, motion, mood, lw, lh, true, steps);
@@ -1015,7 +1016,7 @@ fn skip_flake(rnd: &mut NetRandom, layer: i32) {
     }
 }
 
-fn draw_lamps_and_windows(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, ground: f32, time: f64, live_glow: bool) {
+fn draw_lamps_and_windows(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, ground: f32, time: f64, live_glow: bool, pulse: f32) {
     let lk = mood.lights_k;
     let mut rnd = NetRandom::new(17 + lw as i32);
     let city_l = lw * 0.58;
@@ -1034,7 +1035,7 @@ fn draw_lamps_and_windows(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, grou
         }
         g.fill_rect(Brush::solid(argb((200.0 * lk) as u8, 255, 206, 120)), x, y, 1.6, 1.8);
         if live_glow {
-            let ga = (64.0 * lk) as u8;
+            let ga = (64.0 * lk * pulse) as u8;
             if ga > 0 {
                 g.fill_ellipse(Brush::solid(argb(ga, 255, 196, 110)), x - 1.4, y - 1.1, 4.4, 4.0);
             }
