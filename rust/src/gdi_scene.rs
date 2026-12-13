@@ -75,11 +75,32 @@ pub fn render_gdi(d: &mut Diorama, cfg: &AppConfig, mood: &SceneMood, region_id:
         d.static_rebuilds += 1;
     }
     d.pixels.copy_from_slice(&d.static_px);
+    let motion_steps = d.weather_motion.steps_for(time_secs);
     // Far weather sits under the skyline. The building layer is cached with a clear background.
-    paint_far_gdi(&mut d.pixels, width, height, cfg, mood, time_secs);
+    paint_far_gdi(&mut d.pixels, width, height, cfg, mood, time_secs, &mut d.weather_motion, motion_steps);
     src_over(&d.work, &mut d.pixels);
-    step_traffic(&mut d.bikes, &mut d.cars, cfg);
-    paint_near_gdi(&mut d.pixels, width, height, cfg, mood, region_id, time_secs, &mut d.train_phase0, &mut d.plane_phase0, d.full_detail, d.debug_train_cycle, d.debug_plane_cycle, cutouts, bar, &mut d.span_a, &mut d.span_b, &mut d.span_l);
+    step_traffic(&mut d.bikes, &mut d.cars, cfg, motion_steps);
+    paint_near_gdi(
+        &mut d.pixels,
+        width,
+        height,
+        cfg,
+        mood,
+        region_id,
+        time_secs,
+        &mut d.train_phase0,
+        &mut d.plane_phase0,
+        d.full_detail,
+        d.debug_train_cycle,
+        d.debug_plane_cycle,
+        cutouts,
+        bar,
+        &mut d.span_a,
+        &mut d.span_b,
+        &mut d.span_l,
+        &mut d.weather_motion,
+        motion_steps,
+    );
     // Pin the sampled corner. Behind the taskbar the scene stays continuous
     // (a faint dim under the icons, the way C# DimUnderIcons works). Safe mode
     // punches those columns out so the stock bar can show through.
@@ -150,7 +171,7 @@ fn paint_built_gdi(buf: &mut [u8], width: u32, height: u32, mood: &SceneMood, re
     }
 }
 
-fn paint_far_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood: &SceneMood, time: f64) {
+fn paint_far_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood: &SceneMood, time: f64, motion: &mut WeatherMotion, steps: f32) {
     let Some(g) = Graphics::from_bgra(buf, width, height) else { return };
     let (scale, lw, lh) = logical(width, height);
     g.scale(scale);
@@ -158,36 +179,56 @@ fn paint_far_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood:
         draw_stars(&g, mood, lw, lh, time);
     }
     if cfg.show_weather_effects || mood.is_cloudy {
-        draw_clouds(&g, mood, lw, true);
+        draw_clouds(&g, motion, mood, lw, true, steps);
     }
     if cfg.show_weather_effects && mood.is_rainy {
-        draw_rain(&g, mood, lw, lh, false);
+        draw_rain(&g, motion, mood, lw, lh, false, steps);
     }
     if cfg.show_weather_effects && mood.is_snow {
         draw_snow_layer(&g, mood, lw, lh, time, 0);
     }
 }
 
-fn step_traffic(bikes: &mut [super::Mover], cars: &mut [super::Mover], cfg: &AppConfig) {
+fn step_traffic(bikes: &mut [super::Mover], cars: &mut [super::Mover], cfg: &AppConfig, steps: f32) {
     if !cfg.show_cyclist {
         return;
     }
     for b in bikes.iter_mut() {
-        b.x = (b.x + b.v * 0.015).fract();
+        b.x = (b.x + b.v * 0.015 * steps).fract();
     }
     for (i, car) in cars.iter_mut().enumerate() {
         let dir = if i % 2 == 0 { 1.0 } else { -1.0 };
-        car.x = (car.x + dir * car.v * 0.012).rem_euclid(1.0);
+        car.x = (car.x + dir * car.v * 0.012 * steps).rem_euclid(1.0);
     }
 }
 
-fn paint_near_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood: &SceneMood, region_id: &str, time: f64, train_phase0: &mut Option<f64>, plane_phase0: &mut Option<f64>, full: bool, debug_train: Option<f64>, debug_plane: Option<f64>, cutouts: &[Rect], bar: Rect, span_a: &mut Vec<(i32, i32)>, span_b: &mut Vec<(i32, i32)>, span_l: &mut Vec<(f32, f32)>) {
+fn paint_near_gdi(
+    buf: &mut [u8],
+    width: u32,
+    height: u32,
+    cfg: &AppConfig,
+    mood: &SceneMood,
+    region_id: &str,
+    time: f64,
+    train_phase0: &mut Option<f64>,
+    plane_phase0: &mut Option<f64>,
+    full: bool,
+    debug_train: Option<f64>,
+    debug_plane: Option<f64>,
+    cutouts: &[Rect],
+    bar: Rect,
+    span_a: &mut Vec<(i32, i32)>,
+    span_b: &mut Vec<(i32, i32)>,
+    span_l: &mut Vec<(f32, f32)>,
+    motion: &mut WeatherMotion,
+    steps: f32,
+) {
     let Some(g) = Graphics::from_bgra(buf, width, height) else { return };
     let (scale, lw, lh) = logical(width, height);
     g.scale(scale);
     let ground = lh * 0.72;
     if cfg.show_weather_effects && mood.is_cloudy {
-        draw_clouds(&g, mood, lw, false);
+        draw_clouds(&g, motion, mood, lw, false, steps);
     }
     if cfg.show_train {
         draw_train(&g, cfg, mood, lw, ground, time, train_phase0, full, debug_train, cutouts, bar, width, height, span_a, span_b, span_l);
@@ -202,7 +243,7 @@ fn paint_near_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood
         draw_lamps_and_windows(&g, mood, lw, lh, ground, time);
     }
     if cfg.show_weather_effects && mood.is_rainy {
-        draw_rain(&g, mood, lw, lh, true);
+        draw_rain(&g, motion, mood, lw, lh, true, steps);
     }
     if cfg.show_weather_effects && mood.is_snow {
         draw_snow_layer(&g, mood, lw, lh, time, 1);
@@ -670,31 +711,108 @@ fn cloud_color(mood: &SceneMood) -> (u8, u8, u8) {
     rgb_of(col)
 }
 
-fn draw_clouds(g: &Graphics, mood: &SceneMood, lw: f32, far: bool) {
-    let (r, gc, b) = cloud_color(mood);
-    let wind = if mood.is_storm { 1.8 } else if mood.is_rainy { 1.25 } else { 0.7 };
-    let n = if far { 5 } else { 4 };
-    let mut base_a = if far { 70.0 } else { 110.0 };
-    if mood.is_fog {
-        base_a *= 0.7;
+struct CloudPuff {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    speed: f32,
+    alpha: f32,
+}
+
+/// Drop and cloud state for one bar. Rebuilt when the logical width changes.
+/// The first advance is a single step so a one-frame render matches the old picture.
+pub struct WeatherMotion {
+    lw: i32,
+    rain_ready: bool,
+    far_clouds_ready: bool,
+    near_clouds_ready: bool,
+    last_time: Option<f64>,
+    far_rain: Vec<DropS>,
+    near_rain: Vec<DropS>,
+    rain_rng: Option<NetRandom>,
+    far_clouds: Vec<CloudPuff>,
+    near_clouds: Vec<CloudPuff>,
+}
+
+impl WeatherMotion {
+    pub fn new() -> Self {
+        Self {
+            lw: -1,
+            rain_ready: false,
+            far_clouds_ready: false,
+            near_clouds_ready: false,
+            last_time: None,
+            far_rain: Vec::new(),
+            near_rain: Vec::new(),
+            rain_rng: None,
+            far_clouds: Vec::new(),
+            near_clouds: Vec::new(),
+        }
     }
-    let cap = if far { 120.0 } else { 170.0 };
+
+    pub fn steps_for(&mut self, now: f64) -> f32 {
+        let steps = crate::pace::frame_steps(self.last_time, now);
+        self.last_time = Some(now);
+        steps
+    }
+}
+
+fn seed_clouds(lw: f32, far: bool) -> Vec<CloudPuff> {
+    let n = if far { 5 } else { 4 };
+    let mut out = Vec::with_capacity(n);
     for i in 0..n {
-        let seed = if far { i } else { i + 10 };
+        let seed = if far { i as i32 } else { i as i32 + 10 };
         let mut rnd = NetRandom::new(seed * 97 + lw as i32);
-        let mut x = rnd.next_double() as f32 * lw;
+        let x = rnd.next_double() as f32 * lw;
         let y = if far { -2.0 } else { 48.0 * 0.02 + rnd.next_double() as f32 * 4.0 };
         let w = (if far { 90.0 } else { 70.0 }) + rnd.next_double() as f32 * (if far { 140.0 } else { 100.0 });
         let h = (if far { 14.0 } else { 12.0 }) + rnd.next_double() as f32 * 10.0;
         let speed = (if far { 0.08 } else { 0.16 }) + rnd.next_double() as f32 * (if far { 0.08 } else { 0.14 });
         let alpha = 0.55 + rnd.next_double() as f32 * 0.4;
-        // One step, matching a single `--frames 1` draw. The live host steps again each frame.
-        x += speed * wind;
-        let a = (alpha * base_a * (0.55 + mood.cloudiness)).clamp(0.0, cap) as u8;
+        out.push(CloudPuff { x, y, w, h, speed, alpha });
+    }
+    out
+}
+
+fn draw_clouds(g: &Graphics, motion: &mut WeatherMotion, mood: &SceneMood, lw: f32, far: bool, steps: f32) {
+    let (r, gc, b) = cloud_color(mood);
+    let wind = if mood.is_storm { 1.8 } else if mood.is_rainy { 1.25 } else { 0.7 };
+    let fresh = motion.lw != lw as i32 || if far { !motion.far_clouds_ready } else { !motion.near_clouds_ready };
+    if motion.lw != lw as i32 {
+        motion.rain_ready = false;
+        motion.far_clouds_ready = false;
+        motion.near_clouds_ready = false;
+        motion.lw = lw as i32;
+    }
+    if fresh {
+        let seeded = seed_clouds(lw, far);
+        if far {
+            motion.far_clouds = seeded;
+            motion.far_clouds_ready = true;
+        } else {
+            motion.near_clouds = seeded;
+            motion.near_clouds_ready = true;
+        }
+    }
+    let scale = if fresh { 1.0 } else { steps };
+    let mut base_a = if far { 70.0 } else { 110.0 };
+    if mood.is_fog {
+        base_a *= 0.7;
+    }
+    let cap = if far { 120.0 } else { 170.0 };
+    let puffs = if far { &mut motion.far_clouds } else { &mut motion.near_clouds };
+    for puff in puffs.iter_mut() {
+        puff.x += puff.speed * wind * scale;
+        let span = lw + puff.w + 10.0;
+        if puff.x > lw + puff.w {
+            puff.x -= span;
+        }
+        let a = (puff.alpha * base_a * (0.55 + mood.cloudiness)).clamp(0.0, cap) as u8;
         let brush_c = argb(a, r, gc, b);
-        g.fill_ellipse(Brush::solid(brush_c), x, y + h * 0.25, w * 0.55, h * 0.7);
-        g.fill_ellipse(Brush::solid(brush_c), x + w * 0.28, y, w * 0.5, h * 0.75);
-        g.fill_ellipse(Brush::solid(brush_c), x + w * 0.48, y + h * 0.22, w * 0.5, h * 0.7);
+        g.fill_ellipse(Brush::solid(brush_c), puff.x, puff.y + puff.h * 0.25, puff.w * 0.55, puff.h * 0.7);
+        g.fill_ellipse(Brush::solid(brush_c), puff.x + puff.w * 0.28, puff.y, puff.w * 0.5, puff.h * 0.75);
+        g.fill_ellipse(Brush::solid(brush_c), puff.x + puff.w * 0.48, puff.y + puff.h * 0.22, puff.w * 0.5, puff.h * 0.7);
     }
 }
 
@@ -737,10 +855,10 @@ fn make_drops(rnd: &mut NetRandom, n: i32, near: bool, lw: f32, lh: f32) -> Vec<
     out
 }
 
-fn step_drops(drops: &mut [DropS], rnd: &mut NetRandom, lw: f32, lh: f32, speed: f32, near: bool) {
+fn step_drops(drops: &mut [DropS], rnd: &mut NetRandom, lw: f32, lh: f32, speed: f32, near: bool, scale: f32) {
     for d in drops {
-        d.x += d.vx * speed;
-        d.y += d.vy * speed;
+        d.x += d.vx * speed * scale;
+        d.y += d.vy * speed * scale;
         if d.y > lh + 4.0 {
             d.y = -d.len;
             d.x = rnd.next_double() as f32 * lw;
@@ -757,10 +875,13 @@ fn step_drops(drops: &mut [DropS], rnd: &mut NetRandom, lw: f32, lh: f32, speed:
     }
 }
 
-fn draw_rain(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, near: bool) {
+fn ensure_rain(motion: &mut WeatherMotion, lw: f32, lh: f32) -> bool {
+    if motion.rain_ready && motion.lw == lw as i32 {
+        return false;
+    }
     let mut rnd = actor_rng(lw as i32, lh);
-    let mut far = make_drops(&mut rnd, 70, false, lw, lh);
-    let mut close = make_drops(&mut rnd, 50, true, lw, lh);
+    let far = make_drops(&mut rnd, 70, false, lw, lh);
+    let close = make_drops(&mut rnd, 50, true, lw, lh);
     // Flies, stars, and the balloon sit between init and the first rain step.
     for _ in 0..8 * 5 {
         let _ = rnd.next_double();
@@ -770,12 +891,25 @@ fn draw_rain(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, near: bool) {
         let _ = rnd.next_double();
     }
     let _ = rnd.next_double();
+    motion.far_rain = far;
+    motion.near_rain = close;
+    motion.rain_rng = Some(rnd);
+    motion.rain_ready = true;
+    motion.lw = lw as i32;
+    true
+}
+
+fn draw_rain(g: &Graphics, motion: &mut WeatherMotion, mood: &SceneMood, lw: f32, lh: f32, near: bool, steps: f32) {
+    let fresh = ensure_rain(motion, lw, lh);
+    let scale = if fresh { 1.0 } else { steps };
     let speed = if mood.is_storm { 1.45 } else { 1.0 };
-    step_drops(&mut far, &mut rnd, lw, lh, speed, false);
+    let mut rng = motion.rain_rng.take().unwrap_or_else(|| actor_rng(lw as i32, lh));
+    step_drops(&mut motion.far_rain, &mut rng, lw, lh, speed, false, if near { 0.0 } else { scale });
     if near {
-        step_drops(&mut close, &mut rnd, lw, lh, speed, true);
+        step_drops(&mut motion.near_rain, &mut rng, lw, lh, speed, true, scale);
     }
-    let drops = if near { &close } else { &far };
+    motion.rain_rng = Some(rng);
+    let drops = if near { &motion.near_rain } else { &motion.far_rain };
     let cap = if near { 200.0 } else { 130.0 };
     for d in drops {
         let a = (d.alpha * if near { 200.0 } else { 110.0 } * (0.7 + mood.rain_amt * 0.4)).clamp(0.0, cap) as u8;

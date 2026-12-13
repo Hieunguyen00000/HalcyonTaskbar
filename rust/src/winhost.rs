@@ -239,9 +239,14 @@ unsafe fn apply_portal_config(cfg: &AppConfig) {
     if ctx.cfg.hotkey != previous_hotkey {
         if register_hotkey(ctx.host, &ctx.cfg.hotkey, &previous_hotkey) {
             crate::portal_win::set_hotkey_feedback(true, &ctx.cfg.hotkey);
+            ctx.tray.set_tip(&ctx.cfg.hotkey);
         } else {
+            let failed = ctx.cfg.hotkey.clone();
             ctx.cfg.hotkey = previous_hotkey.clone();
             crate::portal_win::set_hotkey_feedback(false, &previous_hotkey);
+            ctx.tray.set_tip(&previous_hotkey);
+            let display = crate::hotkey::try_parse(&failed).map(|h| h.display).unwrap_or(failed);
+            ctx.tray.balloon(i18n::APP_NAME, &i18n::format_key("BalloonHotkeyFailed", &[&display]));
         }
     }
     invalidate_overlays(ctx.overlays);
@@ -367,7 +372,7 @@ unsafe fn cycle_overlay_and_settings(host: HWND, instance: windows_sys::Win32::F
     SendMessageW(settings, WM_DPICHANGED, 144, &mut suggested as *mut RECT as isize);
     DestroyWindow(settings);
     let mut tray = TrayIcon::add(host);
-    if let Some(line) = tray.ensure() {
+    if let Some(line) = tray.ensure(&cfg.hotkey) {
         crate::host_log::line(&line);
     }
     drop(tray);
@@ -444,7 +449,7 @@ unsafe fn message_loop(cfg: &mut AppConfig, mut session: &mut ShellSession, mut 
         }
     }
     unsafe { crate::portal_win::prime_common_controls() };
-    let _ = register_hotkey(host, &cfg.hotkey, &cfg.hotkey);
+    let hotkey_ok = register_hotkey(host, &cfg.hotkey, &cfg.hotkey);
     let primary = FindWindowW(wide("Shell_TrayWnd").as_ptr(), std::ptr::null());
     let mut pid = 0u32;
     if !primary.is_null() {
@@ -466,8 +471,18 @@ unsafe fn message_loop(cfg: &mut AppConfig, mut session: &mut ShellSession, mut 
         session.note_safe();
     }
     let mut tray = TrayIcon::add(host);
-    if let Some(line) = tray.ensure() {
+    if let Some(line) = tray.ensure(&cfg.hotkey) {
         crate::host_log::line(&line);
+    }
+    if smoke.is_none() {
+        if !hotkey_ok {
+            let display = crate::hotkey::try_parse(&cfg.hotkey).map(|h| h.display).unwrap_or_else(|| cfg.hotkey.clone());
+            tray.balloon(crate::i18n::APP_NAME, &crate::i18n::format_key("BalloonHotkeyFailed", &[&display]));
+        }
+        if !cfg.start_minimized {
+            let settings = crate::portal_win::open(host, cfg);
+            crate::host_log::line(&format!("portal: opened at startup because start is not minimized hwnd={settings:?}"));
+        }
     }
     let mut audio: Option<AudioIo> = None;
     let mut session_locked = false;
@@ -906,7 +921,7 @@ unsafe fn on_timer(ctx: &mut HostCtx<'_>) {
     let started = unix_now();
     ctx.tap.poll_signals();
     if !tray_win::MENU_OPEN.load(Ordering::SeqCst) {
-        if let Some(line) = ctx.tray.ensure() {
+        if let Some(line) = ctx.tray.ensure(&ctx.cfg.hotkey) {
             crate::host_log::line(&line);
         }
     }

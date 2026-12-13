@@ -68,14 +68,15 @@ pub fn draw_dynamic(d: &mut Diorama, cfg: &AppConfig, mood: &SceneMood, region_i
     let full = d.full_detail;
     let train_cycle = d.debug_train_cycle;
     let plane_cycle = d.debug_plane_cycle;
+    let steps = d.motion_steps;
     let Diorama { work, clouds, rain, snow, birds, flies, bikes, cars, boats, petals, span_a, span_b, span_l, .. } = d;
     let Some(mut pm) = PixmapMut::from_bytes(work, w, h) else { return };
     let ts = Transform::from_scale(scale, scale);
     let ground = LOGICAL_H * 0.72;
     let region = regions::get(region_id);
 
-    clouds_draw(&mut pm, clouds, mood, cfg, logical_w, &ts);
-    rain_draw(&mut pm, rain, mood, cfg, logical_w, &ts);
+    clouds_draw(&mut pm, clouds, mood, cfg, logical_w, &ts, steps);
+    rain_draw(&mut pm, rain, mood, cfg, logical_w, &ts, steps);
     snow_draw(&mut pm, snow, mood, cfg, logical_w, time_secs, &ts);
     if mood.is_storm && cfg.show_weather_effects {
         let flash = ((time_secs * 3.7).sin()).max(0.0).powf(8.0);
@@ -87,7 +88,7 @@ pub fn draw_dynamic(d: &mut Diorama, cfg: &AppConfig, mood: &SceneMood, region_i
         lamps(&mut pm, logical_w, ground, mood.lights_k, &ts);
     }
     if cfg.show_cyclist {
-        traffic(&mut pm, bikes, cars, boats, region, logical_w, ground, mood.lights_k, &ts);
+        traffic(&mut pm, bikes, cars, boats, region, logical_w, ground, mood.lights_k, &ts, steps);
     }
     if cfg.show_train {
         train(&mut pm, span_a, span_b, span_l, cfg, cutouts, bar, w, scale, logical_w, ground, time_secs, train_cycle, full, mood.lights_k, &ts);
@@ -96,17 +97,17 @@ pub fn draw_dynamic(d: &mut Diorama, cfg: &AppConfig, mood: &SceneMood, region_i
         plane(&mut pm, cfg, logical_w, ground, time_secs, plane_cycle, full, &ts);
     }
     if cfg.show_ambient_details && mood.day_k > 0.15 && !mood.is_storm {
-        birds_draw(&mut pm, birds, mood, logical_w, time_secs, &ts);
+        birds_draw(&mut pm, birds, mood, logical_w, time_secs, &ts, steps);
         for (i, p) in petals.iter_mut().enumerate() {
-            p.x = (p.x + p.v * 0.02).fract();
-            p.y = (p.y + 0.004).fract();
+            p.x = (p.x + p.v * 0.02 * steps).fract();
+            p.y = (p.y + 0.004 * steps).fract();
             fill_oval(&mut pm, p.x * logical_w, p.y * LOGICAL_H * 0.8, 1.6, 1.1, 255, 190, 214, 160, &ts);
             let _ = i;
         }
     }
     if cfg.show_ambient_details && mood.stars_k > 0.05 {
         for f in flies.iter_mut() {
-            f.x = (f.x + f.v).fract();
+            f.x = (f.x + f.v * steps).fract();
             fill_oval(&mut pm, f.x * logical_w, 10.0 + f.y * 12.0, 1.2, 1.2, 220, 255, 160, (180.0 * mood.stars_k) as u8, &ts);
         }
     }
@@ -385,7 +386,7 @@ fn palm(pm: &mut PixmapMut, x: f32, ground: f32, ts: &Transform) {
     stroke_lines(pm, &[(x + 1.0, ground - 14.0), (x + 2.0, ground - 18.0)], 1.0, 40, 120, 50, 255, ts);
 }
 
-fn clouds_draw(pm: &mut PixmapMut, clouds: &mut [Cloud], mood: &SceneMood, cfg: &AppConfig, logical_w: f32, ts: &Transform) {
+fn clouds_draw(pm: &mut PixmapMut, clouds: &mut [Cloud], mood: &SceneMood, cfg: &AppConfig, logical_w: f32, ts: &Transform, steps: f32) {
     if !(cfg.show_weather_effects || mood.cloudiness > 0.2) {
         return;
     }
@@ -394,7 +395,7 @@ fn clouds_draw(pm: &mut PixmapMut, clouds: &mut [Cloud], mood: &SceneMood, cfg: 
     let col_g = (98.0 + (246.0 - 98.0) * mood.day_k) as u8;
     let col_b = (120.0 + (250.0 - 120.0) * mood.day_k) as u8;
     for (i, c) in clouds.iter_mut().enumerate() {
-        c.x = (c.x + c.s * wind).rem_euclid(1.2);
+        c.x = (c.x + c.s * wind * steps).rem_euclid(1.2);
         if c.x > 1.05 {
             c.x = -0.15;
         }
@@ -409,15 +410,15 @@ fn clouds_draw(pm: &mut PixmapMut, clouds: &mut [Cloud], mood: &SceneMood, cfg: 
     }
 }
 
-fn rain_draw(pm: &mut PixmapMut, drops: &mut [Drop], mood: &SceneMood, cfg: &AppConfig, logical_w: f32, ts: &Transform) {
+fn rain_draw(pm: &mut PixmapMut, drops: &mut [Drop], mood: &SceneMood, cfg: &AppConfig, logical_w: f32, ts: &Transform, steps: f32) {
     if !(cfg.show_weather_effects && mood.rain_amt > 0.05) {
         return;
     }
     let n = ((drops.len() as f32) * mood.rain_amt) as usize;
     let speed = if mood.is_storm { 1.45 } else { 1.0 };
     for d in drops.iter_mut().take(n) {
-        d.x += d.v * 0.04 * speed;
-        d.y += d.v * 0.15 * speed;
+        d.x += d.v * 0.04 * speed * steps;
+        d.y += d.v * 0.15 * speed * steps;
         if d.y > LOGICAL_H + 2.0 {
             d.y = -2.0;
             d.x = (d.x + 17.0) % logical_w.max(1.0);
@@ -456,9 +457,9 @@ fn lamps(pm: &mut PixmapMut, logical_w: f32, ground: f32, lights: f32, ts: &Tran
     }
 }
 
-fn traffic(pm: &mut PixmapMut, bikes: &mut [Mover], cars: &mut [Mover], boats: &mut [Mover], region: &regions::RegionProfile, logical_w: f32, ground: f32, lights: f32, ts: &Transform) {
+fn traffic(pm: &mut PixmapMut, bikes: &mut [Mover], cars: &mut [Mover], boats: &mut [Mover], region: &regions::RegionProfile, logical_w: f32, ground: f32, lights: f32, ts: &Transform, steps: f32) {
     for b in bikes.iter_mut() {
-        b.x = (b.x + b.v * 0.015).fract();
+        b.x = (b.x + b.v * 0.015 * steps).fract();
         let x = b.x * logical_w;
         stroke_lines(pm, &[(x, ground - 1.0), (x + 8.0, ground - 1.0)], 1.0, 40, 40, 44, 255, ts);
         fill_oval(pm, x + 1.5, ground - 1.0, 3.2, 3.2, 30, 30, 34, 255, ts);
@@ -466,7 +467,7 @@ fn traffic(pm: &mut PixmapMut, bikes: &mut [Mover], cars: &mut [Mover], boats: &
     }
     for (i, car) in cars.iter_mut().enumerate() {
         let dir = if i % 2 == 0 { 1.0 } else { -1.0 };
-        car.x = (car.x + dir * car.v * 0.012).rem_euclid(1.0);
+        car.x = (car.x + dir * car.v * 0.012 * steps).rem_euclid(1.0);
         let x = car.x * logical_w;
         let kind = region.road.get(i % region.road.len().max(1)).map(|k| k.0).unwrap_or(VehicleKind::Car);
         let (rw, rh, r, g, b) = match kind {
@@ -481,7 +482,7 @@ fn traffic(pm: &mut PixmapMut, bikes: &mut [Mover], cars: &mut [Mover], boats: &
     }
     if region.water2 != WaterKind::None {
         for boat in boats.iter_mut() {
-            boat.x = (boat.x + boat.v).fract();
+            boat.x = (boat.x + boat.v * steps).fract();
             let x = boat.x * logical_w;
             fill_oval(pm, x, ground - 6.0, 14.0, 4.0, 90, 70, 50, 230, ts);
         }
@@ -611,13 +612,13 @@ fn plane(pm: &mut PixmapMut, cfg: &AppConfig, logical_w: f32, ground: f32, time_
     stroke_lines(pm, &[(x - 1.0, y), (x + 2.0, y - 3.5)], 1.1, 210, 214, 220, 230, ts);
 }
 
-fn birds_draw(pm: &mut PixmapMut, birds: &mut [Mover], mood: &SceneMood, logical_w: f32, time_secs: f64, ts: &Transform) {
+fn birds_draw(pm: &mut PixmapMut, birds: &mut [Mover], mood: &SceneMood, logical_w: f32, time_secs: f64, ts: &Transform, steps: f32) {
     let a = (160.0 * mood.day_k) as u8;
     if a < 8 {
         return;
     }
     for (i, b) in birds.iter_mut().enumerate() {
-        b.x = (b.x + b.v * 0.01).fract();
+        b.x = (b.x + b.v * 0.01 * steps).fract();
         let x = b.x * logical_w;
         let y = 6.0 + b.y * 10.0 + b.kind as f32 + (time_secs as f32 * 1.5 + i as f32).sin() * 1.5;
         let flap = 2.2 + (time_secs as f32 * 6.0 + i as f32).sin() * 1.2;

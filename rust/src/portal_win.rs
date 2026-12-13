@@ -257,6 +257,9 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
             }
             SetFocus(first);
         }
+        // Windows hides the dotted focus cue until a key is pressed. Show it
+        // immediately so keyboard navigation is visible on the dark panel.
+        let _ = SendMessageW(hwnd, 0x0128, 2usize | (1usize << 16), 0);
         crate::host_log::line(&format!("portal: interactive controls n={n}"));
         hwnd
     }
@@ -457,7 +460,14 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             let hdc = wparam as HDC;
             let child = lparam as HWND;
             let title = state.sections.iter().any(|s| s.hwnd == child);
-            SetTextColor(hdc, if title { state.title_color } else { state.text_color });
+            let focused = {
+                #[link(name = "user32")]
+                extern "system" {
+                    fn GetFocus() -> HWND;
+                }
+                GetFocus() == child
+            };
+            SetTextColor(hdc, if title || focused { state.title_color } else { state.text_color });
             SetBkColor(hdc, state.bg_color);
             state.bg_brush as LRESULT
         }

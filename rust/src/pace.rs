@@ -64,6 +64,33 @@ pub fn qpc_to_100ns(counter: i64, freq: i64) -> i64 {
     }
 }
 
+/// How many 30 fps steps the weather should advance.
+/// The first sample is exactly one step, so a single `--frames 1` picture matches
+/// a painter that has not kept state. A later sample follows the wall-clock gap,
+/// clamped so a stall cannot fast-forward the rain across the bar.
+pub fn frame_steps(previous: Option<f64>, now: f64) -> f32 {
+    let Some(previous) = previous else {
+        return 1.0;
+    };
+    if !now.is_finite() || !previous.is_finite() {
+        return 1.0;
+    }
+    let dt = (now - previous).clamp(0.0, 0.1);
+    let steps = (dt * 30.0).clamp(0.0, 3.0);
+    // A steady 30 fps clock stays on exactly one step, so the picture does not drift.
+    if (steps - 1.0).abs() < 0.02 {
+        1.0
+    } else {
+        steps as f32
+    }
+}
+
+/// The conversion that stalled the host: `i64` multiplication saturates, and two
+/// readings a second apart collapse to the same value.
+pub fn saturating_i64_qpc_to_100ns(counter: i64, freq: i64) -> i64 {
+    counter.saturating_mul(10_000_000) / freq.max(1)
+}
+
 /// Relative delay passed to `SetWaitableTimer`, in 100 ns units.
 /// Negative means the deadline already passed. Anything past two periods is a
 /// stale deadline, not a real wait.
@@ -175,7 +202,9 @@ impl ResourceLedger {
 
 #[cfg(test)]
 mod tests {
-    use super::{next_deadline_100ns, present_due, probe_due, qpc_to_100ns, relative_wait_100ns, wait_after_frame_ms, PROBE_INTERVAL_MS};
+    use super::{
+        frame_steps, next_deadline_100ns, present_due, probe_due, qpc_to_100ns, relative_wait_100ns, saturating_i64_qpc_to_100ns, wait_after_frame_ms, PROBE_INTERVAL_MS,
+    };
 
     #[test]
     fn the_next_wait_keeps_a_30_fps_period_after_the_paint() {
@@ -204,6 +233,19 @@ mod tests {
         assert_eq!(relative_wait_100ns(now + period, now, period), period);
         assert_eq!(relative_wait_100ns(now - 1, now, period), 0);
         assert_eq!(relative_wait_100ns(now + period * 10, now, period), period * 2);
+        assert_eq!(frame_steps(None, 40.0), 1.0);
+        assert_eq!(frame_steps(Some(40.0), 40.0 + 1.0 / 30.0), 1.0);
+        assert_eq!(frame_steps(Some(0.0), 5.0), 3.0);
+    }
+
+    #[test]
+    fn a_saturated_i64_multiply_freezes_the_clock() {
+        let freq = 10_000_000i64;
+        let early = 3_000_000_000_000i64;
+        let later = early + freq;
+        assert_eq!(saturating_i64_qpc_to_100ns(early, freq), saturating_i64_qpc_to_100ns(later, freq));
+        assert!(qpc_to_100ns(later, freq) > qpc_to_100ns(early, freq));
+        assert_eq!(qpc_to_100ns(later, freq) - qpc_to_100ns(early, freq), 10_000_000);
     }
 
     #[test]

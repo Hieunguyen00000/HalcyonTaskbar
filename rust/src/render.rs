@@ -64,6 +64,13 @@ pub struct Diorama {
     plane_phase0: Option<f64>,
     /// TAP is behind the icons. Do not punch those columns out of the scene.
     pub present_behind_icons: bool,
+    last_motion: Option<f64>,
+    /// 1.0 at a steady 30 fps. A late frame advances movers by the gap.
+    pub motion_steps: f32,
+    /// Rain and cloud positions on the Windows painter. The first frame is one
+    /// step from the seed, matching `--frames 1`. Later frames keep the state.
+    #[cfg(windows)]
+    weather_motion: gdi_scene::WeatherMotion,
 }
 
 #[derive(Clone, Copy)]
@@ -151,6 +158,10 @@ impl Diorama {
             train_phase0: None,
             plane_phase0: None,
             present_behind_icons: false,
+            last_motion: None,
+            motion_steps: 1.0,
+            #[cfg(windows)]
+            weather_motion: gdi_scene::WeatherMotion::new(),
         }
     }
 
@@ -230,6 +241,8 @@ impl Diorama {
         if width == 0 || height == 0 {
             return;
         }
+        self.motion_steps = crate::pace::frame_steps(self.last_motion, time_secs);
+        self.last_motion = Some(time_secs);
         #[cfg(windows)]
         {
             self.ensure(width, height);

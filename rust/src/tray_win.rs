@@ -3,7 +3,7 @@
 use crate::i18n;
 use crate::tray;
 use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, WPARAM};
-use windows_sys::Win32::UI::Shell::{Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW};
+use windows_sys::Win32::UI::Shell::{Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -22,11 +22,12 @@ pub struct TrayIcon {
     added: bool,
     logged_fail: bool,
     tries: u32,
+    tip: String,
 }
 
 impl TrayIcon {
     pub fn add(hwnd: HWND) -> Self {
-        Self { hwnd, added: false, logged_fail: false, tries: 0 }
+        Self { hwnd, added: false, logged_fail: false, tries: 0, tip: tip_text("F8") }
     }
 
     /// One line for the host log. The tray icon is drawn by Explorer, not as a
@@ -40,15 +41,16 @@ impl TrayIcon {
     }
 
     /// Retry NIM_ADD until it succeeds. Returns a log line only when the result changes.
-    pub fn ensure(&mut self) -> Option<String> {
+    pub fn ensure(&mut self, hotkey: &str) -> Option<String> {
         if self.added {
             return None;
         }
+        self.tip = tip_text(hotkey);
         self.tries += 1;
         if self.tries > 1 && self.tries % 20 != 0 {
             return None;
         }
-        let (ok, err) = unsafe { notify(self.hwnd, NIM_ADD) };
+        let (ok, err) = unsafe { notify(self.hwnd, NIM_ADD, &self.tip) };
         if ok {
             self.added = true;
             return Some(format!("tray NIM_ADD ok=1 err=0 tries={}", self.tries));
@@ -63,7 +65,7 @@ impl TrayIcon {
     /// Explorer restart destroys the icon. The next `ensure` adds it again.
     pub fn reset(&mut self) {
         if self.added {
-            unsafe { notify(self.hwnd, NIM_DELETE) };
+            unsafe { notify(self.hwnd, NIM_DELETE, "") };
         }
         self.added = false;
         self.logged_fail = false;
@@ -179,7 +181,7 @@ unsafe fn fill_menu(menu: windows_sys::Win32::UI::WindowsAndMessaging::HMENU, no
                     continue;
                 }
                 fill_menu(sub, children, built);
-                let label = wide(text);
+                let label = wide(&menu_caption(text));
                 AppendMenuW(menu, MF_POPUP | MF_STRING, sub as usize, label.as_ptr());
                 built.subs.push(sub);
             }
@@ -188,7 +190,7 @@ unsafe fn fill_menu(menu: windows_sys::Win32::UI::WindowsAndMessaging::HMENU, no
 }
 
 unsafe fn append_item(menu: windows_sys::Win32::UI::WindowsAndMessaging::HMENU, built: &mut BuiltMenu, label: &str, action: &str, extra: u32) {
-    let text = wide(label);
+    let text = wide(&menu_caption(label));
     AppendMenuW(menu, MF_STRING | extra, CMD_BASE + built.cmds.len(), text.as_ptr());
     built.cmds.push(action.into());
 }
@@ -196,12 +198,42 @@ unsafe fn append_item(menu: windows_sys::Win32::UI::WindowsAndMessaging::HMENU, 
 impl Drop for TrayIcon {
     fn drop(&mut self) {
         if self.added {
-            unsafe { notify(self.hwnd, NIM_DELETE) };
+            unsafe { notify(self.hwnd, NIM_DELETE, "") };
         }
     }
 }
 
-unsafe fn notify(hwnd: HWND, msg: u32) -> (bool, u32) {
+fn menu_caption(text: &str) -> String {
+    text.replace('&', "&&")
+}
+
+fn tip_text(hotkey: &str) -> String {
+    let display = crate::hotkey::try_parse(hotkey).map(|h| h.display).unwrap_or_else(|| hotkey.to_string());
+    format!("{} ({display})", i18n::APP_NAME)
+}
+
+impl TrayIcon {
+    /// Hover text follows the registered hotkey, not a hardcoded F8.
+    pub fn set_tip(&mut self, hotkey: &str) {
+        let next = tip_text(hotkey);
+        if next == self.tip {
+            return;
+        }
+        self.tip = next;
+        if self.added {
+            unsafe { notify(self.hwnd, NIM_MODIFY, &self.tip) };
+        }
+    }
+
+    pub fn balloon(&self, title: &str, text: &str) {
+        if !self.added {
+            return;
+        }
+        unsafe { balloon(self.hwnd, title, text) };
+    }
+}
+
+unsafe fn notify(hwnd: HWND, msg: u32, tip: &str) -> (bool, u32) {
     let mut data: NOTIFYICONDATAW = std::mem::zeroed();
     data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
     data.hWnd = hwnd;
@@ -210,10 +242,13 @@ unsafe fn notify(hwnd: HWND, msg: u32) -> (bool, u32) {
     // NIM_DELETE only needs the window and the id. Building a fresh icon for
     // every delete or retry was a USER object each time.
     data.uFlags = NIF_MESSAGE;
-    if msg == NIM_ADD {
-        data.uFlags |= NIF_ICON | NIF_TIP;
-        data.hIcon = cached_icon();
-        let tip = wide(&format!("{} ({})", i18n::APP_NAME, "F8"));
+    if msg == NIM_ADD || msg == NIM_MODIFY {
+        data.uFlags |= NIF_TIP;
+        if msg == NIM_ADD {
+            data.uFlags |= NIF_ICON;
+            data.hIcon = cached_icon();
+        }
+        let tip = wide(tip);
         for (i, u) in tip.iter().take(127).enumerate() {
             data.szTip[i] = *u;
         }
@@ -221,6 +256,25 @@ unsafe fn notify(hwnd: HWND, msg: u32) -> (bool, u32) {
     let ok = Shell_NotifyIconW(msg, &data) != 0;
     let err = if ok { 0 } else { GetLastError() };
     (ok, err)
+}
+
+unsafe fn balloon(hwnd: HWND, title: &str, text: &str) {
+    let mut data: NOTIFYICONDATAW = std::mem::zeroed();
+    data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+    data.hWnd = hwnd;
+    data.uID = 1;
+    data.uFlags = NIF_INFO;
+    data.dwInfoFlags = NIIF_INFO;
+    data.Anonymous.uTimeout = 4000;
+    let title = wide(title);
+    let text = wide(text);
+    for (i, u) in title.iter().take(63).enumerate() {
+        data.szInfoTitle[i] = *u;
+    }
+    for (i, u) in text.iter().take(255).enumerate() {
+        data.szInfo[i] = *u;
+    }
+    let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
 }
 
 fn cached_icon() -> windows_sys::Win32::UI::WindowsAndMessaging::HICON {
