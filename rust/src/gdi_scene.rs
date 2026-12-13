@@ -189,7 +189,7 @@ fn paint_near_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood
         draw_train(&g, cfg, mood, lw, ground, time, train_phase0, full, debug_train, cutouts, bar, width, height, span_a, span_b, span_l);
     }
     if cfg.show_airplane {
-        draw_plane(&g, cfg, lw, ground, time, debug_plane, full);
+        draw_plane(&g, cfg, mood, lw, ground, time, debug_plane, full);
     }
     if cfg.show_ambient_details && mood.lights_k > 0.02 {
         draw_lamps_and_windows(&g, mood, lw, lh, ground, time);
@@ -776,22 +776,19 @@ fn draw_train(g: &Graphics, cfg: &AppConfig, mood: &SceneMood, lw: f32, ground: 
     }
 }
 
-fn draw_plane(g: &Graphics, cfg: &AppConfig, lw: f32, ground: f32, time: f64, debug: Option<f64>, full: bool) {
+fn draw_plane(g: &Graphics, cfg: &AppConfig, mood: &SceneMood, lw: f32, ground: f32, time: f64, debug: Option<f64>, full: bool) {
     let period = (cfg.airplane_cycle_minutes as f64 * 60.0).max(1.0);
-    let phase0 = if full { 0.24 } else { 0.0 };
+    // A little into the climb, matching DioramaTransit.DrawFlight.
+    let phase0 = if full { 0.20 + 0.15 * 0.28 } else { 0.0 };
     let p = debug.unwrap_or_else(|| transit::cycle(phase0, time, period));
     let st = transit::plane_evaluate(p, lw);
     if !st.visible {
         return;
     }
-    let path = Path::new();
-    path.poly(&[
-        (st.x - 8.0, ground - st.alt),
-        (st.x + 10.0, ground - st.alt - 1.0),
-        (st.x + 6.0, ground - st.alt + 2.0),
-        (st.x - 4.0, ground - st.alt + 3.0),
-    ]);
-    g.fill_path(Brush::solid(argb(240, 236, 240, 244)), &path);
+    let cy = ground / 0.72 - 2.7 - st.alt - 5.2;
+    let fus = mix_u32(argb(255, 112, 122, 148), argb(255, 240, 242, 248), mood.day_k * if mood.is_rainy { 0.88 } else { 1.0 });
+    g.fill_ellipse(Brush::solid(fus), st.x - 14.0, cy - 3.7, 31.0, 7.4);
+    let _ = time;
 }
 
 fn draw_hud(buf: &mut [u8], width: u32, height: u32, mood: &SceneMood) {
