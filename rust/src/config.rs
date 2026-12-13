@@ -874,16 +874,24 @@ fn opt_f64(obj: &Map<String, Value>, key: &str) -> Result<Option<f64>, String> {
     }
 }
 
+/// C# writes `float` with a short round-trip. Casting the f32 bits to f64
+/// turns 0.78 into 0.7799999713897705. Format as f32 first, then parse that text.
+pub fn json_f32(n: f32) -> Value {
+    if !n.is_finite() {
+        return Value::from(0);
+    }
+    if n.fract() == 0.0 && n.abs() < 1.0e15 {
+        return Value::Number((n as i64).into());
+    }
+    let text = format!("{n}");
+    let parsed = text.parse::<f64>().unwrap_or(n as f64);
+    serde_json::Number::from_f64(parsed).map(Value::Number).unwrap_or(Value::Null)
+}
+
 pub fn to_pretty_json(cfg: &AppConfig) -> String {
     let mut m = Map::new();
     let num_i = |n: i32| Value::Number(n.into());
-    let num_f = |n: f32| {
-        if n.is_finite() && n.fract() == 0.0 && n.abs() < 1.0e15 {
-            Value::Number((n as i64).into())
-        } else {
-            serde_json::Number::from_f64(n as f64).map(Value::Number).unwrap_or(Value::Null)
-        }
-    };
+    let num_f = |n: f32| json_f32(n);
     m.insert("barCount".into(), num_i(cfg.bar_count));
     m.insert("sensitivity".into(), num_f(cfg.sensitivity));
     m.insert("autoGain".into(), Value::Bool(cfg.auto_gain));

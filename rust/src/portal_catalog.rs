@@ -92,6 +92,22 @@ pub fn accessible_name(item: &Spec) -> String {
     }
 }
 
+/// Slider rows that still follow the scene get C#'s " · tự phối" suffix.
+pub fn row_label(item: &Spec, cfg: &AppConfig) -> String {
+    let name = accessible_name(item);
+    let effect = sound_id(item.id);
+    if item.kind == Kind::Slider && item.id != "master" && cfg.sound_auto_mix && !cfg.sound_manual.iter().any(|s| s == effect) {
+        format!("{name}{}", i18n::text("AutoSuffix"))
+    } else {
+        name
+    }
+}
+
+/// A failed register leaves the previous hotkey in charge.
+pub fn active_hotkey<'a>(previous: &'a str, requested: &'a str, register_ok: bool) -> &'a str {
+    if register_ok { requested } else { previous }
+}
+
 pub fn uia_named_controls() -> Vec<(String, &'static str)> {
     specs()
         .iter()
@@ -401,11 +417,33 @@ mod tests {
         assert!(!back.show_train);
         assert_eq!(back.sound_master_volume, 40);
         assert_eq!(back.sound_volumes.get("rain"), Some(&15));
+        let pretty = config::to_pretty_json(&AppConfig::fresh());
+        assert!(pretty.contains("0.78"), "{pretty}");
+        assert!(!pretty.contains("779999"), "{pretty}");
         assert!((back.weather_cycle_random_minutes - 12.5).abs() < 0.01);
         assert!((back.train_crossing_minutes - 1.5).abs() < 0.01);
         let fresh = AppConfig::fresh();
         let again = config::parse_config_str(&config::to_pretty_json(&fresh)).unwrap();
         assert!(persisted_eq(&fresh, &again));
+    }
+
+    #[test]
+    fn a_dragged_slider_is_manual_until_remix() {
+        i18n::set("vi");
+        let mut cfg = AppConfig::fresh();
+        assert!(cfg.sound_auto_mix);
+        apply_slider(&mut cfg, "rain", 40);
+        assert!(cfg.sound_manual.iter().any(|id| id == "rain"), "{:?}", cfg.sound_manual);
+        assert_eq!(cfg.sound_volumes.get("rain"), Some(&40));
+        assert!(!row_label(specs().iter().find(|s| s.id == "rain").unwrap(), &cfg).contains("tự phối"));
+        remix(&mut cfg);
+        assert!(cfg.sound_manual.is_empty());
+        assert!(cfg.sound_auto_mix);
+        assert!(row_label(specs().iter().find(|s| s.id == "rain").unwrap(), &cfg).contains("tự phối"));
+        assert_eq!(active_hotkey("F8", "Ctrl+Alt+F8", false), "F8");
+        assert_eq!(active_hotkey("F8", "Ctrl+Alt+F8", true), "Ctrl+Alt+F8");
+        let back = config::parse_config_str(&config::to_pretty_json(&cfg)).unwrap();
+        assert!(back.sound_manual.is_empty());
     }
 
     #[test]

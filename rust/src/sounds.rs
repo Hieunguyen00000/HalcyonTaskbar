@@ -174,10 +174,12 @@ pub fn effective(cfg: &AppConfig, preset: Option<&BTreeMap<&'static str, i32>>) 
 }
 
 pub fn set_manual(cfg: &mut AppConfig, id: &str, value: i32) {
-    if let Some(slot) = cfg.sound_volumes.get_mut(id) {
-        *slot = value.clamp(0, 100);
+    if !effects::is_known(id) {
+        return;
     }
-    if cfg.sound_auto_mix && effects::is_known(id) && !cfg.sound_manual.iter().any(|s| s == id) {
+    let value = value.clamp(0, 100);
+    cfg.sound_volumes.insert(id.to_string(), value);
+    if cfg.sound_auto_mix && !cfg.sound_manual.iter().any(|s| s == id) {
         cfg.sound_manual.push(id.to_string());
     }
 }

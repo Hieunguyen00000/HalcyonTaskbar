@@ -229,20 +229,44 @@ unsafe fn apply_portal_config(cfg: &AppConfig) {
         return;
     }
     let ctx = &mut *ctx;
-    let hotkey_changed = ctx.cfg.hotkey != cfg.hotkey;
+    let previous_hotkey = ctx.cfg.hotkey.clone();
     let lang_changed = ctx.cfg.language != cfg.language;
     *ctx.cfg = cfg.clone();
     ctx.cfg.retire_audio_engine();
     if lang_changed {
         i18n::set(&ctx.cfg.language);
     }
-    if hotkey_changed {
-        UnregisterHotKey(ctx.host, 1);
-        if let Some(hk) = crate::hotkey::try_parse(&ctx.cfg.hotkey) {
-            RegisterHotKey(ctx.host, 1, hk.modifiers, hk.vk);
+    if ctx.cfg.hotkey != previous_hotkey {
+        if register_hotkey(ctx.host, &ctx.cfg.hotkey, &previous_hotkey) {
+            crate::portal_win::set_hotkey_feedback(true, &ctx.cfg.hotkey);
+        } else {
+            ctx.cfg.hotkey = previous_hotkey.clone();
+            crate::portal_win::set_hotkey_feedback(false, &previous_hotkey);
         }
     }
     invalidate_overlays(ctx.overlays);
+}
+
+fn register_hotkey(host: HWND, requested: &str, previous: &str) -> bool {
+    let Some(hk) = crate::hotkey::try_parse(requested) else {
+        crate::host_log::line(&format!("hotkey: could not parse {requested}"));
+        return false;
+    };
+    unsafe { UnregisterHotKey(host, 1) };
+    let ok = unsafe { RegisterHotKey(host, 1, hk.modifiers, hk.vk) } != 0;
+    if ok {
+        crate::host_log::line(&format!("hotkey: RegisterHotKey({}) ok", hk.display));
+        return true;
+    }
+    let err = unsafe { GetLastError() };
+    crate::host_log::line(&format!("hotkey: RegisterHotKey({}) failed win32={err}", hk.display));
+    if previous != requested {
+        if let Some(prev) = crate::hotkey::try_parse(previous) {
+            let restored = unsafe { RegisterHotKey(host, 1, prev.modifiers, prev.vk) } != 0;
+            crate::host_log::line(&format!("hotkey: kept {} registered={restored}", prev.display));
+        }
+    }
+    false
 }
 
 unsafe fn run_portal_update() {
@@ -419,9 +443,8 @@ unsafe fn message_loop(cfg: &mut AppConfig, mut session: &mut ShellSession, mut 
             PostMessageW(host, taskbar_created, 0, 0);
         }
     }
-    if let Some(hk) = crate::hotkey::try_parse(&cfg.hotkey) {
-        RegisterHotKey(host, 1, hk.modifiers, hk.vk);
-    }
+    unsafe { crate::portal_win::prime_common_controls() };
+    let _ = register_hotkey(host, &cfg.hotkey, &cfg.hotkey);
     let primary = FindWindowW(wide("Shell_TrayWnd").as_ptr(), std::ptr::null());
     let mut pid = 0u32;
     if !primary.is_null() {
@@ -502,7 +525,7 @@ unsafe fn message_loop(cfg: &mut AppConfig, mut session: &mut ShellSession, mut 
         FRAME_CLOCK.store(CLOCK_HIRES, Ordering::Relaxed);
         FRAME_TIMER.store(frame_timer as *mut c_void, Ordering::SeqCst);
         crate::host_log::line(&format!("frame clock: waitable-hires period_ms={period}"));
-        arm_frame_timer(period);
+        schedule_frame(period);
     }
     let timer_count = if frame_timer.is_null() { 0 } else { 1 };
     // SetTimer's WM_TIMER is coalesced onto the 15.6 ms system tick, so a 33 ms
@@ -909,12 +932,11 @@ unsafe fn on_timer(ctx: &mut HostCtx<'_>) {
         ctx.synthetic,
         ctx.tap.attached,
     );
-    let spent = ((unix_now() - started) * 1000.0).round().max(0.0) as u32;
-    let wait = pace::wait_after_frame_ms(delay, spent);
     if FRAME_TIMER.load(Ordering::SeqCst).is_null() {
-        SetTimer(ctx.host, 1, wait, None);
+        let spent = ((unix_now() - started) * 1000.0).round().max(0.0) as u32;
+        SetTimer(ctx.host, 1, pace::wait_after_frame_ms(delay, spent), None);
     } else {
-        arm_frame_timer(wait);
+        schedule_frame(delay);
     }
 }
 
@@ -1557,6 +1579,37 @@ fn frame_clock_label() -> &'static str {
         _ => "unset",
     }
 }
+
+fn schedule_frame(period_ms: u32) {
+    let now = filetime_now();
+    let period = (period_ms.max(8) as i64) * 10_000;
+    let previous = NEXT_FIRE.load(Ordering::SeqCst);
+    let due = pace::next_deadline_100ns(previous, now, period);
+    NEXT_FIRE.store(due, Ordering::SeqCst);
+    arm_absolute(due);
+}
+
+fn filetime_now() -> i64 {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetSystemTimePreciseAsFileTime(time: *mut i64);
+    }
+    let mut ft = 0i64;
+    unsafe { GetSystemTimePreciseAsFileTime(&mut ft) };
+    ft
+}
+
+fn arm_absolute(filetime: i64) {
+    let timer = FRAME_TIMER.load(Ordering::SeqCst);
+    if timer.is_null() {
+        return;
+    }
+    unsafe {
+        SetWaitableTimer(timer, &filetime, 0, None, std::ptr::null(), 0);
+    }
+}
+
+static NEXT_FIRE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 fn arm_frame_timer(delay_ms: u32) {
     let timer = FRAME_TIMER.load(Ordering::SeqCst);

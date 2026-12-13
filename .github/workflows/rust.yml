@@ -141,6 +141,10 @@ jobs:
             $root = [System.Windows.Automation.AutomationElement]::RootElement
             $classCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, "HalcyonRustPortal")
             $win = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $classCond)
+            if (-not $win) {
+              $title = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, "Cài đặt")
+              $win = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $title)
+            }
             if (-not $win) { throw "HalcyonRustPortal is not a top-level UIA window" }
             $expect = Select-String -Path $log -Pattern "uia-expect: " | ForEach-Object { $_.Line }
             if (-not $expect) { throw "settings probe logged no control names" }

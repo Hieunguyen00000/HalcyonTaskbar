@@ -14,9 +14,9 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{BeginPaint, EndPaint, FillRect, GetStockObject, PAINTSTRUCT, DEFAULT_GUI_FONT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetParent, GetWindowLongPtrW, IsDialogMessageW, IsWindow, MessageBoxW, PostMessageW,
-    RegisterClassExW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HMENU, MSG, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOZORDER, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_MOUSEWHEEL, WM_PAINT, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
+    CreateWindowExW, DestroyWindow, GetClientRect, GetParent, GetWindowLongPtrW, IsDialogMessageW, IsWindow, MessageBoxW, PostMessageW, SendMessageW, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_USERDATA, HMENU, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN,
+    WM_MOUSEWHEEL, WM_PAINT, WS_CHILD, WS_TABSTOP, WS_VISIBLE,
 };
 
 const ID_BASE: u16 = 1100;
@@ -43,12 +43,9 @@ const CBS_HASSTRINGS: u32 = 0x0200;
 const BS_AUTOCHECKBOX: u32 = 0x0003;
 const ES_AUTOHSCROLL: u32 = 0x0080;
 const WS_BORDER: u32 = 0x0080_0000;
-const WS_EX_CONTROLPARENT: u32 = 0x0001_0000;
-
 static PORTAL: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static APPLIER: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static UPDATER: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-static ANNOTATION: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
 pub type Applier = unsafe fn(&AppConfig);
 pub type Updater = unsafe fn();
@@ -77,6 +74,7 @@ struct PortalState {
     syncing: bool,
     close_after: bool,
     exit_after: bool,
+    hotkey_note: HWND,
 }
 
 pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
@@ -87,39 +85,12 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
             SetForegroundWindow(existing);
             return existing;
         }
-        ensure_common_controls();
-        ensure_annotation();
-        let class = wide("HalcyonRustPortal");
+        prime_common_controls();
         let instance = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null());
-        let wc = WNDCLASSEXW {
-            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            style: CS_HREDRAW | CS_VREDRAW,
-            lpfnWndProc: Some(proc),
-            cbClsExtra: 0,
-            cbWndExtra: 0,
-            hInstance: instance,
-            hIcon: std::ptr::null_mut(),
-            hCursor: std::ptr::null_mut(),
-            hbrBackground: std::ptr::null_mut(),
-            lpszMenuName: std::ptr::null(),
-            lpszClassName: class.as_ptr(),
-            hIconSm: std::ptr::null_mut(),
-        };
-        let _ = RegisterClassExW(&wc);
-        let hwnd = CreateWindowExW(
-            WS_EX_CONTROLPARENT,
-            class.as_ptr(),
-            wide(&i18n::text("SettingsTitle")).as_ptr(),
-            WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN,
-            80,
-            60,
-            540,
-            720,
-            host,
-            std::ptr::null_mut(),
-            instance,
-            std::ptr::null(),
-        );
+        // A real dialog (#32770) is what the UI Automation proxies attach to.
+        // A custom class left every ComboBox, Button, Edit and trackbar as a Pane
+        // with no patterns. The name service on top of that made it worse.
+        let hwnd = create_dialog(instance, host);
         if hwnd.is_null() {
             return hwnd;
         }
@@ -133,6 +104,7 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
             syncing: true,
             close_after: false,
             exit_after: false,
+            hotkey_note: std::ptr::null_mut(),
         };
         let font = GetStockObject(DEFAULT_GUI_FONT);
         for (index, spec) in portal_catalog::specs().iter().enumerate() {
@@ -140,7 +112,7 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
             if child.is_null() {
                 continue;
             }
-            let name = portal_catalog::accessible_name(spec);
+            let name = portal_catalog::row_label(spec, &state.draft);
             let label = if matches!(spec.kind, Kind::Combo | Kind::Slider | Kind::Number) {
                 let label = CreateWindowExW(
                     0,
@@ -171,11 +143,28 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
                 Kind::Button => "Button",
             };
             if spec.kind != Kind::Number || portal_catalog::number_visible(&state.draft, spec.id) {
-                crate::host_log::line(&format!("uia-expect: {role}|{name}"));
+                let expect = portal_catalog::accessible_name(spec);
+                crate::host_log::line(&format!("uia-expect: {role}|{expect}"));
             }
             state.kids.push(Kid { hwnd: child, label, index });
         }
+        state.hotkey_note = CreateWindowExW(
+            0,
+            wide("STATIC").as_ptr(),
+            wide(&i18n::text("HotkeyActive")).as_ptr(),
+            WS_CHILD | WS_VISIBLE,
+            16,
+            16,
+            220,
+            22,
+            hwnd,
+            std::ptr::null_mut(),
+            instance,
+            std::ptr::null(),
+        );
         state.syncing = false;
+        let _ = SetWindowPos(hwnd, std::ptr::null_mut(), 80, 60, 540, 720, SWP_NOZORDER);
+        set_text(hwnd, &i18n::text("SettingsTitle"));
         place(&mut state, hwnd);
         let n = state.kids.len();
         let boxed = Box::new(state);
@@ -227,6 +216,9 @@ pub unsafe fn filter_dialog(msg: &MSG) -> bool {
         }
         return true;
     }
+    if owned && msg.message == 0x0114 {
+        return false;
+    }
     if owned && msg.message == WM_KEYDOWN && msg.wParam == 0x1B {
         let _ = SendMessageW(portal, WM_CLOSE, 0, 0);
         return true;
@@ -261,7 +253,6 @@ unsafe fn create_child(parent: HWND, instance: windows_sys::Win32::Foundation::H
         return hwnd;
     }
     let _ = SendMessageW(hwnd, WM_SETFONT, font as usize, 1);
-    annotate(hwnd, &name);
     match spec.kind {
         Kind::Combo => fill_combo(hwnd, spec.id, cfg),
         Kind::Check => {
@@ -296,10 +287,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             drop(Box::from_raw(p as *mut PortalState));
         }
-        return DefWindowProcW(hwnd, msg, wparam, lparam);
+        return 1;
     }
     let Some(state) = state_of(hwnd) else {
-        return DefWindowProcW(hwnd, msg, wparam, lparam);
+        return if msg == 0x0110 { 1 } else { 0 };
     };
     match msg {
         WM_COMMAND => {
@@ -356,14 +347,44 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         }
         WM_DPICHANGED => {
             place(state, hwnd);
-            DefWindowProcW(hwnd, msg, wparam, lparam)
+            1
         }
         WM_PAINT => {
             paint_back(hwnd);
-            0
+            1
         }
-        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        // A dialog returns 0 so DefDlgProc can supply the UI Automation proxies.
+        _ => 0,
     }
+}
+
+unsafe fn create_dialog(instance: windows_sys::Win32::Foundation::HINSTANCE, host: HWND) -> HWND {
+    #[repr(C, align(4))]
+    struct Tmpl {
+        style: u32,
+        ex: u32,
+        cdit: u16,
+        x: i16,
+        y: i16,
+        cx: i16,
+        cy: i16,
+        menu: u16,
+        class: u16,
+        title: u16,
+    }
+    let tmpl = Tmpl {
+        style: 0x00CF_0000 | 0x1000_0000 | 0x0200_0000,
+        ex: 0,
+        cdit: 0,
+        x: 0,
+        y: 0,
+        cx: 320,
+        cy: 240,
+        menu: 0,
+        class: 0,
+        title: 0,
+    };
+    windows_sys::Win32::UI::WindowsAndMessaging::CreateDialogIndirectParamW(instance, &tmpl as *const Tmpl as *const windows_sys::Win32::UI::WindowsAndMessaging::DLGTEMPLATE, host, Some(proc), 0)
 }
 
 unsafe fn on_control(state: &mut PortalState, hwnd: HWND, index: usize) {
@@ -389,7 +410,11 @@ unsafe fn on_control(state: &mut PortalState, hwnd: HWND, index: usize) {
         }
         Kind::Slider => {
             let value = SendMessageW(child, TBM_GETPOS, 0, 0) as i32;
+            let before = state.draft.sound_manual.len();
             portal_catalog::apply_slider(&mut state.draft, spec.id, value);
+            if state.draft.sound_manual.len() > before {
+                crate::host_log::line(&format!("portal: manual {}", spec.id));
+            }
         }
         Kind::Number => {
             let text = window_text(child);
@@ -412,7 +437,9 @@ unsafe fn on_control(state: &mut PortalState, hwnd: HWND, index: usize) {
                 }
                 "remix" => {
                     portal_catalog::remix(&mut state.draft);
+                    crate::host_log::line("portal: remix cleared the manual mix");
                     resync(state);
+                    retitle(state, hwnd);
                     publish(&state.draft);
                 }
                 "update" => {
@@ -463,11 +490,41 @@ unsafe fn retitle(state: &PortalState, hwnd: HWND) {
     set_text(hwnd, &i18n::text("SettingsTitle"));
     for kid in &state.kids {
         let Some(spec) = portal_catalog::specs().get(kid.index) else { continue };
-        let name = portal_catalog::accessible_name(spec);
-        annotate(kid.hwnd, &name);
-        if matches!(spec.kind, Kind::Check | Kind::Button) {
-            set_text(kid.hwnd, &name);
+        let name = portal_catalog::row_label(spec, &state.draft);
+        if !kid.label.is_null() {
+            set_text(kid.label, &name);
         }
+        if matches!(spec.kind, Kind::Check | Kind::Button) {
+            set_text(kid.hwnd, &portal_catalog::accessible_name(spec));
+        }
+    }
+    if !state.hotkey_note.is_null() {
+        let key = i18n::text(if hotkey_ok() { "HotkeyActive" } else { "HotkeyTaken" });
+        set_text(state.hotkey_note, &key);
+    }
+}
+
+static HOTKEY_OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+fn hotkey_ok() -> bool {
+    HOTKEY_OK.load(Ordering::SeqCst)
+}
+
+pub fn set_hotkey_feedback(ok: bool, active_id: &str) {
+    HOTKEY_OK.store(ok, Ordering::SeqCst);
+    unsafe {
+        let hwnd = PORTAL.load(Ordering::SeqCst) as HWND;
+        if hwnd.is_null() || IsWindow(hwnd) == 0 {
+            return;
+        }
+        let Some(state) = state_of(hwnd) else { return };
+        state.syncing = true;
+        state.draft.hotkey = active_id.to_string();
+        if let Some(kid) = state.kids.iter().find(|k| portal_catalog::specs().get(k.index).map(|s| s.id) == Some("hotkey")) {
+            let _ = SendMessageW(kid.hwnd, CB_SETCURSEL, portal_catalog::combo_index(&state.draft, "hotkey"), 0);
+        }
+        state.syncing = false;
+        retitle(state, hwnd);
     }
 }
 
@@ -535,7 +592,12 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
         if labeled {
             ShowWindow(kid.label, 5);
             let _ = SetWindowPos(kid.label, std::ptr::null_mut(), 16, y, 180, h, SWP_NOZORDER | SWP_NOACTIVATE);
-            let _ = SetWindowPos(kid.hwnd, std::ptr::null_mut(), 200, y, (client.right - 216).max(80), h, SWP_NOZORDER | SWP_NOACTIVATE);
+            let control_w = if spec.id == "hotkey" { 180 } else { (client.right - 216).max(80) };
+            let _ = SetWindowPos(kid.hwnd, std::ptr::null_mut(), 200, y, control_w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+            if spec.id == "hotkey" && !state.hotkey_note.is_null() {
+                ShowWindow(state.hotkey_note, 5);
+                let _ = SetWindowPos(state.hotkey_note, std::ptr::null_mut(), 390, y, (client.right - 406).max(80), h, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
         } else {
             let _ = SetWindowPos(kid.hwnd, std::ptr::null_mut(), 16, y, (client.right - 32).max(120), h, SWP_NOZORDER | SWP_NOACTIVATE);
         }
@@ -589,7 +651,7 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-unsafe fn ensure_common_controls() {
+pub unsafe fn prime_common_controls() {
     #[repr(C)]
     struct Init {
         size: u32,
@@ -601,45 +663,6 @@ unsafe fn ensure_common_controls() {
     }
     let init = Init { size: std::mem::size_of::<Init>() as u32, icc: 0x00000004 };
     let _ = InitCommonControlsEx(&init);
-}
-
-#[repr(C)]
-struct Guid {
-    d1: u32,
-    d2: u16,
-    d3: u16,
-    d4: [u8; 8],
-}
-
-unsafe fn ensure_annotation() {
-    if !ANNOTATION.load(Ordering::SeqCst).is_null() {
-        return;
-    }
-    #[link(name = "ole32")]
-    extern "system" {
-        fn CoInitializeEx(reserved: *mut c_void, model: u32) -> i32;
-        fn CoCreateInstance(clsid: *const Guid, outer: *mut c_void, ctx: u32, iid: *const Guid, out: *mut *mut c_void) -> i32;
-    }
-    let _ = CoInitializeEx(std::ptr::null_mut(), 2);
-    let clsid = Guid { d1: 0xb5f8350b, d2: 0x0548, d3: 0x48b1, d4: [0xa6, 0xee, 0x88, 0xbd, 0x00, 0xb4, 0xa5, 0xe7] };
-    let iid = Guid { d1: 0x6e26e776, d2: 0x04f0, d3: 0x495d, d4: [0x80, 0xe4, 0x33, 0x30, 0x35, 0x2e, 0x31, 0x69] };
-    let mut obj = std::ptr::null_mut();
-    let hr = CoCreateInstance(&clsid, std::ptr::null_mut(), 1, &iid, &mut obj);
-    if hr >= 0 && !obj.is_null() {
-        ANNOTATION.store(obj, Ordering::SeqCst);
-    }
-}
-
-unsafe fn annotate(hwnd: HWND, name: &str) {
-    let services = ANNOTATION.load(Ordering::SeqCst);
-    if services.is_null() {
-        return;
-    }
-    let vtbl = *(services as *mut *const usize);
-    let set_str: unsafe extern "system" fn(*mut c_void, HWND, u32, u32, *const Guid, *const u16) -> i32 = std::mem::transmute(*vtbl.add(7));
-    let prop = Guid { d1: 0x608d3df8, d2: 0x8128, d3: 0x4aa7, d4: [0xa4, 0x28, 0xf5, 0x5e, 0x49, 0x26, 0x72, 0x91] };
-    let w = wide(name);
-    let _ = set_str(services, hwnd, 0xFFFF_FFFC, 0, &prop, w.as_ptr());
 }
 
 fn autostart_enabled() -> bool {

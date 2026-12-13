@@ -38,6 +38,16 @@ pub fn wait_after_frame_ms(period_ms: u32, spent_ms: u32) -> u32 {
     period_ms.saturating_sub(spent_ms).max(1)
 }
 
+/// Absolute due time in 100 ns units. The anchor is the previous fire, so work
+/// that finishes inside the period does not stretch the gap. A frame that
+/// already ran past the deadline waits 1 ms instead of spinning.
+pub fn next_deadline_100ns(previous: i64, now: i64, period_100ns: i64) -> i64 {
+    let period = period_100ns.max(10_000);
+    let anchor = if previous > 0 && now.saturating_sub(previous) < period.saturating_mul(4) { previous } else { now };
+    let next = anchor.saturating_add(period);
+    if next > now.saturating_add(10_000) { next } else { now.saturating_add(10_000) }
+}
+
 pub fn motion_of(rain: f32, snow: f32, storm: bool, train_visible: bool, plane_visible: bool, ambient: bool, cyclist: bool) -> f32 {
     let mut m: f32 = 0.04;
     if storm || rain > 0.2 || snow > 0.2 {
@@ -134,7 +144,7 @@ impl ResourceLedger {
 
 #[cfg(test)]
 mod tests {
-    use super::{present_due, probe_due, wait_after_frame_ms, PROBE_INTERVAL_MS};
+    use super::{next_deadline_100ns, present_due, probe_due, wait_after_frame_ms, PROBE_INTERVAL_MS};
 
     #[test]
     fn the_next_wait_keeps_a_30_fps_period_after_the_paint() {
@@ -143,6 +153,10 @@ mod tests {
         assert_eq!(wait_after_frame_ms(33, 33), 1);
         assert_eq!(wait_after_frame_ms(33, 80), 1);
         assert_eq!(wait_after_frame_ms(250, 10), 240);
+        let period = 330_000;
+        assert_eq!(next_deadline_100ns(1_000_000, 1_050_000, period), 1_330_000);
+        assert_eq!(next_deadline_100ns(1_000_000, 1_400_000, period), 1_410_000);
+        assert_eq!(next_deadline_100ns(0, 5_000, period), 335_000);
     }
 
     #[test]
