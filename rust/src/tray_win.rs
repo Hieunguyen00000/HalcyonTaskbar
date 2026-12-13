@@ -2,7 +2,7 @@
 
 use crate::i18n;
 use crate::tray;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, WPARAM};
 use windows_sys::Win32::UI::Shell::{Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW, SetForegroundWindow, TrackPopupMenu, IDI_APPLICATION, MF_SEPARATOR, MF_STRING,
@@ -14,25 +14,47 @@ pub const CMD_BASE: usize = 400;
 
 pub struct TrayIcon {
     hwnd: HWND,
+    added: bool,
+    logged_fail: bool,
+    tries: u32,
 }
 
 impl TrayIcon {
     pub fn add(hwnd: HWND) -> Self {
-        unsafe {
-            let mut data: NOTIFYICONDATAW = std::mem::zeroed();
-            data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
-            data.hWnd = hwnd;
-            data.uID = 1;
-            data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
-            data.uCallbackMessage = CALLBACK;
-            data.hIcon = LoadIconW(std::ptr::null_mut(), IDI_APPLICATION);
-            let tip = wide(&format!("{} ({})", i18n::APP_NAME, "F8"));
-            for (i, u) in tip.iter().take(127).enumerate() {
-                data.szTip[i] = *u;
-            }
-            Shell_NotifyIconW(NIM_ADD, &data);
-            Self { hwnd }
+        let mut icon = Self { hwnd, added: false, logged_fail: false, tries: 0 };
+        let _ = icon.ensure();
+        icon
+    }
+
+    /// One line for the host log. The tray icon is drawn by Explorer, not as a
+    /// window owned by this process, so Spy++ will not show a child of the host.
+    pub fn status_line(&self) -> String {
+        if self.added {
+            "tray NIM_ADD succeeded (icon is owned by Explorer, not this process)".into()
+        } else {
+            "tray NIM_ADD failed".into()
         }
+    }
+
+    /// Retry NIM_ADD until it succeeds. Returns a log line only when the result changes.
+    pub fn ensure(&mut self) -> Option<String> {
+        if self.added {
+            return None;
+        }
+        self.tries += 1;
+        if self.tries > 1 && self.tries % 20 != 0 {
+            return None;
+        }
+        let (ok, err) = unsafe { notify(self.hwnd, NIM_ADD) };
+        if ok {
+            self.added = true;
+            return Some(format!("tray NIM_ADD ok=1 err=0 tries={}", self.tries));
+        }
+        if !self.logged_fail {
+            self.logged_fail = true;
+            return Some(format!("tray NIM_ADD ok=0 err={err}"));
+        }
+        None
     }
 
     pub fn on_callback(&self, lparam: LPARAM) -> Option<String> {
@@ -77,14 +99,27 @@ impl TrayIcon {
 
 impl Drop for TrayIcon {
     fn drop(&mut self) {
-        unsafe {
-            let mut data: NOTIFYICONDATAW = std::mem::zeroed();
-            data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
-            data.hWnd = self.hwnd;
-            data.uID = 1;
-            Shell_NotifyIconW(NIM_DELETE, &data);
+        if self.added {
+            unsafe { notify(self.hwnd, NIM_DELETE) };
         }
     }
+}
+
+unsafe fn notify(hwnd: HWND, msg: u32) -> (bool, u32) {
+    let mut data: NOTIFYICONDATAW = std::mem::zeroed();
+    data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+    data.hWnd = hwnd;
+    data.uID = 1;
+    data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    data.uCallbackMessage = CALLBACK;
+    data.hIcon = LoadIconW(std::ptr::null_mut(), IDI_APPLICATION);
+    let tip = wide(&format!("{} ({})", i18n::APP_NAME, "F8"));
+    for (i, u) in tip.iter().take(127).enumerate() {
+        data.szTip[i] = *u;
+    }
+    let ok = Shell_NotifyIconW(msg, &data) != 0;
+    let err = if ok { 0 } else { GetLastError() };
+    (ok, err)
 }
 
 fn wide(s: &str) -> Vec<u16> {

@@ -141,6 +141,10 @@ struct Overlay {
     hwnd: HWND,
     dib: Dib,
     diorama: Diorama,
+    last_hash: u64,
+    last_place: Rect,
+    last_probe_ms: Option<u64>,
+    shown: bool,
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -205,7 +209,7 @@ unsafe fn message_loop(cfg: &mut AppConfig, session: &mut ShellSession, overlays
         WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         class_host.as_ptr(),
         wide(i18n::APP_NAME).as_ptr(),
-        0,
+        WS_POPUP,
         0,
         0,
         0,
@@ -244,7 +248,8 @@ unsafe fn message_loop(cfg: &mut AppConfig, session: &mut ShellSession, overlays
     } else {
         session.note_safe();
     }
-    let tray = TrayIcon::add(host);
+    let mut tray = TrayIcon::add(host);
+    crate::host_log::line(&tray.status_line());
     let mut audio: Option<AudioIo> = None;
     let mut layouts: std::collections::HashMap<u64, crate::layout::LayoutSnapshot> = std::collections::HashMap::new();
     let started = unix_now();
@@ -285,6 +290,10 @@ unsafe fn message_loop(cfg: &mut AppConfig, session: &mut ShellSession, overlays
             }
         }
         if msg.message == WM_TIMER {
+            tap.poll_signals();
+            if let Some(line) = tray.ensure() {
+                crate::host_log::line(&line);
+            }
             if cfg.sound_master_volume > 0 && audio.is_none() && session.gate.overlay_visible {
                 audio = Some(AudioIo::open_loopback_and_render());
             }
@@ -459,16 +468,37 @@ fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, c
                 )
             };
             if !created.is_null() {
-                overlays.push(Overlay { id, hwnd: created, dib: Dib::empty(), diorama: Diorama::new() });
+                overlays.push(Overlay {
+                    id,
+                    hwnd: created,
+                    dib: Dib::empty(),
+                    diorama: Diorama::new(),
+                    last_hash: 0,
+                    last_place: Rect::empty(),
+                    last_probe_ms: None,
+                    shown: false,
+                });
             }
         }
         let Some(slot) = overlays.iter_mut().find(|o| o.id == id) else { continue };
-        let previous = layouts.get(&id);
-        let snap = crate::uia_win::probe(hwnd, previous);
-        let cutouts = snap.items.clone();
-        layouts.insert(id, snap);
+        let now_ms = (unix_now() * 1000.0) as u64;
+        let bounds_changed = layouts.get(&id).map(|p| p.bounds != rect).unwrap_or(true);
+        // UIA FindAll walks Explorer. The C# probe does this about every 400 ms,
+        // on a background thread, not on every paint.
+        if pace::probe_due(now_ms, slot.last_probe_ms, bounds_changed) {
+            let previous = layouts.get(&id);
+            let snap = crate::uia_win::probe(hwnd, previous);
+            layouts.insert(id, snap);
+            slot.last_probe_ms = Some(now_ms);
+        }
+        let cutouts = layouts.get(&id).map(|s| s.items.clone()).unwrap_or_default();
         slot.diorama.render(cfg, &mood, region.id, t, rect.w as u32, rect.h as u32, &cutouts, rect);
         motion = motion.max(pace::motion_of(mood.rain_amt, mood.snow_amt, mood.is_storm, cfg.show_train, cfg.show_airplane, cfg.show_ambient_details, cfg.show_cyclist));
+        let hash = fnv_pixels(slot.diorama.pixels());
+        let place_changed = slot.last_place != rect || !slot.shown;
+        if !pace::present_due(hash != slot.last_hash, place_changed) {
+            continue;
+        }
         unsafe {
             if slot.dib.ensure(rect.w, rect.h) {
                 std::ptr::copy_nonoverlapping(slot.diorama.pixels().as_ptr(), slot.dib.bits, slot.diorama.pixels().len());
@@ -479,8 +509,13 @@ fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, c
                 let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA };
                 UpdateLayeredWindow(slot.hwnd, screen, &dst, &size, slot.dib.mem, &src, 0, &blend, ULW_ALPHA);
                 ReleaseDC(std::ptr::null_mut(), screen);
-                // Insert immediately after the taskbar so icons stay above the scene.
-                SetWindowPos(slot.hwnd, hwnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                if place_changed {
+                    // Insert immediately after the taskbar so icons stay above the scene.
+                    SetWindowPos(slot.hwnd, hwnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                    slot.shown = true;
+                    slot.last_place = rect;
+                }
+                slot.last_hash = hash;
             }
         }
     }
@@ -495,6 +530,17 @@ fn window_rect(hwnd: HWND) -> Rect {
         }
     }
     Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top)
+}
+
+fn fnv_pixels(bytes: &[u8]) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    let mut i = 0;
+    while i < bytes.len() {
+        h ^= bytes[i] as u64;
+        h = h.wrapping_mul(0x100000001b3);
+        i += 16;
+    }
+    h ^ bytes.len() as u64
 }
 
 fn wide(s: &str) -> Vec<u16> {

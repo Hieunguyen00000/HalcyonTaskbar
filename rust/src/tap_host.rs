@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use windows_sys::Win32::Foundation::{CloseHandle, BOOL, HANDLE};
 use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW};
-use windows_sys::Win32::System::Threading::{CreateEventW, CreateMutexW, ResetEvent, SetEvent};
+use windows_sys::Win32::System::Threading::{CreateEventW, CreateMutexW, ResetEvent, SetEvent, WaitForSingleObject};
 
 const COINIT_APARTMENTTHREADED: u32 = 0x2;
 const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x00000800;
@@ -50,6 +50,9 @@ pub struct TapSession {
     thread: Option<JoinHandle<()>>,
     pub attached: bool,
     pub status: String,
+    ready_logged: bool,
+    applied_logged: bool,
+    last_status: String,
 }
 
 impl TapSession {
@@ -67,6 +70,9 @@ impl TapSession {
             thread: None,
             attached: false,
             status: "smoke-detached".into(),
+            ready_logged: true,
+            applied_logged: true,
+            last_status: String::new(),
         }
     }
 
@@ -93,7 +99,42 @@ impl TapSession {
             .spawn(move || diag_thread(explorer_pid, dll, stop_thread))
             .ok();
         let attached = thread.is_some();
-        Self { lease, ready, restore, apply, stop_event, stopped, applied, stop, thread, attached, status: "starting".into() }
+        Self {
+            lease,
+            ready,
+            restore,
+            apply,
+            stop_event,
+            stopped,
+            applied,
+            stop,
+            thread,
+            attached,
+            status: "starting".into(),
+            ready_logged: false,
+            applied_logged: false,
+            last_status: String::new(),
+        }
+    }
+
+    /// Log Ready and Applied once, and any change in tap-status.txt.
+    /// The DLL writes `state=patched`, not `state=applied`. `applied` is the named event.
+    pub fn poll_signals(&mut self) {
+        if !self.ready_logged && signaled(&self.ready) {
+            self.ready_logged = true;
+            self.status = "ready".into();
+            crate::host_log::line("tap ready signaled");
+        }
+        if !self.applied_logged && signaled(&self.applied) {
+            self.applied_logged = true;
+            crate::host_log::line("tap applied signaled");
+        }
+        if let Some(text) = read_tap_status() {
+            if text != self.last_status {
+                self.last_status = text.clone();
+                crate::host_log::line(&format!("tap-status {text}"));
+            }
+        }
     }
 
     pub fn signal_restore(&self) {
@@ -121,6 +162,20 @@ impl Drop for TapSession {
             let _ = t.join();
         }
     }
+}
+
+fn signaled(handle: &OwnedHandle) -> bool {
+    if handle.is_null() {
+        return false;
+    }
+    unsafe { WaitForSingleObject(handle.raw(), 0) == 0 }
+}
+
+fn read_tap_status() -> Option<String> {
+    let path = crate::config::local_config_path().parent()?.join("tap-status.txt");
+    let text = std::fs::read_to_string(path).ok()?;
+    let one = text.replace("\r\n", " ").replace('\n', " ");
+    Some(one.trim().to_string())
 }
 
 fn event(name: &str) -> OwnedHandle {

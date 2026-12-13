@@ -7,6 +7,22 @@
 
 use crate::render::Diorama;
 
+/// Same cadence as the C# `TaskbarLayoutProbe` (about 400 ms), not every frame.
+/// A bounds change probes immediately so a resize is not a frame late.
+pub const PROBE_INTERVAL_MS: u64 = 400;
+
+pub fn probe_due(now_ms: u64, last_ms: Option<u64>, bounds_changed: bool) -> bool {
+    if bounds_changed || last_ms.is_none() {
+        return true;
+    }
+    now_ms.saturating_sub(last_ms.unwrap_or(0)) >= PROBE_INTERVAL_MS
+}
+
+/// `UpdateLayeredWindow` and `SetWindowPos` only when the strip or its place changed.
+pub fn present_due(pixels_changed: bool, place_changed: bool) -> bool {
+    pixels_changed || place_changed
+}
+
 pub fn next_delay_ms(target_fps: u32, motion: f32, paused: bool) -> Option<u32> {
     if paused {
         return None;
@@ -113,5 +129,21 @@ impl ResourceLedger {
             && self.worker_threads <= 4
             && self.weather_snapshots <= 1
             && self.lightning_strikes <= 64
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{present_due, probe_due, PROBE_INTERVAL_MS};
+
+    #[test]
+    fn uia_is_not_every_frame_and_a_still_strip_is_not_presented() {
+        assert!(probe_due(0, None, false));
+        assert!(!probe_due(100, Some(0), false));
+        assert!(probe_due(PROBE_INTERVAL_MS, Some(0), false));
+        assert!(probe_due(10, Some(0), true));
+        assert!(!present_due(false, false));
+        assert!(present_due(true, false));
+        assert!(present_due(false, true));
     }
 }
