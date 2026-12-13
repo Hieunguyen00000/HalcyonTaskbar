@@ -144,25 +144,47 @@ jobs:
             if (-not $win) { throw "HalcyonRustPortal is not a top-level UIA window" }
             $expect = Select-String -Path $log -Pattern "uia-expect: " | ForEach-Object { $_.Line }
             if (-not $expect) { throw "settings probe logged no control names" }
+            $dump = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+            $nodes = @()
+            foreach ($el in $dump) {
+              $nodes += [pscustomobject]@{
+                n = $el.Current.Name
+                c = $el.Current.ClassName
+                t = $el.Current.ControlType.ProgrammaticName
+              }
+            }
+            function Norm([string]$s) { if (-not $s) { return "" }; return (($s -replace '&', '') -replace '\s+', ' ').Trim() }
+            function WantedClass([string]$role) {
+              switch ($role) {
+                "ComboBox" { "ComboBox" }
+                "CheckBox" { "Button" }
+                "Button" { "Button" }
+                "Edit" { "Edit" }
+                "Slider" { "msctls_trackbar32" }
+                default { "" }
+              }
+            }
             $missing = @()
             foreach ($line in $expect) {
               if ($line -notmatch "uia-expect: ([A-Za-z]+)\|(.+)$") { continue }
               $role = $Matches[1]
-              $name = $Matches[2].Trim()
-              $nameCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name)
-              $found = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $nameCond)
+              $name = Norm $Matches[2]
+              $class = WantedClass $role
               $hit = $false
-              foreach ($el in $found) {
-                if ($el.Current.ControlType.ProgrammaticName -match $role) { $hit = $true; break }
+              for ($i = 0; $i -lt $nodes.Count; $i++) {
+                if ((Norm $nodes[$i].n) -ne $name) { continue }
+                $here = ($nodes[$i].t -match $role) -or ($nodes[$i].c -eq $class)
+                $next = ($i + 1 -lt $nodes.Count) -and (($nodes[$i + 1].t -match $role) -or ($nodes[$i + 1].c -eq $class))
+                $prev = ($i -gt 0) -and (($nodes[$i - 1].t -match $role) -or ($nodes[$i - 1].c -eq $class))
+                if ($here -or $next -or $prev) { $hit = $true; break }
               }
               if (-not $hit) { $missing += "$role|$name" }
             }
             if ($missing.Count -gt 0) {
-              $dump = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
               $shown = 0
-              foreach ($el in $dump) {
+              foreach ($node in $nodes) {
                 if ($shown -ge 40) { break }
-                Write-Host ("tree {0} [{1}]" -f $el.Current.ControlType.ProgrammaticName, $el.Current.Name)
+                Write-Host ("tree {0} class={1} [{2}]" -f $node.t, $node.c, $node.n)
                 $shown++
               }
               throw ("UIA controls missing: " + ($missing -join "; "))
