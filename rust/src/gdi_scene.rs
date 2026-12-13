@@ -79,7 +79,7 @@ pub fn render_gdi(d: &mut Diorama, cfg: &AppConfig, mood: &SceneMood, region_id:
     paint_far_gdi(&mut d.pixels, width, height, cfg, mood, time_secs);
     src_over(&d.work, &mut d.pixels);
     step_traffic(&mut d.bikes, &mut d.cars, cfg);
-    paint_near_gdi(&mut d.pixels, width, height, cfg, mood, time_secs, &mut d.train_phase0, d.full_detail, d.debug_train_cycle, d.debug_plane_cycle, cutouts, bar, &mut d.span_a, &mut d.span_b, &mut d.span_l);
+    paint_near_gdi(&mut d.pixels, width, height, cfg, mood, time_secs, &mut d.train_phase0, &mut d.plane_phase0, d.full_detail, d.debug_train_cycle, d.debug_plane_cycle, cutouts, bar, &mut d.span_a, &mut d.span_b, &mut d.span_l);
     // Pin the sampled corner, then let icon cutouts punch it back to transparent.
     stamp_corner(&mut d.pixels, mood.sky_top);
     if cfg.icon_safe_fade && !cutouts.is_empty() {
@@ -177,7 +177,7 @@ fn step_traffic(bikes: &mut [super::Mover], cars: &mut [super::Mover], cfg: &App
     }
 }
 
-fn paint_near_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood: &SceneMood, time: f64, train_phase0: &mut Option<f64>, full: bool, debug_train: Option<f64>, debug_plane: Option<f64>, cutouts: &[Rect], bar: Rect, span_a: &mut Vec<(i32, i32)>, span_b: &mut Vec<(i32, i32)>, span_l: &mut Vec<(f32, f32)>) {
+fn paint_near_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood: &SceneMood, time: f64, train_phase0: &mut Option<f64>, plane_phase0: &mut Option<f64>, full: bool, debug_train: Option<f64>, debug_plane: Option<f64>, cutouts: &[Rect], bar: Rect, span_a: &mut Vec<(i32, i32)>, span_b: &mut Vec<(i32, i32)>, span_l: &mut Vec<(f32, f32)>) {
     let Some(g) = Graphics::from_bgra(buf, width, height) else { return };
     let (scale, lw, lh) = logical(width, height);
     g.scale(scale);
@@ -189,7 +189,7 @@ fn paint_near_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood
         draw_train(&g, cfg, mood, lw, ground, time, train_phase0, full, debug_train, cutouts, bar, width, height, span_a, span_b, span_l);
     }
     if cfg.show_airplane {
-        draw_plane(&g, cfg, mood, lw, ground, time, debug_plane, full);
+        draw_plane(&g, cfg, mood, lw, ground, time, plane_phase0, debug_plane, full);
     }
     if cfg.show_ambient_details && mood.lights_k > 0.02 {
         draw_lamps_and_windows(&g, mood, lw, lh, ground, time);
@@ -735,15 +735,29 @@ fn draw_train(g: &Graphics, cfg: &AppConfig, mood: &SceneMood, lw: f32, ground: 
         g.fill_path(Brush::path_fade(&cone, st.x + train_w, y - 6.0, argb(a, 255, 236, 190), argb(0, 255, 236, 190)), &cone);
     }
     let mut x = st.x;
+    let wa = (140.0 + 80.0 * mood.lights_k.max(if mood.is_rainy { 1.0 } else { 0.0 })) as u8;
+    let win = argb(wa, 255, 210, 120);
     for idx in 0..3 {
         let body = argb(255, 54 + idx * 2, 38, 42);
         g.fill_rect(Brush::solid(body), x, y - 14.0 * s, 38.0 * s, 12.0 * s);
+        g.fill_rect(Brush::solid(argb(255, 34, 24, 28)), x - 0.5 * s, y - 16.0 * s, 39.0 * s, 2.4 * s);
+        for i in [0, 2] {
+            g.fill_rect(Brush::solid(win), x + (5.0 + i as f32 * 11.0) * s, y - 12.0 * s, 6.0 * s, 5.0 * s);
+        }
+        g.fill_rect(Brush::solid(argb(255, 78 + idx * 2, 54, 58)), x + 16.0 * s, y - 12.4 * s, 6.0 * s, 9.6 * s);
         if st.doors > 0.01 {
             g.fill_rect(Brush::solid(argb((235.0 * st.doors) as u8, 255, 226, 160)), x + 16.6 * s, y - 11.8 * s, 4.8 * s * (0.35 + 0.65 * st.doors), 8.8 * s);
         }
         x += 40.0 * s;
     }
+    g.fill_rect(Brush::solid(argb(255, 48, 36, 40)), x + 6.0 * s, y - 13.0 * s, 36.0 * s, 11.0 * s);
+    g.fill_ellipse(Brush::solid(argb(255, 48, 36, 40)), x + 34.0 * s, y - 13.0 * s, 12.0 * s, 11.0 * s);
     g.fill_rect(Brush::solid(argb(255, 62, 42, 44)), x, y - 18.0 * s, 16.0 * s, 16.0 * s);
+    g.fill_rect(Brush::solid(argb(255, 36, 24, 26)), x - s, y - 20.0 * s, 18.0 * s, 3.0 * s);
+    let lwa = (160.0 + 70.0 * mood.lights_k.max(if mood.is_rainy { 1.0 } else { 0.0 })) as u8;
+    g.fill_rect(Brush::solid(argb(lwa, 255, 214, 130)), x + 3.0 * s, y - 16.0 * s, 5.0 * s, 5.0 * s);
+    g.fill_rect(Brush::solid(argb(lwa, 255, 214, 130)), x + 9.0 * s, y - 16.0 * s, 5.0 * s, 5.0 * s);
+    g.fill_ellipse(Brush::solid(argb((180.0 + 75.0 * mood.lights_k) as u8, 255, 236, 180)), x + 46.0 * s, y - 11.0 * s, 4.2 * s, 4.2 * s);
     if full && ((st.alighting > 0.0 && st.alighting < 1.0) || (st.boarding > 0.0 && st.boarding < 1.0)) {
         let shirts = [(214u8, 90u8, 80u8), (70, 130, 200), (232, 180, 60), (96, 170, 120), (170, 100, 190), (236, 236, 232)];
         let n = 6i32;
@@ -776,10 +790,11 @@ fn draw_train(g: &Graphics, cfg: &AppConfig, mood: &SceneMood, lw: f32, ground: 
     }
 }
 
-fn draw_plane(g: &Graphics, cfg: &AppConfig, mood: &SceneMood, lw: f32, ground: f32, time: f64, debug: Option<f64>, full: bool) {
+fn draw_plane(g: &Graphics, cfg: &AppConfig, mood: &SceneMood, lw: f32, ground: f32, time: f64, origin: &mut Option<f64>, debug: Option<f64>, full: bool) {
     let period = (cfg.airplane_cycle_minutes as f64 * 60.0).max(1.0);
-    // A little into the climb, matching DioramaTransit.DrawFlight.
-    let phase0 = if full { 0.20 + 0.15 * 0.28 } else { 0.0 };
+    // DrawFlight stores seed - time/period so the first frame is a little into the climb.
+    let seed = 0.20 + 0.15 * 0.28;
+    let phase0 = if full { *origin.get_or_insert(seed - time / period) } else { 0.0 };
     let p = debug.unwrap_or_else(|| transit::cycle(phase0, time, period));
     let st = transit::plane_evaluate(p, lw);
     if !st.visible {
@@ -1384,8 +1399,13 @@ fn elev_of(t: f32) -> f32 {
 }
 
 fn arc(t: f32, r: f32, lw: f32, ground: f32) -> (f32, f32, f32) {
+    let t = t.clamp(-0.05, 1.05);
     let elev = elev_of(t);
-    let x = lw * (0.03 + 0.94 * t.clamp(0.0, 1.0));
+    // Preview renders with sky-in-gaps and one span covering the bar, so the
+    // orb walks that span with the moon/sun radius as an inset (Diorama.ArcX).
+    let inset = r * 1.2;
+    let len = lw - inset * 2.0;
+    let x = if len > r * 2.0 { inset + t.clamp(0.0, 1.0) * len } else { lw * (0.03 + 0.94 * t.clamp(0.0, 1.0)) };
     let horizon = ground + r * 0.35;
     let top = r + 1.6;
     let y = horizon - elev * (horizon - top);

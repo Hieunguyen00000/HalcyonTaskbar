@@ -60,6 +60,8 @@ pub struct Diorama {
     light_cursor: i64,
     /// C# seeds the train so the first frame is at the platform, then it moves.
     train_phase0: Option<f64>,
+    /// C# seeds the airplane a little into the climb, then it moves.
+    plane_phase0: Option<f64>,
 }
 
 #[derive(Clone, Copy)]
@@ -145,6 +147,7 @@ impl Diorama {
             debug_plane_cycle: None,
             light_cursor: 0,
             train_phase0: None,
+            plane_phase0: None,
         }
     }
 
