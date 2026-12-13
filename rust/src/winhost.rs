@@ -294,7 +294,7 @@ fn smoke_seconds(args: &[String]) -> Option<u64> {
     args.get(i + 1).and_then(|s| s.parse().ok()).or(Some(3))
 }
 
-unsafe fn message_loop(cfg: &mut AppConfig, session: &mut ShellSession, overlays: &mut Vec<Overlay>, cycler: &mut SeasonCycler, smoke: Option<u64>) -> Result<(), String> {
+unsafe fn message_loop(cfg: &mut AppConfig, mut session: &mut ShellSession, mut overlays: &mut Vec<Overlay>, cycler: &mut SeasonCycler, smoke: Option<u64>) -> Result<(), String> {
     let class_host = wide("HalcyonRustHost");
     let class_overlay = wide("HalcyonRustOverlay");
     let instance = GetModuleHandleW(std::ptr::null());
