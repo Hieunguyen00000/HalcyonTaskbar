@@ -1,0 +1,779 @@
+//! Windows scene drawn with GDI+, the same rasterizer the C# app uses.
+//! Coordinates are the 48 px logical space, scaled onto the bar.
+#![cfg(windows)]
+
+use super::{static_key, Diorama};
+use crate::color::Rgba;
+use crate::config::AppConfig;
+use crate::gdi_plus::{self, argb, from_rgba, Brush, Graphics, Path, Pen};
+use crate::layout::{self, Rect};
+use crate::net_random::NetRandom;
+use crate::regions::{self, WaterKind};
+use crate::scene::SceneMood;
+use crate::transit;
+
+struct Win {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+struct Stroke {
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    w: f32,
+    color: Option<u32>,
+}
+struct Accent {
+    path: Path,
+    day: u32,
+    night: u32,
+    glow: bool,
+}
+struct Light {
+    kind: u8,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    color: u32,
+    phase: f32,
+}
+
+const LANTERN: u8 = 1;
+const BEACON: u8 = 2;
+const GLOW: u8 = 3;
+
+struct Built {
+    sil: Path,
+    far: Path,
+    mid: Path,
+    accents: Vec<Accent>,
+    strokes: Vec<Stroke>,
+    windows: Vec<Win>,
+    lights: Vec<Light>,
+    water: Vec<(f32, f32)>,
+    shore: f32,
+    ground: f32,
+}
+
+pub fn render_gdi(d: &mut Diorama, cfg: &AppConfig, mood: &SceneMood, region_id: &str, time_secs: f64, width: u32, height: u32, cutouts: &[Rect], bar: Rect) {
+    let key = static_key(width, height, region_id, mood);
+    let n = d.pixels.len();
+    if d.static_px.len() != n {
+        d.static_px = vec![0; n];
+    }
+    if d.static_key != Some(key) {
+        paint_static_gdi(&mut d.static_px, width, height, cfg, mood, region_id);
+        d.static_key = Some(key);
+        d.static_rebuilds += 1;
+    }
+    d.pixels.copy_from_slice(&d.static_px);
+    paint_dynamic_gdi(&mut d.pixels, width, height, cfg, mood, region_id, time_secs, cutouts, bar, &mut d.train_phase0);
+    if cfg.icon_safe_fade && !cutouts.is_empty() {
+        punch(&mut d.pixels, width, height, cfg, cutouts, bar);
+    }
+    if cfg.show_weather_hud {
+        draw_hud(&mut d.pixels, width, height, mood);
+    }
+}
+
+fn logical(width: u32, height: u32) -> (f32, f32, f32) {
+    let scale = (height as f32 / 48.0).max(0.5);
+    let logical_w = (width as f32 / scale).ceil();
+    (scale, logical_w, 48.0)
+}
+
+fn paint_static_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood: &SceneMood, region_id: &str) {
+    let Some(g) = Graphics::from_bgra(buf, width, height) else { return };
+    let (scale, lw, lh) = logical(width, height);
+    g.scale(scale);
+    let built = build(region_id, lw, lh);
+    draw_sky(&g, mood, lw, lh);
+    draw_celestial(&g, mood, lw, built.ground);
+    draw_built(&g, mood, &built, 0.0);
+    draw_ground(&g, mood, lw, lh, built.ground);
+    let _ = cfg;
+}
+
+fn paint_dynamic_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood: &SceneMood, region_id: &str, time: f64, _cutouts: &[Rect], _bar: Rect, train_phase0: &mut Option<f64>) {
+    let Some(g) = Graphics::from_bgra(buf, width, height) else { return };
+    let (scale, lw, lh) = logical(width, height);
+    g.scale(scale);
+    let ground = lh * 0.72;
+    if cfg.show_weather_effects || mood.cloudiness > 0.2 {
+        draw_clouds(&g, mood, lw, time);
+    }
+    if cfg.show_weather_effects && mood.rain_amt > 0.05 {
+        draw_rain(&g, mood, lw, lh, time);
+    }
+    if cfg.show_weather_effects && mood.snow_amt > 0.05 {
+        draw_snow(&g, mood, lw, lh, time);
+    }
+    if cfg.show_train {
+        draw_train(&g, cfg, mood, lw, lh, ground, time, train_phase0);
+    }
+    if cfg.show_airplane {
+        draw_plane(&g, cfg, lw, ground, time);
+    }
+    let _ = region_id;
+}
+
+fn draw_sky(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32) {
+    let brush = Brush::vertical3(0.0, -1.0, lw.max(1.0), lh + 2.0, from_rgba(mood.sky_top), from_rgba(mood.sky_mid), from_rgba(mood.sky_bot));
+    g.fill_rect(brush, 0.0, 0.0, lw, lh);
+    let ga = (40.0 * (1.0 - mood.day_k) + if mood.is_clear { 70.0 } else { 30.0 } * mood.day_k + 120.0 * mood.warm_k) as u8;
+    if ga > 0 {
+        let cx = (0.03 + 0.94 * mood.sun_t.clamp(0.0, 1.0)) * lw;
+        let brush = Brush::solid(argb(ga, mood.horizon_glow.r, mood.horizon_glow.g, mood.horizon_glow.b));
+        g.fill_ellipse(brush, cx - lw * 0.45, lh * 0.15, lw * 0.9, lh * 1.6);
+    }
+}
+
+fn draw_celestial(g: &Graphics, mood: &SceneMood, lw: f32, ground: f32) {
+    if mood.sun_t > -0.02 && mood.sun_t < 1.02 && !mood.is_storm {
+        let r0 = 48.0 * 0.13;
+        let (cx, cy, elev) = arc(mood.sun_t, r0 * (1.0 + 0.25 * (1.0 - elev_of(mood.sun_t))), lw, ground);
+        let k = smooth(-0.02, 0.05, mood.sun_t) * (1.0 - smooth(0.95, 1.02, mood.sun_t));
+        let hi = smooth(0.05, 0.6, elev);
+        let core = mix_rgb(argb(255, 255, 148, 64), argb(255, 255, 246, 216), hi);
+        let (r, gc, b) = rgb_of(core);
+        g.fill_ellipse(Brush::solid(argb((105.0 * k) as u8, r, gc, b)), cx - r0 * 3.4, cy - r0 * 3.4, r0 * 6.8, r0 * 6.8);
+        g.fill_ellipse(Brush::solid(argb((245.0 * k) as u8, r, gc, b)), cx - r0, cy - r0, r0 * 2.0, r0 * 2.0);
+    }
+    if mood.moon_t > -0.02 && mood.moon_t < 1.02 {
+        let mr = 48.0 * 0.115;
+        let (mx, my, _) = arc(mood.moon_t, mr, lw, ground);
+        let k = smooth(-0.02, 0.06, mood.moon_t) * (1.0 - smooth(0.94, 1.02, mood.moon_t)) * (1.0 - 0.85 * mood.day_k);
+        if k > 0.02 {
+            g.fill_ellipse(Brush::solid(argb((235.0 * k) as u8, 238, 236, 220)), mx - mr, my - mr, mr * 2.0, mr * 2.0);
+        }
+    }
+    if mood.stars_k > 0.05 {
+        let mut rnd = NetRandom::new(5);
+        let n = (28.max(lw as i32 / 40)) as usize;
+        for i in 0..n {
+            let x = rnd.next_double() as f32 * lw;
+            let y = rnd.next_double() as f32 * (48.0 * 0.55);
+            let size = 0.8 + rnd.next_double() as f32 * 1.4;
+            let _ = (rnd.next_double(), rnd.next_double());
+            let a = (mood.stars_k * 180.0 * (1.0 - mood.cloudiness * 0.7)) as u8;
+            if a > 8 {
+                g.fill_ellipse(Brush::solid(argb(a, 230, 236, 255)), x, y, size, size);
+            }
+            let _ = i;
+        }
+    }
+}
+
+fn draw_built(g: &Graphics, mood: &SceneMood, built: &Built, time: f32) {
+    let far = mix_rgba(mood.silhouette, mood.sky_bot, 0.45);
+    g.fill_path(Brush::solid(from_rgba(far)), &built.far);
+    let mid = mix_rgba(mood.silhouette, mood.sky_bot, 0.2);
+    g.fill_path(Brush::solid(from_rgba(mid)), &built.mid);
+    let night = mood.lights_k;
+    for a in &built.accents {
+        let mut c = mix_u32(a.day, a.night, night);
+        if !a.glow {
+            c = mix_u32(c, from_rgba(mood.silhouette), 0.25 * (1.0 - night));
+        }
+        g.fill_path(Brush::solid(c), &a.path);
+    }
+    let sil = mix_u32(from_rgba(mood.silhouette), argb(255, 58, 66, 92), 0.35 * night);
+    g.fill_path(Brush::solid(sil), &built.sil);
+    for s in &built.strokes {
+        let col = s.color.unwrap_or(from_rgba(mood.silhouette));
+        g.draw_line(Pen::new(col, s.w), s.x0, s.y0, s.x1, s.y1);
+    }
+    if night > 0.02 {
+        let win = Brush::solid(argb((210.0 * night) as u8, 255, 208, 126));
+        for (i, w) in built.windows.iter().enumerate() {
+            if (i + 1) % 9 == 0 && (time * 0.7 + i as f32).sin() < -0.6 {
+                continue;
+            }
+            g.fill_rect(Brush::solid(argb((210.0 * night) as u8, 255, 208, 126)), w.x, w.y, w.w, w.h);
+        }
+        drop(win);
+    }
+    for light in &built.lights {
+        if light.kind == LANTERN {
+            let pulse = 0.85 + 0.15 * (time * 2.2 + light.phase).sin();
+            let (r, gc, b) = rgb_of(light.color);
+            g.fill_ellipse(Brush::solid(argb((60.0 * pulse) as u8, r, gc, b)), light.x - 2.6, light.y - 2.2, 5.2, 5.2);
+            g.fill_ellipse(Brush::solid(argb(250, r, gc, b)), light.x - 1.1, light.y - 0.6, 2.2, 2.6);
+        }
+    }
+    draw_water(g, mood, built, time);
+}
+
+fn draw_water(g: &Graphics, mood: &SceneMood, built: &Built, time: f32) {
+    let top = mix_u32(from_rgba(mood.sky_bot), argb(255, 40, 90, 130), 0.45);
+    let bot = mix_u32(from_rgba(mood.ground), argb(255, 20, 50, 80), 0.5);
+    let y0 = built.shore - 0.4;
+    let y1 = built.ground + 0.8;
+    for (x, w) in &built.water {
+        let brush = Brush::vertical(*x, y0 - 0.5, *w, y1 - y0 + 1.0, top, bot);
+        g.fill_rect(brush, *x, y0, *w, y1 - y0);
+        let pen = Pen::new(argb((90.0 - 20.0 * mood.lights_k) as u8, 255, 255, 255), 0.5);
+        let n = (*w / 9.0) as i32;
+        for i in 0..n {
+            let wx = x + ((i as f32 * 37.3 + time * (2.0 + (i % 3) as f32)) % w);
+            let wy = y0 + 1.0 + (i % 3) as f32 * 1.1;
+            g.draw_line(Pen::new(argb((90.0 - 20.0 * mood.lights_k) as u8, 255, 255, 255), 0.5), wx, wy, wx + 2.5, wy);
+        }
+        drop(pen);
+    }
+}
+
+fn draw_ground(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, ground: f32) {
+    let brush = Brush::vertical(0.0, ground - 1.0, lw, lh - ground + 2.0, from_rgba(mood.ground_hi), from_rgba(mood.ground));
+    g.fill_rect(brush, 0.0, ground, lw, lh - ground + 1.0);
+    g.draw_line(Pen::new(argb(160, mood.ground_hi.r, mood.ground_hi.g, mood.ground_hi.b), 1.2), 0.0, lh - 4.5, lw, lh - 4.5);
+}
+
+fn draw_clouds(g: &Graphics, mood: &SceneMood, lw: f32, time: f64) {
+    let col = mix_u32(argb(255, 90, 98, 120), argb(255, 242, 246, 250), mood.day_k);
+    let (r, gc, b) = rgb_of(col);
+    for i in 0..5 {
+        let mut rnd = NetRandom::new(i * 97 + lw as i32);
+        let mut x = rnd.next_double() as f32 * lw;
+        let y = if i < 5 { -2.0 } else { 1.0 };
+        let w = 90.0 + rnd.next_double() as f32 * 140.0;
+        let h = 14.0 + rnd.next_double() as f32 * 10.0;
+        let speed = 0.08 + rnd.next_double() as f32 * 0.08;
+        x = (x + speed * time as f32 * 30.0).rem_euclid(lw + w) - w;
+        let a = (70.0 * (0.55 + mood.cloudiness)).clamp(0.0, 120.0) as u8;
+        let brush_c = argb(a, r, gc, b);
+        g.fill_ellipse(Brush::solid(brush_c), x, y + h * 0.25, w * 0.55, h * 0.7);
+        g.fill_ellipse(Brush::solid(brush_c), x + w * 0.28, y, w * 0.5, h * 0.75);
+        g.fill_ellipse(Brush::solid(brush_c), x + w * 0.48, y + h * 0.22, w * 0.5, h * 0.7);
+    }
+}
+
+fn draw_rain(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, time: f64) {
+    let mut rnd = NetRandom::new(5);
+    // Consume the snow allocations that precede rain in DioramaRenderer.InitActors.
+    let far_n = 90.max(lw as i32 / 8);
+    let mid_n = 50.max(lw as i32 / 16);
+    let near_n = 28.max(lw as i32 / 30);
+    for _ in 0..far_n {
+        skip_flake(&mut rnd, 0);
+    }
+    for _ in 0..mid_n {
+        skip_flake(&mut rnd, 1);
+    }
+    for _ in 0..near_n {
+        skip_flake(&mut rnd, 2);
+    }
+    let speed = if mood.is_storm { 1.45 } else { 1.0 };
+    for near in [false, true] {
+        let n = if near { 50 } else { 70 };
+        for _i in 0..n {
+            let mut x = rnd.next_double() as f32 * lw;
+            let mut y = rnd.next_double() as f32 * lh;
+            let vx = if near { 1.15 } else { 0.7 };
+            let vy = if near { 5.0 + rnd.next_double() as f32 * 1.6 } else { 3.2 };
+            let len = if near { 7.5 + rnd.next_double() as f32 * 4.0 } else { 5.0 };
+            let alpha = if near { 0.5 + rnd.next_double() as f32 * 0.4 } else { 0.35 };
+            y += vy * speed * (time as f32).min(2.0);
+            x += vx * speed * (time as f32).min(2.0);
+            let a = (alpha * if near { 200.0 } else { 110.0 } * (0.7 + mood.rain_amt * 0.4)).clamp(0.0, 200.0) as u8;
+            let pen = Pen::new(argb(a, if near { 210 } else { 180 }, if near { 228 } else { 206 }, 245), if near { 1.35 } else { 1.0 });
+            g.draw_line(pen, x % lw, y % (lh + 4.0), (x % lw) + vx * 0.9, (y % (lh + 4.0)) + len);
+        }
+    }
+}
+
+fn skip_flake(rnd: &mut NetRandom, layer: i32) {
+    let _y = rnd.next_double();
+    let _x = rnd.next_double();
+    let _vy = rnd.next_double();
+    let _ph = rnd.next_double();
+    let _fr = rnd.next_double();
+    let _sw = rnd.next_double();
+    let _sz = rnd.next_double();
+    let _al = rnd.next_double();
+    if layer >= 2 {
+        let _gl = rnd.next_double();
+    }
+}
+
+fn draw_snow(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, time: f64) {
+    let n = (90.max(lw as i32 / 8) as f32 * mood.snow_amt) as i32;
+    let mut rnd = NetRandom::new(11 + lw as i32);
+    for i in 0..n {
+        let x = (rnd.next_double() as f32 * lw + time as f32 * 8.0) % lw;
+        let y = (rnd.next_double() as f32 * lh + time as f32 * 12.0) % lh;
+        let s = 1.2 + (i % 3) as f32 * 0.4;
+        g.fill_ellipse(Brush::solid(argb((180.0 * mood.snow_amt) as u8, 246, 249, 255)), x, y, s, s);
+    }
+}
+
+fn draw_train(g: &Graphics, cfg: &AppConfig, mood: &SceneMood, lw: f32, lh: f32, ground: f32, time: f64, origin: &mut Option<f64>) {
+    let period = (cfg.train_crossing_minutes as f64 * 60.0).max(1.0);
+    let seed = transit::train_stop_start() + 0.25 * 0.06;
+    let phase0 = *origin.get_or_insert(seed - time / period);
+    let p = transit::cycle(phase0, time, period);
+    let train_w = 176.0 * 0.8;
+    let stop_left = (lw - train_w) * 0.5;
+    let st = transit::train_evaluate(p, lw, train_w, stop_left.max(0.0));
+    let rail_y = lh - 48.0_f32.max(48.0 * 0.20).max(7.0);
+    let y = rail_y - 1.2;
+    let plat_l = (lw * 0.5 - 84.0).max(0.0);
+    let plat_r = (plat_l + 168.0).min(lw);
+    let concrete = mix_u32(argb(255, 54, 58, 74), argb(255, 150, 150, 148), mood.day_k);
+    g.fill_rect(Brush::solid(concrete), plat_l, y - 0.8, plat_r - plat_l, 3.7);
+    g.fill_rect(Brush::solid(argb(210, 232, 196, 70)), plat_l, y - 0.8, plat_r - plat_l, 0.9);
+    if !st.visible {
+        return;
+    }
+    let scale = 0.8_f32;
+    let mut x = st.x;
+    for idx in 0..3 {
+        let body = argb(255, 54 + idx * 2, 38, 42);
+        g.fill_rect(Brush::solid(body), x, y - 14.0 * scale, 38.0 * scale, 12.0 * scale);
+        g.fill_rect(Brush::solid(argb(255, 34, 24, 28)), x - 0.5 * scale, y - 16.0 * scale, 39.0 * scale, 2.4 * scale);
+        let wa = (140.0 + 80.0 * mood.lights_k) as u8;
+        g.fill_rect(Brush::solid(argb(wa, 255, 210, 120)), x + 5.0 * scale, y - 12.0 * scale, 6.0 * scale, 5.0 * scale);
+        g.fill_rect(Brush::solid(argb(wa, 255, 210, 120)), x + 27.0 * scale, y - 12.0 * scale, 6.0 * scale, 5.0 * scale);
+        if st.doors > 0.01 {
+            g.fill_rect(Brush::solid(argb((235.0 * st.doors) as u8, 255, 226, 160)), x + 16.6 * scale, y - 11.8 * scale, 4.8 * scale * (0.35 + 0.65 * st.doors), 8.8 * scale);
+        }
+        x += 40.0 * scale;
+    }
+    g.fill_rect(Brush::solid(argb(255, 48, 36, 40)), x + 6.0 * scale, y - 13.0 * scale, 36.0 * scale, 11.0 * scale);
+    g.fill_ellipse(Brush::solid(argb(255, 48, 36, 40)), x + 34.0 * scale, y - 13.0 * scale, 12.0 * scale, 11.0 * scale);
+    g.fill_rect(Brush::solid(argb(255, 62, 42, 44)), x, y - 18.0 * scale, 16.0 * scale, 16.0 * scale);
+    g.fill_rect(Brush::solid(argb(255, 36, 24, 26)), x - scale, y - 20.0 * scale, 18.0 * scale, 3.0 * scale);
+    let shirts = [(214, 90, 80), (70, 130, 200), (232, 180, 60), (96, 170, 120), (170, 100, 190), (236, 236, 232)];
+    if st.alighting > 0.0 && st.alighting < 1.0 || st.boarding > 0.0 && st.boarding < 1.0 {
+        for k in 0..6 {
+            let (r, gc, b) = shirts[k % shirts.len()];
+            let t = 0.45 + 0.55 * mood.day_k;
+            let rr = (30.0 + (r as f32 - 30.0) * t) as u8;
+            let gg = (34.0 + (gc as f32 - 34.0) * t) as u8;
+            let bb = (48.0 + (b as f32 - 48.0) * t) as u8;
+            let px = st.x + 20.0 + k as f32 * 14.0;
+            g.fill_rect(Brush::solid(argb(255, rr, gg, bb)), px, y - 6.0, 1.9, 3.1);
+        }
+    }
+}
+
+fn draw_plane(g: &Graphics, cfg: &AppConfig, lw: f32, ground: f32, time: f64) {
+    let period = (cfg.airplane_cycle_minutes as f64 * 60.0).max(1.0);
+    let p = transit::cycle(0.24, time, period);
+    let st = transit::plane_evaluate(p, lw);
+    if !st.visible {
+        return;
+    }
+    let path = Path::new();
+    path.poly(&[
+        (st.x - 8.0, ground - st.alt),
+        (st.x + 10.0, ground - st.alt - 1.0),
+        (st.x + 6.0, ground - st.alt + 2.0),
+        (st.x - 4.0, ground - st.alt + 3.0),
+    ]);
+    g.fill_path(Brush::solid(argb(240, 236, 240, 244)), &path);
+}
+
+fn draw_hud(buf: &mut [u8], width: u32, height: u32, mood: &SceneMood) {
+    let Some(g) = Graphics::from_bgra(buf, width, height) else { return };
+    let scale = (height as f32 / 48.0).max(0.5);
+    g.scale(scale);
+    let text = format!("{} {}", mood.temperature_text, mood.condition);
+    g.draw_string(&text, 11.0, 8.0, 6.0, argb(120, 0, 0, 0));
+    g.draw_string(&text, 11.0, 8.0, 5.0, argb(250, 248, 250, 255));
+}
+
+fn punch(px: &mut [u8], w: u32, h: u32, cfg: &AppConfig, cutouts: &[Rect], bar: Rect) {
+    let scale = h as f32 / 48.0;
+    let pad = if cfg.show_icon_padding { (2.0 * scale).round().max(2.0) as i32 } else { 0 };
+    let feather = if cfg.show_icon_padding { (6.0 * scale).round().max(4.0) as i32 } else { (1.5 * scale).round().max(1.0) as i32 };
+    let vis = layout::column_visibility(cutouts, bar, w as i32, pad, feather);
+    for x in 0..w as usize {
+        let v = vis.get(x).copied().unwrap_or(1.0);
+        if v >= 0.999 {
+            continue;
+        }
+        for y in 0..h as usize {
+            let i = (y * w as usize + x) * 4;
+            for c in 0..4 {
+                px[i + c] = (px[i + c] as f32 * v) as u8;
+            }
+        }
+    }
+}
+
+fn build(region_id: &str, lw: f32, lh: f32) -> Built {
+    let region = regions::get(region_id);
+    let ground = lh * 0.72;
+    let shore = if region.water2 != WaterKind::None { ground - 3.6 } else { ground };
+    let sil = Path::new();
+    let far = Path::new();
+    let mid = Path::new();
+    let mut accents = Vec::new();
+    let mut strokes = Vec::new();
+    let mut windows = Vec::new();
+    let mut lights = Vec::new();
+    let mut water = Vec::new();
+    let mut rnd = NetRandom::new(4242 + lw as i32);
+    fill_skyline(&mid, &far, &mut windows, &mut rnd, region.filler, lw, shore, lh);
+    if region.water2 == WaterKind::River || region.water2 == WaterKind::Sea {
+        water.push((0.0, lw));
+    }
+    place_landmarks(region, lw, ground, &sil, &far, &mut accents, &mut strokes, &mut windows, &mut lights, &mut water);
+    Built { sil, far, mid, accents, strokes, windows, lights, water, shore, ground }
+}
+
+fn fill_skyline(mid: &Path, far: &Path, windows: &mut Vec<Win>, rnd: &mut NetRandom, filler: &str, lw: f32, b: f32, lh: f32) {
+    let mut x = -4.0_f32;
+    match filler {
+        "metro" => {
+            while x < lw {
+                let bw = 5.0 + rnd.next_double() as f32 * 8.0;
+                let bh = 5.0 + (rnd.next_double() as f32).powf(1.6) * 13.0;
+                mid.rect(x, b - bh, bw, bh + 1.0);
+                if rnd.next_double() < 0.25 {
+                    mid.rect(x + bw * 0.4, b - bh - 2.0, 0.7, 2.0);
+                }
+                add_windows(windows, rnd, x, b - bh, bw, bh, 2.2, 0.45);
+                x += bw + 0.8 + rnd.next_double() as f32 * 2.5;
+            }
+        }
+        "oldquarter" => {
+            while x < lw {
+                if rnd.next_double() < 0.22 {
+                    let th = 6.0 + rnd.next_double() as f32 * 4.0;
+                    mid.ellipse(x, b - th, th * 1.1, th);
+                    mid.rect(x + th * 0.5, b - 2.0, 0.9, 3.0);
+                    x += th * 1.1 + 1.0;
+                    continue;
+                }
+                let bw = 3.0 + rnd.next_double() as f32 * 2.5;
+                let bh = 5.0 + rnd.next_double() as f32 * 5.0;
+                mid.rect(x, b - bh, bw, bh + 1.0);
+                mid.poly(&[(x - 0.3, b - bh), (x + bw / 2.0, b - bh - 1.4), (x + bw + 0.3, b - bh)]);
+                add_windows(windows, rnd, x, b - bh, bw, bh, 2.2, 0.5);
+                x += bw + 0.5;
+            }
+        }
+        "haussmann" => {
+            while x < lw {
+                let bw = 8.0 + rnd.next_double() as f32 * 6.0;
+                let bh = 6.0 + rnd.next_double() as f32 * 3.0;
+                mid.rect(x, b - bh, bw, bh + 1.0);
+                mid.poly(&[(x, b - bh), (x + 1.2, b - bh - 2.6), (x + bw - 1.2, b - bh - 2.6), (x + bw, b - bh)]);
+                add_windows(windows, rnd, x, b - bh, bw, bh, 2.0, 0.6);
+                x += bw + 0.4;
+            }
+        }
+        "tokyo" => {
+            while x < lw {
+                if rnd.next_double() < 0.2 {
+                    let th = 5.0 + rnd.next_double() as f32 * 3.0;
+                    mid.ellipse(x, b - th - 1.5, th * 1.3, th);
+                    mid.rect(x + th * 0.6, b - 2.5, 0.9, 3.5);
+                    x += th * 1.3 + 1.0;
+                    continue;
+                }
+                let bw = 4.0 + rnd.next_double() as f32 * 7.0;
+                let bh = 4.0 + (rnd.next_double() as f32).powf(1.4) * 10.0;
+                mid.rect(x, b - bh, bw, bh + 1.0);
+                add_windows(windows, rnd, x, b - bh, bw, bh, 2.0, 0.5);
+                x += bw + 0.6 + rnd.next_double() as f32 * 1.5;
+            }
+        }
+        "harbour" | "coast" | "hoian" | "manhattan" => {
+            while x < lw {
+                let bw = 4.0 + rnd.next_double() as f32 * 6.0;
+                let bh = 4.0 + (rnd.next_double() as f32).powf(1.5) * 11.0;
+                mid.rect(x, b - bh, bw, bh + 1.0);
+                add_windows(windows, rnd, x, b - bh, bw, bh, 2.1, 0.5);
+                x += bw + 0.8 + rnd.next_double() as f32 * 3.0;
+            }
+        }
+        _ => {
+            far.start();
+            far.line(0.0, lh, 0.0, b + 1.0);
+            let mut cx = 0.0;
+            let mut prev = (0.0_f32, b + 1.0);
+            while cx < lw {
+                let span = 70.0 + rnd.next_double() as f32 * 120.0;
+                let peak = (cx + span * 0.5).min(lw);
+                let py = b - (4.0 + rnd.next_double() as f32 * 8.0);
+                far.line(prev.0, prev.1, peak, py);
+                prev = (peak, py);
+                cx += span;
+            }
+            far.line(prev.0, prev.1, lw, b + 1.0);
+            far.line(lw, b + 1.0, lw, lh);
+            far.close();
+            let _ = x;
+        }
+    }
+}
+
+fn add_windows(windows: &mut Vec<Win>, rnd: &mut NetRandom, x: f32, y: f32, w: f32, h: f32, cell: f32, density: f64) {
+    let mut yy = y + 1.2;
+    while yy < y + h - 1.2 {
+        let mut xx = x + 1.0;
+        while xx < x + w - 1.4 {
+            if rnd.next_double() < density {
+                windows.push(Win { x: xx, y: yy, w: 0.9, h: 1.0 });
+            }
+            xx += cell * 0.9;
+        }
+        yy += cell;
+    }
+}
+
+fn place_landmarks(region: &regions::RegionProfile, lw: f32, ground: f32, sil: &Path, far: &Path, accents: &mut Vec<Accent>, strokes: &mut Vec<Stroke>, windows: &mut Vec<Win>, lights: &mut Vec<Light>, water: &mut Vec<(f32, f32)>) {
+    let b = ground + 0.6;
+    let widths: Vec<f32> = region.landmarks.iter().map(|id| landmark_width(id)).collect();
+    let total: f32 = widths.iter().sum();
+    let slack = (lw - total).max(0.0);
+    let gap = slack / (widths.len().max(1) as f32 + 1.0);
+    let mut x = gap;
+    for (id, width) in region.landmarks.iter().zip(widths) {
+        landmark(id, x, width, b, region.water2, sil, far, accents, strokes, windows, lights, water);
+        x += width + gap;
+    }
+}
+
+fn landmark_width(id: &str) -> f32 {
+    match id {
+        "landmark81" => 15.0,
+        "bitexco" => 13.0,
+        "notredame-sg" => 21.0,
+        "baSonBridge" => 66.0,
+        "turtle-tower" => 30.0,
+        "longbien" => 86.0,
+        "one-pillar" => 17.0,
+        "thehuc" => 30.0,
+        "fuji" => 112.0,
+        "tokyo-tower" => 19.0,
+        "torii" => 17.0,
+        "sakura" => 34.0,
+        "eiffel" => 25.0,
+        "arc-triomphe" => 22.0,
+        "dome" => 22.0,
+        "opera-house" => 40.0,
+        "harbour-bridge" => 84.0,
+        "sydney-tower" => 14.0,
+        "dragon-bridge" => 92.0,
+        "golden-bridge" => 58.0,
+        "hoian-lanterns" => 46.0,
+        _ => 20.0,
+    }
+}
+
+fn landmark(id: &str, x: f32, lw: f32, b: f32, water: WaterKind, sil: &Path, far: &Path, accents: &mut Vec<Accent>, strokes: &mut Vec<Stroke>, windows: &mut Vec<Win>, lights: &mut Vec<Light>, water_segs: &mut Vec<(f32, f32)>) {
+    let c = x + lw / 2.0;
+    match id {
+        "landmark81" => {
+            sil.poly(&[
+                (x + 1.0, b),
+                (x + 1.0, b - 17.0),
+                (x + 2.6, b - 17.0),
+                (x + 2.6, b - 22.5),
+                (x + 4.4, b - 22.5),
+                (x + 4.4, b - 26.5),
+                (c - 1.6, b - 26.5),
+                (c, b - 33.5),
+                (c + 1.6, b - 26.5),
+                (x + lw - 4.4, b - 25.0),
+                (x + lw - 1.0, b - 15.0),
+                (x + lw - 1.0, b),
+            ]);
+        }
+        "bitexco" => {
+            sil.poly(&[(x + 3.0, b), (x + 2.5, b - 12.0), (x + 3.2, b - 20.0), (x + 5.0, b - 25.5), (x + 9.0, b - 23.0), (x + 9.6, b - 12.0), (x + 9.2, b)]);
+            sil.ellipse(x + 6.8, b - 19.2, 6.2, 1.7);
+        }
+        "notredame-sg" => {
+            let path = Path::new();
+            path.rect(x + 4.0, b - 9.0, 13.0, 9.0);
+            path.poly(&[(x + 4.0, b - 9.0), (x + 10.5, b - 13.0), (x + 17.0, b - 9.0)]);
+            path.rect(x + 2.0, b - 15.0, 4.2, 15.0);
+            path.rect(x + 14.8, b - 15.0, 4.2, 15.0);
+            accents.push(Accent { path, day: argb(255, 168, 82, 62), night: argb(255, 70, 40, 40), glow: false });
+        }
+        "baSonBridge" | "longbien" => {
+            let deck = b - 3.5;
+            sil.rect(x, deck, lw, 1.3);
+            let spans = 4;
+            let sw = lw / spans as f32;
+            for i in 0..spans {
+                let sx = x + i as f32 * sw;
+                for k in 0..10 {
+                    let t0 = k as f32 / 10.0;
+                    let t1 = (k + 1) as f32 / 10.0;
+                    let y0 = deck - (t0 * std::f32::consts::PI).sin() * 7.5;
+                    let y1 = deck - (t1 * std::f32::consts::PI).sin() * 7.5;
+                    strokes.push(Stroke { x0: sx + t0 * sw, y0, x1: sx + t1 * sw, y1, w: 1.1, color: None });
+                }
+            }
+        }
+        "turtle-tower" => {
+            if water == WaterKind::Lake {
+                water_segs.push((x - 22.0, lw + 44.0));
+            }
+            let path = Path::new();
+            path.rect(c - 3.2, b - 7.0, 6.4, 4.2);
+            path.rect(c - 2.4, b - 9.8, 4.8, 2.9);
+            path.rect(c - 1.6, b - 12.2, 3.2, 2.5);
+            accents.push(Accent { path, day: argb(255, 196, 180, 150), night: argb(255, 70, 66, 70), glow: true });
+            sil.poly(&[(c - 2.2, b - 12.1), (c, b - 14.2), (c + 2.2, b - 12.1)]);
+        }
+        "eiffel" => {
+            let path = Path::new();
+            path.poly(&[
+                (x, b),
+                (c - 6.0, b - 7.5),
+                (c - 2.4, b - 16.0),
+                (c - 1.0, b - 25.0),
+                (c, b - 31.5),
+                (c + 1.0, b - 25.0),
+                (c + 2.4, b - 16.0),
+                (c + 6.0, b - 7.5),
+                (x + lw, b),
+            ]);
+            accents.push(Accent { path, day: argb(255, 92, 76, 64), night: argb(255, 150, 112, 60), glow: true });
+        }
+        "arc-triomphe" => {
+            let path = Path::new();
+            path.rect(x + 2.0, b - 14.0, lw - 4.0, 14.0);
+            accents.push(Accent { path, day: argb(255, 196, 184, 160), night: argb(255, 84, 80, 84), glow: true });
+        }
+        "fuji" => {
+            let top = b - 24.0;
+            far.start();
+            far.bezier(&[(x, b), (x + lw * 0.22, b - 5.0), (x + lw * 0.36, top + 4.0), (x + lw * 0.44, top)]);
+            far.line(x + lw * 0.44, top, x + lw * 0.56, top);
+            far.bezier(&[(x + lw * 0.56, top), (x + lw * 0.64, top + 4.0), (x + lw * 0.78, b - 5.0), (x + lw, b)]);
+            far.close();
+        }
+        "tokyo-tower" | "sydney-tower" | "empire-state" => {
+            let path = Path::new();
+            path.poly(&[(x + 1.0, b), (c, b - 30.0), (x + lw - 1.0, b)]);
+            accents.push(Accent { path, day: argb(255, 232, 92, 44), night: argb(255, 255, 140, 60), glow: true });
+        }
+        "torii" => {
+            let path = Path::new();
+            path.rect(x + 3.0, b - 11.5, 1.7, 11.5);
+            path.rect(x + lw - 4.7, b - 11.5, 1.7, 11.5);
+            path.rect(x + 0.8, b - 12.6, lw - 1.6, 1.2);
+            accents.push(Accent { path, day: argb(255, 214, 52, 40), night: argb(255, 120, 32, 30), glow: false });
+        }
+        "sakura" => {
+            let path = Path::new();
+            for i in 0..3 {
+                let tx = x + 5.0 + i as f32 * 11.0;
+                let th = 9.0 + (i % 2) as f32 * 3.0;
+                path.ellipse(tx - 5.0, b - th - 2.0, 7.0, 5.5);
+                path.ellipse(tx - 1.5, b - th - 3.0, 7.0, 6.0);
+            }
+            accents.push(Accent { path, day: argb(255, 246, 172, 200), night: argb(255, 132, 84, 112), glow: false });
+        }
+        "opera-house" => {
+            let path = Path::new();
+            path.bezier(&[(x + 2.0, b - 2.6), (x + 4.0, b - 14.0), (x + 8.0, b - 16.0), (x + 10.0, b - 18.0)]);
+            path.ellipse(x + 8.0, b - 16.0, 14.0, 10.0);
+            path.ellipse(x + 20.0, b - 14.0, 14.0, 10.0);
+            accents.push(Accent { path, day: argb(255, 244, 242, 238), night: argb(255, 188, 196, 224), glow: true });
+        }
+        "harbour-bridge" | "brooklyn-bridge" => {
+            let deck = b - 7.0;
+            strokes.push(Stroke { x0: x, y0: deck, x1: x + lw, y1: deck, w: 1.5, color: None });
+            let left = x + 6.0;
+            let right = x + lw - 6.0;
+            let apex = b - 22.0;
+            for i in 0..16 {
+                let t0 = i as f32 / 16.0;
+                let t1 = (i + 1) as f32 / 16.0;
+                let y0 = deck - (deck - apex) * (1.0 - (2.0 * t0 - 1.0).powi(2));
+                let y1 = deck - (deck - apex) * (1.0 - (2.0 * t1 - 1.0).powi(2));
+                strokes.push(Stroke { x0: left + t0 * (right - left), y0, x1: left + t1 * (right - left), y1, w: 1.0, color: None });
+            }
+        }
+        "dome" => {
+            sil.rect(x + 2.0, b - 5.0, lw - 4.0, 5.0);
+            sil.ellipse(c - 6.0, b - 17.0, 12.0, 12.0);
+        }
+        "one-pillar" => {
+            sil.rect(c - 0.8, b - 6.2, 1.6, 6.2);
+            sil.rect(c - 4.2, b - 7.2, 8.4, 1.2);
+        }
+        "thehuc" => {
+            let path = Path::new();
+            let mut pts = Vec::new();
+            for k in 0..=16 {
+                let t = k as f32 / 16.0;
+                pts.push((x + t * lw, b - 1.0 - (t * std::f32::consts::PI).sin() * 6.5));
+            }
+            path.poly(&pts);
+            accents.push(Accent { path, day: argb(255, 206, 46, 40), night: argb(255, 150, 36, 36), glow: true });
+        }
+        "dragon-bridge" | "golden-bridge" | "hoian-lanterns" => {
+            strokes.push(Stroke { x0: x, y0: b - 3.0, x1: x + lw, y1: b - 3.0, w: 1.3, color: Some(argb(255, 226, 178, 60)) });
+            if id == "hoian-lanterns" {
+                for i in 0..9 {
+                    let t = i as f32 / 8.0;
+                    lights.push(Light { kind: LANTERN, x: x + 1.0 + t * (lw - 2.0), y: b - 13.5, w: 0.0, h: 0.0, color: argb(255, 236, 64, 48), phase: i as f32 * 0.7 });
+                }
+            }
+        }
+        "statue-liberty" => {
+            let path = Path::new();
+            path.poly(&[(c - 3.0, b - 9.0), (c - 2.0, b - 17.0), (c, b - 21.5), (c + 2.0, b - 17.0), (c + 3.0, b - 9.0)]);
+            path.ellipse(c - 1.5, b - 24.6, 3.0, 3.2);
+            accents.push(Accent { path, day: argb(255, 108, 168, 148), night: argb(255, 78, 122, 122), glow: false });
+        }
+        _ => {
+            sil.rect(x, b - 16.0, lw, 16.0);
+        }
+    }
+    let _ = (windows, lights, water_segs);
+}
+
+fn elev_of(t: f32) -> f32 {
+    (std::f32::consts::PI * t.clamp(0.0, 1.0)).sin().max(0.0)
+}
+
+fn arc(t: f32, r: f32, lw: f32, ground: f32) -> (f32, f32, f32) {
+    let elev = elev_of(t);
+    let x = lw * (0.03 + 0.94 * t.clamp(0.0, 1.0));
+    let horizon = ground + r * 0.35;
+    let top = r + 1.6;
+    let y = horizon - elev * (horizon - top);
+    (x, y, elev)
+}
+
+fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn rgb_of(c: u32) -> (u8, u8, u8) {
+    (((c >> 16) & 255) as u8, ((c >> 8) & 255) as u8, (c & 255) as u8)
+}
+
+fn mix_u32(a: u32, b: u32, t: f32) -> u32 {
+    let t = t.clamp(0.0, 1.0);
+    let ch = |shift: u32| {
+        let ca = ((a >> shift) & 255) as f32;
+        let cb = ((b >> shift) & 255) as f32;
+        (ca + (cb - ca) * t) as u32
+    };
+    (255 << 24) | (ch(16) << 16) | (ch(8) << 8) | ch(0)
+}
+
+fn mix_rgba(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    a.mix(b, t)
+}
+
+fn mix_rgb(a: u32, b: u32, t: f32) -> u32 {
+    mix_u32(a, b, t)
+}

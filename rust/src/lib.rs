@@ -17,6 +17,7 @@ pub mod layout;
 pub mod lifecycle;
 pub mod lightning;
 pub mod mixer;
+pub mod net_random;
 pub mod pace;
 pub mod portal;
 pub mod portal_view;
@@ -34,6 +35,8 @@ pub mod platform;
 pub mod updater;
 pub mod weather;
 
+#[cfg(windows)]
+mod gdi_plus;
 #[cfg(windows)]
 mod win_com;
 #[cfg(windows)]

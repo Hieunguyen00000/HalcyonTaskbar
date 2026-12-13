@@ -119,6 +119,8 @@ def main():
     ap.add_argument("--rust", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--label", required=True)
+    ap.add_argument("--min-ssim", type=float, default=0.0)
+    ap.add_argument("--max-delta", type=float, default=1e9)
     args = ap.parse_args()
     (cw, ch), cpx = load_csharp_png(Path(args.csharp))
     (rw, rh), rpx = load_rust_bmp(Path(args.rust))
@@ -132,6 +134,8 @@ def main():
     stacked = ca + gap * 4 + ra
     write_png(Path(args.out), cw, ch * 2 + 4, stacked)
     print(f"{args.label}\t{cw}x{ch}\tdeltaE={de:.2f}\tSSIM={sm:.4f}")
+    if de > args.max_delta or sm < args.min_ssim:
+        raise SystemExit(f"{args.label} missed the target (deltaE<={args.max_delta}, SSIM>={args.min_ssim})")
 
 
 if __name__ == "__main__":

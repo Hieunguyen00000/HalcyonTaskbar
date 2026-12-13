@@ -7,6 +7,9 @@
 
 #[path = "scene_paint.rs"]
 mod scene_paint;
+#[cfg(windows)]
+#[path = "gdi_scene.rs"]
+mod gdi_scene;
 
 use crate::config::AppConfig;
 use crate::layout::Rect;
@@ -55,6 +58,8 @@ pub struct Diorama {
     /// When set, the airplane cycle position (0..1) replaces the clock.
     pub debug_plane_cycle: Option<f64>,
     light_cursor: i64,
+    /// C# seeds the train so the first frame is at the platform, then it moves.
+    train_phase0: Option<f64>,
 }
 
 #[derive(Clone, Copy)]
@@ -139,6 +144,7 @@ impl Diorama {
             debug_train_cycle: None,
             debug_plane_cycle: None,
             light_cursor: 0,
+            train_phase0: None,
         }
     }
 
@@ -218,6 +224,14 @@ impl Diorama {
         if width == 0 || height == 0 {
             return;
         }
+        #[cfg(windows)]
+        {
+            self.ensure(width, height);
+            gdi_scene::render_gdi(self, cfg, mood, region_id, time_secs, width, height, cutouts, bar);
+            self.frames += 1;
+            return;
+        }
+        #[cfg(not(windows))]
         self.ensure(width, height);
         let key = static_key(width, height, region_id, mood);
         if self.static_key != Some(key) || self.static_px.len() != self.pixels.len() {
