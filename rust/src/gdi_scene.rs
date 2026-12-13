@@ -159,6 +159,9 @@ fn paint_far_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood:
     if cfg.show_weather_effects && mood.is_rainy {
         draw_rain(&g, mood, lw, lh, false);
     }
+    if cfg.show_weather_effects && mood.is_snow {
+        draw_snow_layer(&g, mood, lw, lh, time, 0);
+    }
 }
 
 fn step_traffic(bikes: &mut [super::Mover], cars: &mut [super::Mover], cfg: &AppConfig) {
@@ -188,17 +191,39 @@ fn paint_near_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood
     if cfg.show_airplane {
         draw_plane(&g, cfg, lw, ground, time, debug_plane, full);
     }
+    if cfg.show_ambient_details && mood.lights_k > 0.02 {
+        draw_lamps_and_windows(&g, mood, lw, lh, ground, time);
+    }
     if cfg.show_weather_effects && mood.is_rainy {
         draw_rain(&g, mood, lw, lh, true);
     }
     if cfg.show_weather_effects && mood.is_snow {
-        draw_snow(&g, mood, lw, lh, time);
+        draw_snow_layer(&g, mood, lw, lh, time, 1);
+        draw_snow_layer(&g, mood, lw, lh, time, 2);
+    }
+}
+
+fn sky_at(mood: &SceneMood, y: f32, lh: f32) -> u32 {
+    let f = (y / lh.max(1.0)).clamp(0.0, 1.0);
+    let top = from_rgba(mood.sky_top);
+    let mid = from_rgba(mood.sky_mid);
+    let bot = from_rgba(mood.sky_bot);
+    if f < 0.48 {
+        mix_u32(top, mid, f / 0.48)
+    } else {
+        mix_u32(mid, bot, (f - 0.48) / 0.52)
     }
 }
 
 fn draw_sky(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32) {
-    let brush = Brush::vertical3(0.0, -1.0, lw.max(1.0), lh + 2.0, from_rgba(mood.sky_top), from_rgba(mood.sky_mid), from_rgba(mood.sky_bot));
-    g.fill_rect(brush, 0.0, 0.0, lw, lh);
+    // One row per logical pixel, the same sample `Diorama.SkyAt` uses. A two-stop
+    // brush drops the dusk orange that sits at 48% of the height.
+    let rows = 48i32;
+    let row_h = lh / rows as f32;
+    for i in 0..rows {
+        let y = i as f32 * row_h;
+        g.fill_rect(Brush::solid(sky_at(mood, y + row_h * 0.5, lh)), 0.0, y, lw, row_h + 0.05);
+    }
     let ga = (40.0 * (1.0 - mood.day_k) + if mood.is_clear { 70.0 } else { 30.0 } * mood.day_k + 120.0 * mood.warm_k) as u8;
     if ga > 0 {
         let cx = mood.sun_x * lw;
@@ -239,10 +264,27 @@ fn draw_celestial(g: &Graphics, mood: &SceneMood, lw: f32, ground: f32) {
     }
     if mood.moon_t > -0.02 && mood.moon_t < 1.02 {
         let mr = 48.0 * 0.115;
-        let (mx, my, _) = arc(mood.moon_t, mr, lw, ground);
-        let k = smooth(-0.02, 0.06, mood.moon_t) * (1.0 - smooth(0.94, 1.02, mood.moon_t)) * (1.0 - 0.85 * mood.day_k);
-        if k > 0.02 {
-            g.fill_ellipse(Brush::solid(argb((235.0 * k) as u8, 238, 236, 220)), mx - mr, my - mr, mr * 2.0, mr * 2.0);
+        let (mx, my, elev) = arc(mood.moon_t, mr, lw, ground);
+        let edge = smooth(-0.02, 0.06, mood.moon_t) * (1.0 - smooth(0.94, 1.02, mood.moon_t));
+        let k = edge * (1.0 - 0.85 * mood.day_k) * weather_veil(mood);
+        if k > 0.01 {
+            let halo = Path::new();
+            halo.ellipse(mx - mr * 3.2, my - mr * 3.2, mr * 6.4, mr * 6.4);
+            let ha = ((45.0 + 45.0 * mood.moon_phase) * k) as u8;
+            g.fill_path(Brush::path_fade(&halo, mx, my, argb(ha, 200, 212, 255), argb(0, 200, 210, 255)), &halo);
+            let hi = smooth(0.05, 0.5, elev);
+            let tint = mix_rgb(argb(255, 255, 214, 160), argb(255, 238, 236, 220), hi);
+            let (tr, tg, tb) = rgb_of(tint);
+            g.fill_ellipse(Brush::solid(argb((235.0 * k) as u8, tr, tg, tb)), mx - mr, my - mr, mr * 2.0, mr * 2.0);
+            g.fill_ellipse(Brush::solid(argb((36.0 * k) as u8, 120, 120, 130)), mx - mr * 0.45, my - mr * 0.35, mr * 0.5, mr * 0.45);
+            g.fill_ellipse(Brush::solid(argb((36.0 * k) as u8, 120, 120, 130)), mx + mr * 0.05, my + mr * 0.1, mr * 0.4, mr * 0.35);
+            if mood.moon_phase < 0.85 {
+                let bite = 0.35 + (1.0 - mood.moon_phase) * 0.55;
+                let hole = sky_at(mood, my, 48.0);
+                let (hr, hg, hb) = rgb_of(hole);
+                let hk = (255.0 * (k * 1.1).min(1.0)) as u8;
+                g.fill_ellipse(Brush::solid(argb(hk, hr, hg, hb)), mx - mr + mr * bite, my - mr * 1.05, mr * 2.05, mr * 2.1);
+            }
         }
     }
     let _ = (lw, ground);
@@ -265,6 +307,11 @@ fn draw_city_glow(g: &Graphics, mood: &SceneMood, lw: f32, ground: f32, region_i
 
 fn draw_snow_ground(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, ground: f32) {
     let amt = 0.55 + 0.45 * mood.snow_cover.max(if mood.is_snow { mood.snow_amt } else { 0.0 });
+    let haze = mix_u32(argb(255, 120, 136, 190), argb(255, 226, 234, 246), mood.day_k);
+    let (hr, hg, hb) = rgb_of(haze);
+    let ha = ((if mood.day_k > 0.5 { 46.0 } else { 34.0 }) * amt) as u8;
+    let band = Brush::vertical(0.0, ground - 12.0, lw, 16.0, argb(0, hr, hg, hb), argb(ha, hr, hg, hb));
+    g.fill_rect(band, 0.0, ground - 12.0, lw, 16.0);
     let a = (200.0 * amt) as u8;
     g.fill_rect(Brush::solid(argb(a, 246, 249, 255)), 0.0, ground - 0.6, lw, 1.6);
     g.fill_rect(Brush::solid(argb((90.0 * amt) as u8, 246, 249, 255)), 0.0, lh - 5.4, lw, 0.9);
@@ -507,11 +554,52 @@ fn skip_flake(rnd: &mut NetRandom, layer: i32) {
     }
 }
 
-fn draw_snow(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, time: f64) {
+fn draw_lamps_and_windows(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, ground: f32, time: f64) {
+    let lk = mood.lights_k;
+    let mut rnd = NetRandom::new(17 + lw as i32);
+    let city_l = lw * 0.58;
+    for i in 0..28 {
+        let x = city_l + rnd.next_double() as f32 * (lw * 0.38);
+        let y = ground - 4.0 - rnd.next_double() as f32 * (lh * 0.32);
+        if y < 4.0 {
+            continue;
+        }
+        let mut on = rnd.next_double() > 0.22;
+        if on && rnd.next_double() > 0.85 {
+            on = (time as f32 * 3.0 + i as f32).sin() > -0.4;
+        }
+        if !on {
+            continue;
+        }
+        g.fill_rect(Brush::solid(argb((200.0 * lk) as u8, 255, 206, 120)), x, y, 1.6, 1.8);
+    }
+    let n = 3.max(lw as i32 / 280);
+    let head = mix_u32(argb(220, 70, 66, 60), argb(220, 255, 220, 150), lk);
+    let mut cone_a = 70.0 * lk;
+    if mood.is_rainy {
+        cone_a *= 1.2;
+    }
+    if mood.is_snow {
+        cone_a *= 1.35;
+    }
+    for i in 0..n {
+        let x = 40.0 + i as f32 * (lw / n as f32) + 20.0;
+        let h = 9.0 + (i % 3) as f32;
+        let y1 = ground + 2.0;
+        g.draw_line(Pen::new(argb(180, 20, 18, 16), 1.2), x, y1, x, y1 - h);
+        g.fill_ellipse(Brush::solid(head), x - 1.5, y1 - h - 2.2, 3.2, 2.6);
+        let cone = Path::new();
+        cone.poly(&[(x, y1 - h), (x - 9.0, y1 + 2.0), (x + 9.0, y1 + 2.0)]);
+        g.fill_path(Brush::path_fade(&cone, x, y1 - h + 2.0, argb(cone_a as u8, 255, 214, 140), argb(0, 255, 214, 140)), &cone);
+    }
+}
+
+fn draw_snow_layer(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, time: f64, only: i32) {
     let mut rnd = NetRandom::new(11);
     let wind = 2.2 + 3.2 * (time * 0.11).sin() + 1.2 * (time * 0.37 + 1.3).sin();
     let dt = 1.0 / 30.0;
     let base = mix_u32(argb(255, 186, 198, 232), argb(255, 246, 249, 255), mood.day_k);
+    let base = mix_u32(base, argb(255, 255, 222, 232), 0.35 * mood.warm_k);
     let (br, bg, bb) = rgb_of(base);
     for layer in 0..3 {
         let count = match layer {
@@ -562,7 +650,7 @@ fn draw_snow(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, time: f64) {
             if layer >= 2 {
                 let _glint = rnd.next_double();
             }
-            if i >= shown {
+            if layer != only || i >= shown {
                 continue;
             }
             let mut x = x + (wind * wind_k * dt) as f32;

@@ -84,6 +84,25 @@ pub fn route_host_message(msg: u32, tray_callback: u32, taskbar_created: u32) ->
     }
 }
 
+/// Clear weather can reuse a frame. Rain, snow, and storms have to keep moving.
+pub fn calm_weather(rain: f32, snow: f32, storm: bool) -> bool {
+    rain < 0.05 && snow < 0.05 && !storm
+}
+
+/// Calm scenes are redrawn at 10 Hz. Weather scenes stay at 30 Hz.
+pub fn frame_bucket(time_secs: f64, calm: bool) -> i64 {
+    let hz = if calm { 10.0 } else { 30.0 };
+    (time_secs * hz) as i64
+}
+
+/// Skip GDI when the cached frame is still the one this time bucket would draw.
+pub fn reuse_cached_frame(calm: bool, bucket: i64, painted: i64, has_frame: bool, place_changed: bool, shown: bool) -> bool {
+    calm && bucket == painted && has_frame && !place_changed && shown
+}
+
+/// The hidden message window other processes look up with `FindWindow`.
+pub const HOST_CLASS: &str = "HalcyonRustHost";
+
 /// Index of a settings combo from the value stored in config. Unknown values
 /// stay on the first entry, which is the localized default.
 pub fn combo_index(ids: &[&str], value: &str) -> usize {
@@ -125,6 +144,29 @@ mod tests {
         assert!(is_shell_process("ShellExperienceHost.exe"));
         assert!(is_shell_process("StartMenuExperienceHost"));
         assert!(!is_shell_process("msedge.exe"));
+        // Task View is Explorer covering the monitor. It must not hide the scene.
+        assert!(!is_fullscreen_app(true, 50, 10, 50));
+        // Edge F11 is a foreign window covering the monitor.
+        assert!(is_fullscreen_app(true, 80, 10, 50));
+        assert_eq!(HOST_CLASS, "HalcyonRustHost");
+    }
+
+    #[test]
+    fn a_calm_scene_reuses_the_cached_frame_and_weather_does_not() {
+        assert!(calm_weather(0.0, 0.0, false));
+        assert!(!calm_weather(0.4, 0.0, false));
+        assert!(!calm_weather(0.0, 0.2, false));
+        assert!(!calm_weather(0.0, 0.0, true));
+        let calm = calm_weather(0.0, 0.0, false);
+        let bucket = frame_bucket(1.05, calm);
+        assert_eq!(bucket, frame_bucket(1.09, true));
+        assert_ne!(bucket, frame_bucket(1.05, false));
+        assert!(reuse_cached_frame(true, bucket, bucket, true, false, true));
+        assert!(!reuse_cached_frame(true, bucket, bucket - 1, true, false, true));
+        assert!(!reuse_cached_frame(true, bucket, bucket, true, true, true));
+        assert!(!reuse_cached_frame(false, bucket, bucket, true, false, true));
+        assert!(needs_z_order(false, 2));
+        assert!(!needs_z_order(false, 1));
     }
 
     #[test]

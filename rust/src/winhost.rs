@@ -298,7 +298,7 @@ fn smoke_seconds(args: &[String]) -> Option<u64> {
 }
 
 unsafe fn message_loop(cfg: &mut AppConfig, mut session: &mut ShellSession, mut overlays: &mut Vec<Overlay>, cycler: &mut SeasonCycler, smoke: Option<u64>) -> Result<(), String> {
-    let class_host = wide("HalcyonRustHost");
+    let class_host = wide(crate::host_logic::HOST_CLASS);
     let class_overlay = wide("HalcyonRustOverlay");
     let instance = GetModuleHandleW(std::ptr::null());
     register(&class_host, instance, Some(host_proc))?;
@@ -313,7 +313,7 @@ unsafe fn message_loop(cfg: &mut AppConfig, mut session: &mut ShellSession, mut 
             return Err("dib create failed".into());
         }
     }
-    let host_title = wide("HalcyonRustHost");
+    let host_title = wide(crate::host_logic::HOST_CLASS);
     let host = CreateWindowExW(
         WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         class_host.as_ptr(),
@@ -896,9 +896,9 @@ fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, c
         let place_changed = slot.last_place != rect;
         // A calm scene is drawn at 10 Hz. Rain and snow stay at the frame clock.
         // The skyline buffer is rebuilt only when static_key changes.
-        let calm = mood.rain_amt < 0.05 && mood.snow_amt < 0.05 && !mood.is_storm;
-        let bucket = if calm { (t * 10.0) as i64 } else { (t * 30.0) as i64 };
-        let reuse = calm && slot.painted_bucket == bucket && slot.last_hash != 0 && !place_changed && slot.shown;
+        let calm = crate::host_logic::calm_weather(mood.rain_amt, mood.snow_amt, mood.is_storm);
+        let bucket = crate::host_logic::frame_bucket(t, calm);
+        let reuse = crate::host_logic::reuse_cached_frame(calm, bucket, slot.painted_bucket, slot.last_hash != 0, place_changed, slot.shown);
         if !reuse {
             slot.diorama.render(cfg, &mood, region.id, t, pw, ph, cuts, bar);
             slot.painted_bucket = bucket;
