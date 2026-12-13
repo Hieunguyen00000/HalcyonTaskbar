@@ -453,9 +453,9 @@ fn surfaces_drop_when_a_monitor_leaves_and_pause_releases_caches() {
     assert!(PowerFlags { overlay_visible: false, locked: false, fullscreen: false }.paused());
     assert!(PowerFlags { overlay_visible: true, locked: true, fullscreen: false }.paused());
     assert!(pace::next_delay_ms(30, 0.02, true).is_none());
-    let calm = pace::next_delay_ms(30, 0.05, false).unwrap();
-    let busy = pace::next_delay_ms(30, 1.0, false).unwrap();
-    assert!(calm > busy);
+    assert_eq!(pace::next_delay_ms(30, 0.05, false).unwrap(), 33);
+    assert_eq!(pace::next_delay_ms(30, 1.0, false).unwrap(), 33);
+    assert_eq!(pace::next_delay_ms(60, 0.0, false).unwrap(), 16);
 }
 
 #[test]

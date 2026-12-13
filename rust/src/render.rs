@@ -62,6 +62,8 @@ pub struct Diorama {
     train_phase0: Option<f64>,
     /// C# seeds the airplane a little into the climb, then it moves.
     plane_phase0: Option<f64>,
+    /// TAP is behind the icons. Do not punch those columns out of the scene.
+    pub present_behind_icons: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -148,6 +150,7 @@ impl Diorama {
             light_cursor: 0,
             train_phase0: None,
             plane_phase0: None,
+            present_behind_icons: false,
         }
     }
 

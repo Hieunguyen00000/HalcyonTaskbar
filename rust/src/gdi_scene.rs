@@ -80,9 +80,13 @@ pub fn render_gdi(d: &mut Diorama, cfg: &AppConfig, mood: &SceneMood, region_id:
     src_over(&d.work, &mut d.pixels);
     step_traffic(&mut d.bikes, &mut d.cars, cfg);
     paint_near_gdi(&mut d.pixels, width, height, cfg, mood, region_id, time_secs, &mut d.train_phase0, &mut d.plane_phase0, d.full_detail, d.debug_train_cycle, d.debug_plane_cycle, cutouts, bar, &mut d.span_a, &mut d.span_b, &mut d.span_l);
-    // Pin the sampled corner, then let icon cutouts punch it back to transparent.
+    // Pin the sampled corner. Behind the taskbar the scene stays continuous
+    // (a faint dim under the icons, the way C# DimUnderIcons works). Safe mode
+    // punches those columns out so the stock bar can show through.
     stamp_corner(&mut d.pixels, mood.sky_top);
-    if cfg.icon_safe_fade && !cutouts.is_empty() {
+    if d.present_behind_icons {
+        dim_under_icons(&mut d.pixels, width, height, cutouts, bar);
+    } else if cfg.icon_safe_fade && !cutouts.is_empty() {
         punch(&mut d.pixels, width, height, cfg, cutouts, bar);
     }
     if cfg.show_weather_hud {
@@ -1067,6 +1071,28 @@ fn draw_hud(buf: &mut [u8], width: u32, height: u32, mood: &SceneMood) {
     let text = format!("{} {}", mood.temperature_text, mood.condition);
     g.draw_string(&text, 11.0, 8.0, 6.0, argb(120, 0, 0, 0));
     g.draw_string(&text, 11.0, 8.0, 5.0, argb(250, 248, 250, 255));
+}
+
+fn dim_under_icons(px: &mut [u8], w: u32, h: u32, cutouts: &[Rect], bar: Rect) {
+    // Color.FromArgb(46, 6, 8, 14) over each cutout. The panorama stays visible.
+    let a = 46u32;
+    let (sb, sg, sr) = (14u32, 8u32, 6u32);
+    let inv = 255 - a;
+    for c in cutouts {
+        let x0 = (c.x - bar.x).max(0) as usize;
+        let x1 = ((c.x + c.w - bar.x).max(0) as usize).min(w as usize);
+        let y0 = (c.y - bar.y).max(0) as usize;
+        let y1 = ((c.y + c.h - bar.y).max(0) as usize).min(h as usize);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let i = (y * w as usize + x) * 4;
+                px[i] = ((sb * a + px[i] as u32 * inv) / 255) as u8;
+                px[i + 1] = ((sg * a + px[i + 1] as u32 * inv) / 255) as u8;
+                px[i + 2] = ((sr * a + px[i + 2] as u32 * inv) / 255) as u8;
+                px[i + 3] = ((a * 255 + px[i + 3] as u32 * inv) / 255) as u8;
+            }
+        }
+    }
 }
 
 fn punch(px: &mut [u8], w: u32, h: u32, cfg: &AppConfig, cutouts: &[Rect], bar: Rect) {

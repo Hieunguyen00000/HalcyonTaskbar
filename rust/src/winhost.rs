@@ -805,6 +805,7 @@ unsafe fn on_timer(ctx: &mut HostCtx<'_>) {
         ctx.layouts,
         *ctx.locked,
         ctx.synthetic,
+        ctx.tap.attached,
     );
     SetTimer(ctx.host, 1, delay, None);
 }
@@ -840,7 +841,8 @@ mod dib_tests {
     }
 }
 
-fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, cycler: &mut SeasonCycler, instance: windows_sys::Win32::Foundation::HINSTANCE, overlay_class: *const u16, started: f64, layouts: &mut std::collections::HashMap<u64, crate::layout::LayoutSnapshot>, locked: bool, synthetic: HWND) -> u32 {
+fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, cycler: &mut SeasonCycler, instance: windows_sys::Win32::Foundation::HINSTANCE, overlay_class: *const u16, started: f64, layouts: &mut std::collections::HashMap<u64, crate::layout::LayoutSnapshot>, locked: bool, synthetic: HWND, fused: bool) -> u32 {
+    note_frame_pace(unix_now());
     let mut bars = Vec::new();
     unsafe {
         let mut prev: HWND = std::ptr::null_mut();
@@ -985,26 +987,19 @@ fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, c
         let bar = if vertical { Rect::new(0, 0, rect.h, rect.w) } else { rect };
         let cuts: &[Rect] = if vertical { &[] } else { &cutouts };
         let place_changed = slot.last_place != rect;
-        // A calm scene is drawn at 10 Hz. Rain and snow stay at the frame clock.
-        // The skyline buffer is rebuilt only when static_key changes.
-        let calm = crate::host_logic::calm_weather(mood.rain_amt, mood.snow_amt, mood.is_storm);
-        let bucket = crate::host_logic::frame_bucket(t, calm);
-        let reuse = crate::host_logic::reuse_cached_frame(calm, bucket, slot.painted_bucket, slot.last_hash != 0, place_changed, slot.shown);
-        if !reuse {
-            slot.diorama.render(cfg, &mood, region.id, t, pw, ph, cuts, bar);
-            slot.painted_bucket = bucket;
-        }
+        // C# redraws every timer tick at Fps. The skyline buffer is still rebuilt
+        // only when static_key changes; clouds, the train and the stars move.
+        let behind = fused && !raise;
+        slot.diorama.present_behind_icons = behind;
+        slot.diorama.render(cfg, &mood, region.id, t, pw, ph, cuts, bar);
+        slot.painted_bucket = crate::host_logic::frame_bucket(t, false);
         slot.cutouts = cutouts;
-        if calm {
-            motion = motion.max(0.05);
-        } else {
-            motion = motion.max(pace::motion_of(mood.rain_amt, mood.snow_amt, mood.is_storm, cfg.show_train, cfg.show_airplane, cfg.show_ambient_details, cfg.show_cyclist));
-        }
+        motion = motion.max(pace::motion_of(mood.rain_amt, mood.snow_amt, mood.is_storm, cfg.show_train, cfg.show_airplane, cfg.show_ambient_details, cfg.show_cyclist));
         let hash = fnv_pixels(slot.diorama.pixels());
         slot.z_tick = slot.z_tick.wrapping_add(1);
         let show = crate::host_logic::needs_show(slot.shown, place_changed);
         let reassert = crate::host_logic::needs_z_order(place_changed || show, slot.z_tick, snap.hold_band);
-        if !reuse && pace::present_due(hash != slot.last_hash, show) {
+        if pace::present_due(hash != slot.last_hash, show) {
             unsafe {
                 if slot.dib.ensure(rect.w, rect.h) {
                     copy_scene(slot.dib.bits, slot.diorama.pixels(), rect.w, rect.h);
@@ -1013,7 +1008,11 @@ fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, c
                 }
             }
         }
-        if cfg.block_wallpaper && (slot.back.is_null() || place_changed) {
+        if behind {
+            if !slot.back.is_null() {
+                unsafe { ShowWindow(slot.back, 0) };
+            }
+        } else if cfg.block_wallpaper && (slot.back.is_null() || place_changed) {
             unsafe { ensure_backdrop(slot, instance, overlay_class, rect) };
         }
         if reassert {
@@ -1368,6 +1367,44 @@ fn fnv_pixels(bytes: &[u8]) -> u64 {
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn note_frame_pace(now: f64) {
+    use std::sync::Mutex;
+    struct Pace {
+        last: f64,
+        origin: f64,
+        gaps: Vec<f32>,
+    }
+    static PACE: Mutex<Pace> = Mutex::new(Pace { last: 0.0, origin: 0.0, gaps: Vec::new() });
+    let Ok(mut pace) = PACE.lock() else { return };
+    if pace.origin == 0.0 {
+        pace.origin = now;
+        pace.last = now;
+        return;
+    }
+    let gap = ((now - pace.last) * 1000.0) as f32;
+    pace.last = now;
+    if gap > 0.0 && gap < 5_000.0 {
+        pace.gaps.push(gap);
+    }
+    if now - pace.origin < 60.0 {
+        return;
+    }
+    let n = pace.gaps.len();
+    if n == 0 {
+        pace.origin = now;
+        return;
+    }
+    let sum: f32 = pace.gaps.iter().sum();
+    let mean = sum / n as f32;
+    let mut sorted = pace.gaps.clone();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let p95 = sorted[((n.saturating_mul(95)) / 100).min(n - 1)];
+    let fps = if mean > 0.0 { 1000.0 / mean } else { 0.0 };
+    crate::host_log::line(&format!("frame pace: avg_fps={fps:.1} p95_ms={p95:.1} n={n}"));
+    pace.gaps.clear();
+    pace.origin = now;
 }
 
 fn unix_now() -> f64 {
