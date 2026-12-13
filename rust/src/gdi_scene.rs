@@ -201,6 +201,42 @@ fn paint_near_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood
         draw_snow_layer(&g, mood, lw, lh, time, 1);
         draw_snow_layer(&g, mood, lw, lh, time, 2);
     }
+    if cfg.show_ambient_details {
+        draw_grass(&g, mood, lw, lh, time);
+    }
+}
+
+/// Grass x positions follow BuildHorizon's discarded hills, city and trees, which only exist to advance Random(1000+width).
+fn grass_xs(lw: f32) -> Vec<f32> {
+    let mut rnd = NetRandom::new(1000 + lw as i32);
+    let mut x = 0.0_f32;
+    while x < lw {
+        let span = 80.0 + rnd.next_double() as f32 * 140.0;
+        let _peak = rnd.next_double();
+        x += span;
+    }
+    let mut cx = lw * 0.58;
+    while cx < lw - 8.0 {
+        let bw = 7.0 + rnd.next_double() as f32 * 14.0;
+        let _bh = rnd.next_double();
+        cx += bw + 2.0 + rnd.next_double() as f32 * 6.0;
+    }
+    for _ in 0..14 {
+        let _tx = rnd.next_double();
+        let _th = rnd.next_double();
+    }
+    let n = 20.max(lw as i32 / 28);
+    (0..n).map(|_| rnd.next_double() as f32 * lw).collect()
+}
+
+fn draw_grass(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, time: f64) {
+    let wind = (time as f32 * 1.4).sin() * if mood.is_storm { 2.4 } else { 1.1 };
+    let col = argb(180, mood.silhouette.r, mood.silhouette.g, mood.silhouette.b);
+    for (i, x) in grass_xs(lw).into_iter().enumerate() {
+        let h = 3.2 + (i % 3) as f32;
+        let sway = wind + (time as f32 * 2.0 + i as f32).sin() * 0.6;
+        g.draw_line(Pen::new(col, 1.0), x, lh - 3.5, x + sway, lh - 3.5 - h);
+    }
 }
 
 fn sky_at(mood: &SceneMood, y: f32, lh: f32) -> u32 {
@@ -847,7 +883,7 @@ fn build(region_id: &str, lw: f32, lh: f32) -> Built {
     let mut lights = Vec::new();
     let mut water = Vec::new();
     let mut rnd = NetRandom::new(4242 + lw as i32);
-    fill_skyline(&mid, &far, &mut windows, &mut strokes, &mut rnd, region.filler, lw, shore, lh);
+    fill_skyline(&mid, &far, &mut accents, &mut windows, &mut strokes, &mut rnd, region.filler, lw, shore, lh);
     if region.water2 == WaterKind::River || region.water2 == WaterKind::Sea {
         water.push((0.0, lw));
     }
@@ -880,7 +916,7 @@ fn palm(strokes: &mut Vec<Stroke>, rnd: &mut NetRandom, x: f32, base_y: f32, hgt
     }
 }
 
-fn fill_skyline(mid: &Path, far: &Path, windows: &mut Vec<Win>, strokes: &mut Vec<Stroke>, rnd: &mut NetRandom, filler: &str, lw: f32, b: f32, lh: f32) {
+fn fill_skyline(mid: &Path, far: &Path, accents: &mut Vec<Accent>, windows: &mut Vec<Win>, strokes: &mut Vec<Stroke>, rnd: &mut NetRandom, filler: &str, lw: f32, b: f32, lh: f32) {
     let mut x = -4.0_f32;
     match filler {
         "metro" => {
@@ -927,10 +963,12 @@ fn fill_skyline(mid: &Path, far: &Path, windows: &mut Vec<Win>, strokes: &mut Ve
             }
         }
         "tokyo" => {
+            let blossoms = Path::new();
             while x < lw {
                 if rnd.next_double() < 0.2 {
                     let th = 5.0 + rnd.next_double() as f32 * 3.0;
-                    mid.ellipse(x, b - th - 1.5, th * 1.3, th);
+                    // Own path: a blossom ellipse inside the silhouette path is lost to the fill.
+                    blossoms.ellipse(x, b - th - 1.5, th * 1.3, th);
                     mid.rect(x + th * 0.6, b - 2.5, 0.9, 3.5);
                     x += th * 1.3 + 1.0;
                     continue;
@@ -941,6 +979,7 @@ fn fill_skyline(mid: &Path, far: &Path, windows: &mut Vec<Win>, strokes: &mut Ve
                 add_windows(windows, rnd, x, b - bh, bw, bh, 2.0, 0.5);
                 x += bw + 0.6 + rnd.next_double() as f32 * 1.5;
             }
+            accents.push(Accent { path: blossoms, day: argb(255, 238, 168, 196), night: argb(255, 120, 78, 104), glow: false });
         }
         "coast" => {
             while x < lw {
