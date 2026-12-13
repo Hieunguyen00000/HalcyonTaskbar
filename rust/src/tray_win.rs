@@ -169,6 +169,10 @@ unsafe fn fill_menu(menu: windows_sys::Win32::UI::WindowsAndMessaging::HMENU, no
             tray::MenuNode::Sep => {
                 AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
             }
+            tray::MenuNode::Command { action, text } if action == "status" => {
+                // Gray, so the line is a status and not a command.
+                append_item(menu, built, text, action, 0x0001 | 0x0002);
+            }
             tray::MenuNode::Command { action, text } => append_item(menu, built, text, action, 0),
             tray::MenuNode::Check { action, text, on } => append_item(menu, built, text, action, if *on { MF_CHECKED } else { 0 }),
             tray::MenuNode::Radio { action, text, on } => {

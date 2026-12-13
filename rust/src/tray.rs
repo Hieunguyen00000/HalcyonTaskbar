@@ -77,9 +77,24 @@ pub enum MenuNode {
 
 /// The right-click menu. Submenus match `TrayApp.BuildMenu`: scene, time, season,
 /// region, and weather preview apply and persist; refresh is its own command.
+fn menu_status(cfg: &crate::config::AppConfig) -> String {
+    let pick = |group: &str, id: &str| {
+        let ids = crate::portal_catalog::combo_ids(group);
+        let labels = crate::portal_catalog::combo_labels(group);
+        ids.iter().position(|item| *item == id).and_then(|i| labels.get(i).cloned()).unwrap_or_else(|| id.to_string())
+    };
+    format!(
+        "{} · {} · {}",
+        pick("region", &cfg.region_mode),
+        pick("weather", &cfg.weather_preview),
+        pick("season", &cfg.season)
+    )
+}
+
 pub fn popup_menu(cfg: &crate::config::AppConfig, store_updates: bool) -> Vec<MenuNode> {
     let mut menu = vec![
         command(OPEN, "TrayOpen"),
+        MenuNode::Command { action: "status".into(), text: menu_status(cfg) },
         MenuNode::Sep,
         MenuNode::Sub { id: SCENE.into(), text: i18n::text("TrayScene"), children: scene_nodes(cfg) },
         MenuNode::Sub { id: TIME.into(), text: i18n::text("TrayTime"), children: time_nodes(cfg) },
