@@ -27,7 +27,7 @@ pub struct TrayIcon {
 
 impl TrayIcon {
     pub fn add(hwnd: HWND) -> Self {
-        Self { hwnd, added: false, logged_fail: false, tries: 0, tip: tip_text("F8") }
+        Self { hwnd, added: false, logged_fail: false, tries: 0, tip: format!("{} (F8)", i18n::APP_NAME) }
     }
 
     /// One line for the host log. The tray icon is drawn by Explorer, not as a
@@ -41,11 +41,11 @@ impl TrayIcon {
     }
 
     /// Retry NIM_ADD until it succeeds. Returns a log line only when the result changes.
-    pub fn ensure(&mut self, hotkey: &str) -> Option<String> {
+    pub fn ensure(&mut self, cfg: &crate::config::AppConfig) -> Option<String> {
         if self.added {
             return None;
         }
-        self.tip = tip_text(hotkey);
+        self.tip = tip_text(cfg);
         self.tries += 1;
         if self.tries > 1 && self.tries % 20 != 0 {
             return None;
@@ -207,15 +207,28 @@ fn menu_caption(text: &str) -> String {
     text.replace('&', "&&")
 }
 
-fn tip_text(hotkey: &str) -> String {
-    let display = crate::hotkey::try_parse(hotkey).map(|h| h.display).unwrap_or_else(|| hotkey.to_string());
-    format!("{} ({display})", i18n::APP_NAME)
+fn named(group: &str, id: &str) -> String {
+    let ids = crate::portal_catalog::combo_ids(group);
+    let labels = crate::portal_catalog::combo_labels(group);
+    ids.iter().position(|item| *item == id).and_then(|i| labels.get(i).cloned()).unwrap_or_else(|| id.to_string())
+}
+
+fn tip_text(cfg: &crate::config::AppConfig) -> String {
+    let display = crate::hotkey::try_parse(&cfg.hotkey).map(|h| h.display).unwrap_or_else(|| cfg.hotkey.clone());
+    let line = format!(
+        "{} ({display}) · {} · {} · {}",
+        i18n::APP_NAME,
+        named("region", &cfg.region_mode),
+        named("weather", &cfg.weather_preview),
+        named("season", &cfg.season),
+    );
+    line.chars().take(120).collect()
 }
 
 impl TrayIcon {
-    /// Hover text follows the registered hotkey, not a hardcoded F8.
-    pub fn set_tip(&mut self, hotkey: &str) {
-        let next = tip_text(hotkey);
+    /// Hover text follows the hotkey plus the current region, weather, and season.
+    pub fn set_tip(&mut self, cfg: &crate::config::AppConfig) {
+        let next = tip_text(cfg);
         if next == self.tip {
             return;
         }

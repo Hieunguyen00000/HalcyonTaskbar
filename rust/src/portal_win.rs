@@ -261,7 +261,9 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
         let boxed = Box::new(state);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(boxed) as isize);
         PORTAL.store(hwnd as *mut c_void, Ordering::SeqCst);
-        ShowWindow(hwnd, 5);
+        if !fade_portal(hwnd, false) {
+            ShowWindow(hwnd, 5);
+        }
         SetForegroundWindow(hwnd);
         if !first.is_null() {
             #[link(name = "user32")]
@@ -449,7 +451,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                     let exit_after = state.exit_after;
                     let close_after = state.close_after;
                     if close_after || exit_after {
-                        DestroyWindow(hwnd);
+                        close_portal(hwnd);
                         if exit_after && !host.is_null() {
                             PostMessageW(host, WM_CLOSE, 0, 0);
                         }
@@ -477,7 +479,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         }
         WM_CLOSE => {
             if confirm_close(state, hwnd) {
-                DestroyWindow(hwnd);
+                close_portal(hwnd);
             }
             0
         }
@@ -1121,6 +1123,45 @@ unsafe fn paint_focus_ring(hwnd: HWND, hdc: HDC) {
     let _ = DrawFocusRect(hdc, &rect);
 }
 
+static PORTAL_FADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Smoke opens the portal dozens of times. A 120 ms blend on each one would
+/// stall that pass, so the host turns this off first.
+pub fn set_portal_fade(on: bool) {
+    PORTAL_FADE.store(on, Ordering::Relaxed);
+}
+
+fn client_animation_on() -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SystemParametersInfoW(action: u32, param: u32, data: *mut c_void, ini: u32) -> i32;
+    }
+    let mut on = 1i32;
+    let ok = unsafe { SystemParametersInfoW(0x1042, 0, &mut on as *mut i32 as *mut c_void, 0) };
+    ok == 0 || on != 0
+}
+
+unsafe fn fade_portal(hwnd: HWND, hide: bool) -> bool {
+    if hwnd.is_null() || !PORTAL_FADE.load(Ordering::Relaxed) || system_high_contrast() || !client_animation_on() {
+        return false;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn AnimateWindow(hwnd: HWND, time: u32, flags: u32) -> i32;
+    }
+    // AW_BLEND, and AW_HIDE when closing. 120 ms, then the caller destroys or shows.
+    let flags = if hide { 0x0001_0000 | 0x0008_0000 } else { 0x0008_0000 };
+    if !hide {
+        ShowWindow(hwnd, 0);
+    }
+    AnimateWindow(hwnd, 120, flags) != 0
+}
+
+unsafe fn close_portal(hwnd: HWND) {
+    let _ = fade_portal(hwnd, true);
+    DestroyWindow(hwnd);
+}
+
 fn chrome_colors(light: bool) -> (u32, u32, u32) {
     if light {
         (0x00F7_F4F2, 0x0028_201C, 0x0078_4828)
@@ -1138,10 +1179,10 @@ fn system_high_contrast() -> bool {
     }
     #[link(name = "user32")]
     extern "system" {
-        fn SystemParametersInfoW(action: u32, param: u32, data: *mut Hc, ini: u32) -> i32;
+        fn SystemParametersInfoW(action: u32, param: u32, data: *mut c_void, ini: u32) -> i32;
     }
     let mut hc = Hc { size: std::mem::size_of::<Hc>() as u32, flags: 0, scheme: std::ptr::null_mut() };
-    let ok = unsafe { SystemParametersInfoW(0x0042, hc.size, &mut hc, 0) };
+    let ok = unsafe { SystemParametersInfoW(0x0042, hc.size, &mut hc as *mut Hc as *mut c_void, 0) };
     ok != 0 && hc.flags & 1 != 0
 }
 

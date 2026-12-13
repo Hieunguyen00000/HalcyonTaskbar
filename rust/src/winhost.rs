@@ -225,6 +225,17 @@ fn acquire_singleton() -> Option<windows_sys::Win32::Foundation::HANDLE> {
     }
 }
 
+fn note_client_animation() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SystemParametersInfoW(action: u32, param: u32, data: *mut std::ffi::c_void, ini: u32) -> i32;
+    }
+    let mut on = 1i32;
+    let ok = unsafe { SystemParametersInfoW(0x1042, 0, &mut on as *mut i32 as *mut std::ffi::c_void, 0) };
+    let enabled = ok == 0 || on != 0;
+    crate::scene::set_reduced_motion(!enabled);
+}
+
 fn gui_objects(flag: u32) -> u32 {
     unsafe { GetGuiResources(windows_sys::Win32::System::Threading::GetCurrentProcess(), flag) }
 }
@@ -245,16 +256,17 @@ unsafe fn apply_portal_config(cfg: &AppConfig) {
     if ctx.cfg.hotkey != previous_hotkey {
         if register_hotkey(ctx.host, &ctx.cfg.hotkey, &previous_hotkey) {
             crate::portal_win::set_hotkey_feedback(true, &ctx.cfg.hotkey);
-            ctx.tray.set_tip(&ctx.cfg.hotkey);
+            ctx.tray.set_tip(ctx.cfg);
         } else {
             let failed = ctx.cfg.hotkey.clone();
             ctx.cfg.hotkey = previous_hotkey.clone();
             crate::portal_win::set_hotkey_feedback(false, &previous_hotkey);
-            ctx.tray.set_tip(&previous_hotkey);
+            ctx.tray.set_tip(ctx.cfg);
             let display = crate::hotkey::try_parse(&failed).map(|h| h.display).unwrap_or(failed);
             ctx.tray.balloon(i18n::APP_NAME, &i18n::format_key("BalloonHotkeyFailed", &[&display]));
         }
     }
+    ctx.tray.set_tip(ctx.cfg);
     invalidate_overlays(ctx.overlays);
 }
 
@@ -299,6 +311,7 @@ fn invalidate_overlays(overlays: &mut [Overlay]) {
 /// Create and destroy an overlay, cycle DIB sizes, and open and close settings.
 /// GDI and USER counts must stay flat. This runs on Windows CI with no Explorer.
 unsafe fn smoke_exercise(host: HWND, instance: windows_sys::Win32::Foundation::HINSTANCE, overlay_class: *const u16, cfg: &AppConfig) -> Result<(), String> {
+    crate::portal_win::set_portal_fade(false);
     // The first real window loads theme brushes that stay for the process.
     // Count objects only after that warmup, then require the stress pass to stay flat.
     cycle_overlay_and_settings(host, instance, overlay_class, cfg, 4)?;
@@ -378,7 +391,7 @@ unsafe fn cycle_overlay_and_settings(host: HWND, instance: windows_sys::Win32::F
     SendMessageW(settings, WM_DPICHANGED, 144, &mut suggested as *mut RECT as isize);
     DestroyWindow(settings);
     let mut tray = TrayIcon::add(host);
-    if let Some(line) = tray.ensure(&cfg.hotkey) {
+        if let Some(line) = tray.ensure(cfg) {
         crate::host_log::line(&line);
     }
     drop(tray);
@@ -442,6 +455,7 @@ unsafe fn message_loop(cfg: &mut AppConfig, mut session: &mut ShellSession, mut 
         return Err("FindWindow HalcyonRustHost failed".into());
     }
     crate::host_log::line("host window created");
+    note_client_animation();
     crate::host_log::line("FindWindow HalcyonRustHost ok");
     let taskbar_created = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
     let _ = WTSRegisterSessionNotification(host, 0);
@@ -477,7 +491,7 @@ unsafe fn message_loop(cfg: &mut AppConfig, mut session: &mut ShellSession, mut 
         session.note_safe();
     }
     let mut tray = TrayIcon::add(host);
-    if let Some(line) = tray.ensure(&cfg.hotkey) {
+        if let Some(line) = tray.ensure(cfg) {
         crate::host_log::line(&line);
     }
     if smoke.is_none() {
@@ -817,6 +831,9 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
         invalidate_overlays((*ctx).overlays);
         return 0;
     }
+    if msg == 0x001A {
+        note_client_animation();
+    }
     match crate::host_logic::route_host_message(msg, tray_win::CALLBACK, (*ctx).taskbar_msg) {
         crate::host_logic::HostRoute::Tray => {
             on_tray(&mut *ctx, lparam);
@@ -867,6 +884,10 @@ unsafe fn on_hotkey(ctx: &mut HostCtx<'_>) {
 
 const REVEAL_SECS: f64 = 0.28;
 
+fn reveal_secs() -> f64 {
+    if crate::scene::reduced_motion() { 0.0 } else { REVEAL_SECS }
+}
+
 struct Reveal {
     from: f32,
     to: f32,
@@ -883,7 +904,11 @@ fn reveal_slot() -> std::sync::MutexGuard<'static, Reveal> {
 
 fn current_reveal(now: f64) -> f32 {
     let r = reveal_slot();
-    let t = ((now - r.started) / REVEAL_SECS).clamp(0.0, 1.0) as f32;
+    let secs = reveal_secs();
+    if secs <= 0.0 {
+        return r.to;
+    }
+    let t = ((now - r.started) / secs).clamp(0.0, 1.0) as f32;
     let e = if t >= 1.0 { 1.0 } else { t * t * (3.0 - 2.0 * t) };
     (r.from + (r.to - r.from) * e).clamp(0.0, 1.0)
 }
@@ -900,7 +925,8 @@ fn begin_reveal(from: f32, to: f32, hide: bool, restore: bool) {
 fn finish_reveal(ctx: &mut HostCtx<'_>) {
     let now = unix_now();
     let mut r = reveal_slot();
-    if !r.hide || now - r.started < REVEAL_SECS {
+    let secs = reveal_secs();
+    if !r.hide || (secs > 0.0 && now - r.started < secs) {
         return;
     }
     r.hide = false;
@@ -954,6 +980,7 @@ unsafe fn on_tray(ctx: &mut HostCtx<'_>, lparam: LPARAM) {
         } else {
             crate::host_log::line(&format!("tray: {id}"));
         }
+        ctx.tray.set_tip(ctx.cfg);
         invalidate_overlays(ctx.overlays);
         return;
     }
@@ -980,6 +1007,7 @@ unsafe fn on_tray(ctx: &mut HostCtx<'_>, lparam: LPARAM) {
                 ctx.cfg.retire_audio_engine();
                 i18n::set(&ctx.cfg.language);
                 crate::portal_win::adopt(ctx.cfg);
+                ctx.tray.set_tip(ctx.cfg);
                 invalidate_overlays(ctx.overlays);
                 let g1 = gui_objects(0);
                 let u1 = gui_objects(1);
@@ -996,7 +1024,7 @@ unsafe fn on_timer(ctx: &mut HostCtx<'_>) {
     let started = unix_now();
     ctx.tap.poll_signals();
     if !tray_win::MENU_OPEN.load(Ordering::SeqCst) {
-        if let Some(line) = ctx.tray.ensure(&ctx.cfg.hotkey) {
+        if let Some(line) = ctx.tray.ensure(ctx.cfg) {
             crate::host_log::line(&line);
         }
     }

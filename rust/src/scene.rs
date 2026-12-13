@@ -537,6 +537,19 @@ pub fn compose(input: ComposeInput<'_>) -> SceneMood {
 /// How long a weather, season, or day-part change takes to ease in.
 pub const MOOD_FADE_SECS: f64 = 0.90;
 
+static REDUCED_MOTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Windows sets this from `SPI_GETCLIENTAREAANIMATION`. Tests leave it off,
+/// so the 0.9 s crossfade stays covered.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn set_reduced_motion(on: bool) {
+    REDUCED_MOTION.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn reduced_motion() -> bool {
+    REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Smoothstep blend between two settled moods. `e == 0` is `from`, `e >= 1` is `to`
 /// with no leftover rounding, so a finished fade matches a scene that never faded.
 pub fn blend_mood(from: &SceneMood, to: &SceneMood, e: f32) -> SceneMood {
@@ -635,6 +648,14 @@ impl MoodFade {
     /// `now` is seconds on the same clock as the frame. The first sample, and any
     /// sample whose phase, weather, and season match the one on screen, is exact.
     pub fn present(&mut self, now: f64, mood: SceneMood) -> SceneMood {
+        if reduced_motion() {
+            let key = mood_identity(&mood);
+            self.key = key;
+            self.source = Some(mood.clone());
+            self.toward = Some(mood.clone());
+            self.started = now - MOOD_FADE_SECS;
+            return mood;
+        }
         let key = mood_identity(&mood);
         if self.source.is_none() {
             self.key = key;
