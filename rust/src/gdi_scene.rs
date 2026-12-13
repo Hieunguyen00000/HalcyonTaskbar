@@ -713,10 +713,14 @@ fn draw_train(g: &Graphics, cfg: &AppConfig, mood: &SceneMood, lw: f32, ground: 
     let phase0 = *origin.get_or_insert(seed - time / period);
     let p = debug.unwrap_or_else(|| transit::cycle(phase0, time, period));
     let st = transit::train_evaluate(p, lw, train_w, stop_left.max(0.0));
-    let y = ground - 1.2;
+    // The rail sits below the scenery ground: height minus max(7, 20% of height).
+    let lh = ground / 0.72;
+    let rail_y = lh - 7.0_f32.max(lh * 0.20);
+    let y = rail_y - 1.2;
+    let plat_top = rail_y - 0.8;
     let concrete = mix_u32(argb(255, 54, 58, 74), argb(255, 150, 150, 148), mood.day_k);
-    g.fill_rect(Brush::solid(concrete), plat_l, y - 0.8, plat_w, 3.7);
-    g.fill_rect(Brush::solid(argb(210, 232, 196, 70)), plat_l, y - 0.8, plat_w, 0.9);
+    g.fill_rect(Brush::solid(concrete), plat_l, plat_top, plat_w, 3.7);
+    g.fill_rect(Brush::solid(argb(210, 232, 196, 70)), plat_l, plat_top, plat_w, 0.9);
     if !st.visible {
         return;
     }
