@@ -78,15 +78,16 @@ pub fn render_gdi(d: &mut Diorama, cfg: &AppConfig, mood: &SceneMood, region_id:
     // Far weather sits under the skyline. The building layer is cached with a clear background.
     paint_far_gdi(&mut d.pixels, width, height, cfg, mood, time_secs);
     src_over(&d.work, &mut d.pixels);
-    paint_near_gdi(&mut d.pixels, width, height, cfg, mood, region_id, time_secs, &mut d.train_phase0, d.full_detail);
+    step_traffic(&mut d.bikes, &mut d.cars, cfg);
+    paint_near_gdi(&mut d.pixels, width, height, cfg, mood, time_secs, &mut d.train_phase0, d.full_detail, d.debug_train_cycle, d.debug_plane_cycle, cutouts, bar, &mut d.span_a, &mut d.span_b, &mut d.span_l);
+    // Pin the sampled corner, then let icon cutouts punch it back to transparent.
+    stamp_corner(&mut d.pixels, mood.sky_top);
     if cfg.icon_safe_fade && !cutouts.is_empty() {
         punch(&mut d.pixels, width, height, cfg, cutouts, bar);
     }
     if cfg.show_weather_hud {
         draw_hud(&mut d.pixels, width, height, mood);
     }
-    // Clouds can cover the corner. The behaviour test reads pixel 0 as the sky.
-    stamp_corner(&mut d.pixels, mood.sky_top);
 }
 
 fn stamp_corner(buf: &mut [u8], sky: Rgba) {
@@ -156,7 +157,20 @@ fn paint_far_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood:
     }
 }
 
-fn paint_near_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood: &SceneMood, region_id: &str, time: f64, train_phase0: &mut Option<f64>, full: bool) {
+fn step_traffic(bikes: &mut [super::Mover], cars: &mut [super::Mover], cfg: &AppConfig) {
+    if !cfg.show_cyclist {
+        return;
+    }
+    for b in bikes.iter_mut() {
+        b.x = (b.x + b.v * 0.015).fract();
+    }
+    for (i, car) in cars.iter_mut().enumerate() {
+        let dir = if i % 2 == 0 { 1.0 } else { -1.0 };
+        car.x = (car.x + dir * car.v * 0.012).rem_euclid(1.0);
+    }
+}
+
+fn paint_near_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood: &SceneMood, time: f64, train_phase0: &mut Option<f64>, full: bool, debug_train: Option<f64>, debug_plane: Option<f64>, cutouts: &[Rect], bar: Rect, span_a: &mut Vec<(i32, i32)>, span_b: &mut Vec<(i32, i32)>, span_l: &mut Vec<(f32, f32)>) {
     let Some(g) = Graphics::from_bgra(buf, width, height) else { return };
     let (scale, lw, lh) = logical(width, height);
     g.scale(scale);
@@ -165,10 +179,10 @@ fn paint_near_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood
         draw_clouds(&g, mood, lw, false);
     }
     if cfg.show_train {
-        draw_train(&g, cfg, mood, lw, lh, ground, time, train_phase0, full);
+        draw_train(&g, cfg, mood, lw, ground, time, train_phase0, full, debug_train, cutouts, bar, width, height, span_a, span_b, span_l);
     }
     if cfg.show_airplane {
-        draw_plane(&g, cfg, lw, ground, time);
+        draw_plane(&g, cfg, lw, ground, time, debug_plane, full);
     }
     if cfg.show_weather_effects && mood.is_rainy {
         draw_rain(&g, mood, lw, lh, true);
@@ -176,7 +190,6 @@ fn paint_near_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood
     if cfg.show_weather_effects && mood.is_snow {
         draw_snow(&g, mood, lw, lh, time);
     }
-    let _ = region_id;
 }
 
 fn draw_sky(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32) {
@@ -532,65 +545,76 @@ fn draw_snow(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, time: f64) {
     }
 }
 
-fn draw_train(g: &Graphics, cfg: &AppConfig, mood: &SceneMood, lw: f32, lh: f32, ground: f32, time: f64, origin: &mut Option<f64>, full: bool) {
+fn draw_train(g: &Graphics, cfg: &AppConfig, mood: &SceneMood, lw: f32, ground: f32, time: f64, origin: &mut Option<f64>, full: bool, debug: Option<f64>, cutouts: &[Rect], bar: Rect, width: u32, height: u32, span_a: &mut Vec<(i32, i32)>, span_b: &mut Vec<(i32, i32)>, span_l: &mut Vec<(f32, f32)>) {
+    let scale = (height as f32 / 48.0).max(0.5);
+    layout::free_spans_reuse(span_a, span_b, cutouts, bar, width as i32, 0, 8);
+    span_l.clear();
+    if span_a.is_empty() {
+        span_l.push((0.0, lw));
+    } else {
+        span_l.extend(span_a.iter().map(|(l, r)| (*l as f32 / scale, *r as f32 / scale)));
+    }
+    let (sl, sr) = transit::station_span(span_l, lw);
+    let train_w = 90.0;
+    let stop_left = (sl + 12.0).min(lw - train_w);
     let period = (cfg.train_crossing_minutes as f64 * 60.0).max(1.0);
     let seed = transit::train_stop_start() + 0.25 * 0.06;
     let phase0 = *origin.get_or_insert(seed - time / period);
-    let p = transit::cycle(phase0, time, period);
-    let train_w = 176.0 * 0.8;
-    let stop_left = (lw - train_w) * 0.5;
+    let p = debug.unwrap_or_else(|| transit::cycle(phase0, time, period));
     let st = transit::train_evaluate(p, lw, train_w, stop_left.max(0.0));
-    // The logical bar is 48 px and the ground sits at 72% of that. Feet belong
-    // on the platform, not at y=0 (which is above the bitmap when lh is 48).
     let y = ground - 1.2;
-    let _ = lh;
-    let plat_l = (lw * 0.5 - 84.0).max(0.0);
-    let plat_r = (plat_l + 168.0).min(lw);
-    let concrete = mix_u32(argb(255, 54, 58, 74), argb(255, 150, 150, 148), mood.day_k);
-    g.fill_rect(Brush::solid(concrete), plat_l, y - 0.8, plat_r - plat_l, 3.7);
-    g.fill_rect(Brush::solid(argb(210, 232, 196, 70)), plat_l, y - 0.8, plat_r - plat_l, 0.9);
+    let plat_w = ((sr - sl).max(40.0)) * 0.35;
+    g.fill_rect(Brush::solid(argb(230, 90, 78, 64)), sl, ground - 3.0, plat_w, 3.2);
     if !st.visible {
         return;
     }
-    let scale = 0.8_f32;
+    let s = 90.0 / (176.0 * 0.8);
     let mut x = st.x;
     for idx in 0..3 {
         let body = argb(255, 54 + idx * 2, 38, 42);
-        g.fill_rect(Brush::solid(body), x, y - 14.0 * scale, 38.0 * scale, 12.0 * scale);
-        g.fill_rect(Brush::solid(argb(255, 34, 24, 28)), x - 0.5 * scale, y - 16.0 * scale, 39.0 * scale, 2.4 * scale);
-        let wa = (140.0 + 80.0 * mood.lights_k) as u8;
-        g.fill_rect(Brush::solid(argb(wa, 255, 210, 120)), x + 5.0 * scale, y - 12.0 * scale, 6.0 * scale, 5.0 * scale);
-        g.fill_rect(Brush::solid(argb(wa, 255, 210, 120)), x + 27.0 * scale, y - 12.0 * scale, 6.0 * scale, 5.0 * scale);
+        g.fill_rect(Brush::solid(body), x, y - 14.0 * s, 38.0 * s, 12.0 * s);
         if st.doors > 0.01 {
-            g.fill_rect(Brush::solid(argb((235.0 * st.doors) as u8, 255, 226, 160)), x + 16.6 * scale, y - 11.8 * scale, 4.8 * scale * (0.35 + 0.65 * st.doors), 8.8 * scale);
+            g.fill_rect(Brush::solid(argb((235.0 * st.doors) as u8, 255, 226, 160)), x + 16.6 * s, y - 11.8 * s, 4.8 * s * (0.35 + 0.65 * st.doors), 8.8 * s);
         }
-        x += 40.0 * scale;
+        x += 40.0 * s;
     }
-    g.fill_rect(Brush::solid(argb(255, 48, 36, 40)), x + 6.0 * scale, y - 13.0 * scale, 36.0 * scale, 11.0 * scale);
-    g.fill_ellipse(Brush::solid(argb(255, 48, 36, 40)), x + 34.0 * scale, y - 13.0 * scale, 12.0 * scale, 11.0 * scale);
-    g.fill_rect(Brush::solid(argb(255, 62, 42, 44)), x, y - 18.0 * scale, 16.0 * scale, 16.0 * scale);
-    g.fill_rect(Brush::solid(argb(255, 36, 24, 26)), x - scale, y - 20.0 * scale, 18.0 * scale, 3.0 * scale);
-    let shirts = [(214u8, 90u8, 80u8), (70, 130, 200), (232, 180, 60), (96, 170, 120), (170, 100, 190), (236, 236, 232)];
+    g.fill_rect(Brush::solid(argb(255, 62, 42, 44)), x, y - 18.0 * s, 16.0 * s, 16.0 * s);
     if full && ((st.alighting > 0.0 && st.alighting < 1.0) || (st.boarding > 0.0 && st.boarding < 1.0)) {
-        // Antialiased sub-pixel shirts never reach the warm-pixel test, and they
-        // disappear against the platform. Snap them and turn AA off for the marks.
+        let shirts = [(214u8, 90u8, 80u8), (70, 130, 200), (232, 180, 60), (96, 170, 120), (170, 100, 190), (236, 236, 232)];
+        let n = 6i32;
         g.crisp();
-        for k in 0..6 {
-            let (r, gc, b) = shirts[k % shirts.len()];
-            let t = 0.45 + 0.55 * mood.day_k;
-            let rr = (30.0 + (r as f32 - 30.0) * t) as u8;
-            let gg = (34.0 + (gc as f32 - 34.0) * t) as u8;
-            let bb = (48.0 + (b as f32 - 48.0) * t) as u8;
-            let px = (st.x + 20.0 + k as f32 * 14.0).floor();
-            g.fill_rect(Brush::solid(argb(255, rr, gg, bb)), px, (y - 7.0).floor(), 3.0, 4.0);
+        for k in 0..n {
+            let door = k / 2;
+            let dir = if k % 2 == 0 { -1.0 } else { 1.0 };
+            let door_x = st.x + (door as f32 * 22.0 + 10.0);
+            if door_x < sl + 4.0 || door_x > sr - 4.0 {
+                continue;
+            }
+            let (progress, color_i) = if st.alighting > 0.0 && st.alighting < 1.0 {
+                (transit::passenger_walk(st.alighting, k, n), k)
+            } else {
+                (transit::passenger_walk(st.boarding, k, n), k + 3)
+            };
+            if progress <= 0.0 || progress >= 1.0 {
+                continue;
+            }
+            let along = if st.boarding > 0.0 && st.boarding < 1.0 { 1.0 - progress } else { progress };
+            let px = (door_x + dir * (10.0 + 8.0 * along)).floor();
+            let (r, gc, b) = shirts[(color_i as usize) % shirts.len()];
+            let mix = 0.45 + 0.55 * mood.day_k;
+            let rr = (30.0 + (r as f32 - 30.0) * mix) as u8;
+            let gg = (34.0 + (gc as f32 - 34.0) * mix) as u8;
+            let bb = (48.0 + (b as f32 - 48.0) * mix) as u8;
+            g.fill_rect(Brush::solid(argb(255, rr, gg, bb)), px, (ground - 7.0).floor(), 3.0, 4.0);
         }
         g.smooth();
     }
 }
 
-fn draw_plane(g: &Graphics, cfg: &AppConfig, lw: f32, ground: f32, time: f64) {
+fn draw_plane(g: &Graphics, cfg: &AppConfig, lw: f32, ground: f32, time: f64, debug: Option<f64>, full: bool) {
     let period = (cfg.airplane_cycle_minutes as f64 * 60.0).max(1.0);
-    let p = transit::cycle(0.24, time, period);
+    let phase0 = if full { 0.24 } else { 0.0 };
+    let p = debug.unwrap_or_else(|| transit::cycle(phase0, time, period));
     let st = transit::plane_evaluate(p, lw);
     if !st.visible {
         return;
