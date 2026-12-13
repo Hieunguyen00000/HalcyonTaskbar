@@ -108,6 +108,11 @@ pub fn active_hotkey<'a>(previous: &'a str, requested: &'a str, register_ok: boo
     if register_ok { requested } else { previous }
 }
 
+/// Button and checkbox captions treat `&` as a mnemonic. `&&` shows one ampersand.
+pub fn button_caption(text: &str) -> String {
+    text.replace('&', "&&")
+}
+
 pub fn uia_named_controls() -> Vec<(String, &'static str)> {
     specs()
         .iter()
@@ -442,6 +447,11 @@ mod tests {
         assert!(row_label(specs().iter().find(|s| s.id == "rain").unwrap(), &cfg).contains("tự phối"));
         assert_eq!(active_hotkey("F8", "Ctrl+Alt+F8", false), "F8");
         assert_eq!(active_hotkey("F8", "Ctrl+Alt+F8", true), "Ctrl+Alt+F8");
+        assert_eq!(button_caption("Ngày & đêm"), "Ngày && đêm");
+        assert_eq!(button_caption("Day & night"), "Day && night");
+        assert_eq!(button_caption("Kiểm tra & cập nhật"), "Kiểm tra && cập nhật");
+        assert_eq!(button_caption("Check & update"), "Check && update");
+        assert_eq!(combo_index(&cfg, "language"), 0);
         let back = config::parse_config_str(&config::to_pretty_json(&cfg)).unwrap();
         assert!(back.sound_manual.is_empty());
     }

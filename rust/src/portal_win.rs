@@ -108,17 +108,16 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
         };
         let font = GetStockObject(DEFAULT_GUI_FONT);
         for (index, spec) in portal_catalog::specs().iter().enumerate() {
-            let child = create_child(hwnd, instance, font, index as u16 + ID_BASE, spec, &state.draft);
-            if child.is_null() {
-                continue;
-            }
+            // UI Automation names a control from the static created immediately
+            // before it. The label has to exist first, or the control inherits
+            // the previous row's name.
             let name = portal_catalog::row_label(spec, &state.draft);
             let label = if matches!(spec.kind, Kind::Combo | Kind::Slider | Kind::Number) {
                 let label = CreateWindowExW(
                     0,
                     wide("STATIC").as_ptr(),
                     wide(&name).as_ptr(),
-                    WS_CHILD | WS_VISIBLE,
+                    WS_CHILD | WS_VISIBLE | SS_NOPREFIX,
                     16,
                     16,
                     180,
@@ -135,6 +134,13 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
             } else {
                 std::ptr::null_mut()
             };
+            let child = create_child(hwnd, instance, font, index as u16 + ID_BASE, spec, &state.draft);
+            if child.is_null() {
+                if !label.is_null() {
+                    DestroyWindow(label);
+                }
+                continue;
+            }
             let role = match spec.kind {
                 Kind::Combo => "ComboBox",
                 Kind::Check => "CheckBox",
@@ -152,7 +158,7 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
             0,
             wide("STATIC").as_ptr(),
             wide(&i18n::text("HotkeyActive")).as_ptr(),
-            WS_CHILD | WS_VISIBLE,
+            WS_CHILD | WS_VISIBLE | SS_NOPREFIX,
             16,
             16,
             220,
@@ -230,8 +236,8 @@ unsafe fn create_child(parent: HWND, instance: windows_sys::Win32::Foundation::H
     let name = portal_catalog::accessible_name(spec);
     let (class, style, text) = match spec.kind {
         Kind::Combo => ("COMBOBOX", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL_STYLE, String::new()),
-        Kind::Check => ("BUTTON", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, name.clone()),
-        Kind::Button => ("BUTTON", WS_CHILD | WS_VISIBLE | WS_TABSTOP, name.clone()),
+        Kind::Check => ("BUTTON", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, portal_catalog::button_caption(&name)),
+        Kind::Button => ("BUTTON", WS_CHILD | WS_VISIBLE | WS_TABSTOP, portal_catalog::button_caption(&name)),
         Kind::Slider => ("msctls_trackbar32", WS_CHILD | WS_VISIBLE | WS_TABSTOP, String::new()),
         Kind::Number => ("EDIT", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, portal_catalog::number_text(cfg, spec.id)),
     };
@@ -273,6 +279,8 @@ unsafe fn create_child(parent: HWND, instance: windows_sys::Win32::Foundation::H
 }
 
 const WS_VSCROLL_STYLE: u32 = 0x0020_0000;
+const SS_NOPREFIX: u32 = 0x0080;
+const WM_APP_LANG: u32 = 0x8000 + 9;
 
 unsafe fn fill_combo(hwnd: HWND, id: &str, cfg: &AppConfig) {
     let _ = SendMessageW(hwnd, CB_RESETCONTENT, 0, 0);
@@ -348,6 +356,14 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 DestroyWindow(hwnd);
             }
             0
+        }
+        WM_APP_LANG => {
+            state.syncing = true;
+            if let Some(kid) = state.kids.iter().find(|k| portal_catalog::specs().get(k.index).map(|s| s.id) == Some("language")) {
+                fill_combo(kid.hwnd, "language", &state.draft);
+            }
+            state.syncing = false;
+            1
         }
         WM_DPICHANGED => {
             place(state, hwnd);
@@ -442,7 +458,7 @@ unsafe fn on_control(state: &mut PortalState, hwnd: HWND, index: usize) {
                 "remix" => {
                     portal_catalog::remix(&mut state.draft);
                     crate::host_log::line("portal: remix cleared the manual mix");
-                    resync(state);
+                    resync(state, false);
                     retitle(state, hwnd);
                     publish(&state.draft);
                 }
@@ -462,18 +478,24 @@ unsafe fn on_control(state: &mut PortalState, hwnd: HWND, index: usize) {
     if lang_changed {
         i18n::set(&state.draft.language);
     }
-    resync(state);
+    resync(state, lang_changed);
     if lang_changed {
         retitle(state, hwnd);
+        // CB_SETCURSEL during CBN_SELCHANGE is overwritten when the notification
+        // returns. Re-apply the language index after this message.
+        PostMessageW(hwnd, WM_APP_LANG, 0, 0);
     }
     place(state, hwnd);
     publish(&state.draft);
 }
 
-unsafe fn resync(state: &mut PortalState) {
+unsafe fn resync(state: &mut PortalState, skip_language: bool) {
     state.syncing = true;
     for kid in &state.kids {
         let Some(spec) = portal_catalog::specs().get(kid.index) else { continue };
+        if skip_language && spec.id == "language" {
+            continue;
+        }
         match spec.kind {
             Kind::Combo => fill_combo(kid.hwnd, spec.id, &state.draft),
             Kind::Check if spec.id != "autostart" => {
@@ -499,7 +521,7 @@ unsafe fn retitle(state: &PortalState, hwnd: HWND) {
             set_text(kid.label, &name);
         }
         if matches!(spec.kind, Kind::Check | Kind::Button) {
-            set_text(kid.hwnd, &portal_catalog::accessible_name(spec));
+            set_text(kid.hwnd, &portal_catalog::button_caption(&portal_catalog::accessible_name(spec)));
         }
     }
     if !state.hotkey_note.is_null() {
@@ -596,11 +618,12 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
         if labeled {
             ShowWindow(kid.label, 5);
             let _ = SetWindowPos(kid.label, std::ptr::null_mut(), 16, y, 180, h, SWP_NOZORDER | SWP_NOACTIVATE);
-            let control_w = if spec.id == "hotkey" { 180 } else { (client.right - 216).max(80) };
-            let _ = SetWindowPos(kid.hwnd, std::ptr::null_mut(), 200, y, control_w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+            let _ = SetWindowPos(kid.hwnd, std::ptr::null_mut(), 200, y, (client.right - 216).max(80), h, SWP_NOZORDER | SWP_NOACTIVATE);
             if spec.id == "hotkey" && !state.hotkey_note.is_null() {
+                y += h + 4;
                 ShowWindow(state.hotkey_note, 5);
-                let _ = SetWindowPos(state.hotkey_note, std::ptr::null_mut(), 390, y, (client.right - 406).max(80), h, SWP_NOZORDER | SWP_NOACTIVATE);
+                let _ = SetWindowPos(state.hotkey_note, std::ptr::null_mut(), 16, y, (client.right - 32).max(120), h + 8, SWP_NOZORDER | SWP_NOACTIVATE);
+                y += 8;
             }
         } else {
             let _ = SetWindowPos(kid.hwnd, std::ptr::null_mut(), 16, y, (client.right - 32).max(120), h, SWP_NOZORDER | SWP_NOACTIVATE);

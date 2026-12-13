@@ -932,9 +932,10 @@ unsafe fn on_timer(ctx: &mut HostCtx<'_>) {
         ctx.synthetic,
         ctx.tap.attached,
     );
+    let spent_ms = ((unix_now() - started) * 1000.0).max(0.0) as f32;
+    note_render_cost(spent_ms);
     if FRAME_TIMER.load(Ordering::SeqCst).is_null() {
-        let spent = ((unix_now() - started) * 1000.0).round().max(0.0) as u32;
-        SetTimer(ctx.host, 1, pace::wait_after_frame_ms(delay, spent), None);
+        SetTimer(ctx.host, 1, pace::wait_after_frame_ms(delay, spent_ms.round() as u32), None);
     } else {
         schedule_frame(delay);
     }
@@ -1581,46 +1582,49 @@ fn frame_clock_label() -> &'static str {
 }
 
 fn schedule_frame(period_ms: u32) {
-    let now = filetime_now();
+    // Absolute FILETIME wakes are still quantized to the 15.6 ms system tick.
+    // A high-resolution timer honors a relative due time, so the deadline is
+    // kept on the performance counter and only the remaining wait is armed.
+    let now = qpc_100ns();
     let period = (period_ms.max(8) as i64) * 10_000;
     let previous = NEXT_FIRE.load(Ordering::SeqCst);
     let due = pace::next_deadline_100ns(previous, now, period);
     NEXT_FIRE.store(due, Ordering::SeqCst);
-    arm_absolute(due);
+    let remain = (due - qpc_100ns()).max(1);
+    arm_relative(remain);
 }
 
-fn filetime_now() -> i64 {
+fn qpc_100ns() -> i64 {
     #[link(name = "kernel32")]
     extern "system" {
-        fn GetSystemTimePreciseAsFileTime(time: *mut i64);
+        fn QueryPerformanceCounter(count: *mut i64) -> i32;
+        fn QueryPerformanceFrequency(freq: *mut i64) -> i32;
     }
-    let mut ft = 0i64;
-    unsafe { GetSystemTimePreciseAsFileTime(&mut ft) };
-    ft
+    static FREQ: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+    let mut freq = FREQ.load(Ordering::Relaxed);
+    if freq <= 0 {
+        let mut raw = 0i64;
+        unsafe { QueryPerformanceFrequency(&mut raw) };
+        freq = raw.max(1);
+        FREQ.store(freq, Ordering::Relaxed);
+    }
+    let mut now = 0i64;
+    unsafe { QueryPerformanceCounter(&mut now) };
+    now.saturating_mul(10_000_000) / freq
 }
 
-fn arm_absolute(filetime: i64) {
+fn arm_relative(hundred_ns: i64) {
     let timer = FRAME_TIMER.load(Ordering::SeqCst);
     if timer.is_null() {
         return;
     }
-    unsafe {
-        SetWaitableTimer(timer, &filetime, 0, None, std::ptr::null(), 0);
-    }
-}
-
-static NEXT_FIRE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
-
-fn arm_frame_timer(delay_ms: u32) {
-    let timer = FRAME_TIMER.load(Ordering::SeqCst);
-    if timer.is_null() {
-        return;
-    }
-    let due = -((delay_ms.max(1) as i64) * 10_000);
+    let due = -hundred_ns.max(1);
     unsafe {
         SetWaitableTimer(timer, &due, 0, None, std::ptr::null(), 0);
     }
 }
+
+static NEXT_FIRE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 struct FrameTimerGuard(windows_sys::Win32::Foundation::HANDLE);
 
@@ -1693,15 +1697,35 @@ unsafe fn smoke_step(smoke: Option<u64>, started: f64, phase: &mut u8, probe: &m
     None
 }
 
-fn note_frame_pace(now: f64) {
+struct Pace {
+    last: f64,
+    origin: f64,
+    gaps: Vec<f32>,
+    render: Vec<f32>,
+}
+
+fn pace_slot() -> std::sync::MutexGuard<'static, Pace> {
     use std::sync::Mutex;
-    struct Pace {
-        last: f64,
-        origin: f64,
-        gaps: Vec<f32>,
+    static PACE: Mutex<Pace> = Mutex::new(Pace { last: 0.0, origin: 0.0, gaps: Vec::new(), render: Vec::new() });
+    PACE.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn note_render_cost(ms: f32) {
+    if ms > 0.0 && ms < 5_000.0 {
+        pace_slot().render.push(ms);
     }
-    static PACE: Mutex<Pace> = Mutex::new(Pace { last: 0.0, origin: 0.0, gaps: Vec::new() });
-    let Ok(mut pace) = PACE.lock() else { return };
+}
+
+fn percentile(values: &mut [f32], pct: usize) -> f32 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    values[(values.len().saturating_mul(pct) / 100).min(values.len() - 1)]
+}
+
+fn note_frame_pace(now: f64) {
+    let mut pace = pace_slot();
     if pace.origin == 0.0 {
         pace.origin = now;
         pace.last = now;
@@ -1722,12 +1746,17 @@ fn note_frame_pace(now: f64) {
     }
     let sum: f32 = pace.gaps.iter().sum();
     let mean = sum / n as f32;
-    let mut sorted = pace.gaps.clone();
-    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let p95 = sorted[((n.saturating_mul(95)) / 100).min(n - 1)];
+    let p95 = percentile(&mut pace.gaps, 95);
     let fps = if mean > 0.0 { 1000.0 / mean } else { 0.0 };
-    crate::host_log::line(&format!("frame pace: avg_fps={fps:.1} p95_ms={p95:.1} n={n} clock={}", frame_clock_label()));
+    let render_n = pace.render.len().max(1) as f32;
+    let render_avg = pace.render.iter().sum::<f32>() / render_n;
+    let render_p95 = percentile(&mut pace.render, 95);
+    crate::host_log::line(&format!(
+        "frame pace: avg_fps={fps:.1} p95_ms={p95:.1} n={n} render_avg_ms={render_avg:.2} render_p95_ms={render_p95:.2} clock={}",
+        frame_clock_label()
+    ));
     pace.gaps.clear();
+    pace.render.clear();
     pace.origin = now;
 }
 

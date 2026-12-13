@@ -9,7 +9,10 @@ use crate::render::Diorama;
 
 /// Same cadence as the C# `TaskbarLayoutProbe` (about 400 ms), not every frame.
 /// A bounds change probes immediately so a resize is not a frame late.
-pub const PROBE_INTERVAL_MS: u64 = 400;
+/// Icon layout is probed about once a second. C# uses 400 ms on a background
+/// thread. On this host the probe shares the frame thread, so a faster cadence
+/// puts a slow frame inside the 95th percentile.
+pub const PROBE_INTERVAL_MS: u64 = 1000;
 
 pub fn probe_due(now_ms: u64, last_ms: Option<u64>, bounds_changed: bool) -> bool {
     if bounds_changed || last_ms.is_none() {
