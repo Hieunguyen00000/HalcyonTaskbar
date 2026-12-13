@@ -65,6 +65,14 @@ pub fn text_fits(text: &str, box_width: i32, font_px: i32) -> bool {
     text_width_px(text, font_px) + 2 <= box_width
 }
 
+/// Label column that fits every row, leaving at least 160 px for the control.
+pub fn label_column(labels: &[&str], font_px: i32, client_w: i32) -> i32 {
+    let font_px = font_px.max(1);
+    let need = labels.iter().map(|t| text_width_px(t, font_px)).max().unwrap_or(140);
+    let room = (client_w - 48 - 160).max(120);
+    need.clamp(140, room.max(140))
+}
+
 pub fn row_width_for(text: &str, dpi: i32) -> i32 {
     let font = px(13, dpi).max(12);
     text_width_px(text, font) + px(28, dpi)

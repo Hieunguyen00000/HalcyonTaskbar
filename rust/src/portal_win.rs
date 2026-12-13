@@ -12,11 +12,14 @@ use crate::portal_catalog::{self, Kind, Spec};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicPtr, Ordering};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{BeginPaint, EndPaint, FillRect, GetStockObject, PAINTSTRUCT, DEFAULT_GUI_FONT};
+use windows_sys::Win32::Graphics::Gdi::{
+    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint, FillRect, SetBkColor, SetTextColor, GetStockObject, PAINTSTRUCT, DEFAULT_GUI_FONT, HBRUSH, HDC, HFONT,
+};
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GetClientRect, GetParent, GetWindowLongPtrW, IsDialogMessageW, IsWindow, MessageBoxW, PostMessageW, SendMessageW, SetForegroundWindow,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_USERDATA, HMENU, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN,
-    WM_MOUSEWHEEL, WM_PAINT, WS_CHILD, WS_TABSTOP, WS_VISIBLE,
+    WM_MOUSEWHEEL, WM_PAINT, WS_CHILD, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 
 const ID_BASE: u16 = 1100;
@@ -64,17 +67,32 @@ struct Kid {
     index: usize,
 }
 
+struct SectionHead {
+    hwnd: HWND,
+    key: &'static str,
+}
+
 struct PortalState {
     host: HWND,
     saved: AppConfig,
     draft: AppConfig,
     kids: Vec<Kid>,
+    sections: Vec<SectionHead>,
+    status: HWND,
+    tip: HWND,
+    tip_text: Vec<Vec<u16>>,
     scroll: i32,
     content: i32,
     syncing: bool,
     close_after: bool,
     exit_after: bool,
     hotkey_note: HWND,
+    font: HFONT,
+    bg_brush: HBRUSH,
+    bg_color: u32,
+    text_color: u32,
+    title_color: u32,
+    light: bool,
 }
 
 pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
@@ -94,19 +112,32 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
         if hwnd.is_null() {
             return hwnd;
         }
+        let light = system_uses_light();
+        let (bg_color, text_color, title_color) = chrome_colors(light);
         let mut state = PortalState {
             host,
             saved: cfg.clone(),
             draft: cfg.clone(),
             kids: Vec::new(),
+            sections: Vec::new(),
+            status: std::ptr::null_mut(),
+            tip: std::ptr::null_mut(),
+            tip_text: Vec::new(),
             scroll: 0,
             content: 0,
             syncing: true,
             close_after: false,
             exit_after: false,
             hotkey_note: std::ptr::null_mut(),
+            font: std::ptr::null_mut(),
+            bg_brush: CreateSolidBrush(bg_color),
+            bg_color,
+            text_color,
+            title_color,
+            light,
         };
-        let font = GetStockObject(DEFAULT_GUI_FONT);
+        state.font = make_font(hwnd, &cfg.language, false);
+        let font = if state.font.is_null() { GetStockObject(DEFAULT_GUI_FONT) } else { state.font };
         for (index, spec) in portal_catalog::specs().iter().enumerate() {
             // UI Automation names a control from the static created immediately
             // before it. The label has to exist first, or the control inherits
@@ -152,7 +183,45 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
                 let expect = portal_catalog::accessible_name(spec);
                 crate::host_log::line(&format!("uia-expect: {role}|{expect}"));
             }
+            theme_child(child, light);
             state.kids.push(Kid { hwnd: child, label, index });
+        }
+        for key in portal_catalog::SECTION_KEYS {
+            let head = CreateWindowExW(
+                0,
+                wide("STATIC").as_ptr(),
+                wide(&i18n::text(key)).as_ptr(),
+                WS_CHILD | WS_VISIBLE | SS_NOPREFIX,
+                16,
+                16,
+                400,
+                22,
+                hwnd,
+                std::ptr::null_mut(),
+                instance,
+                std::ptr::null(),
+            );
+            if !head.is_null() {
+                let _ = SendMessageW(head, WM_SETFONT, font as usize, 1);
+                state.sections.push(SectionHead { hwnd: head, key });
+            }
+        }
+        state.status = CreateWindowExW(
+            0,
+            wide("STATIC").as_ptr(),
+            wide(&i18n::text("Saved")).as_ptr(),
+            WS_CHILD | WS_VISIBLE | SS_NOPREFIX,
+            16,
+            16,
+            400,
+            22,
+            hwnd,
+            std::ptr::null_mut(),
+            instance,
+            std::ptr::null(),
+        );
+        if !state.status.is_null() {
+            let _ = SendMessageW(state.status, WM_SETFONT, font as usize, 1);
         }
         state.hotkey_note = CreateWindowExW(
             0,
@@ -169,15 +238,25 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
             std::ptr::null(),
         );
         state.syncing = false;
-        let _ = SetWindowPos(hwnd, std::ptr::null_mut(), 80, 60, 540, 720, SWP_NOZORDER);
+        let _ = SetWindowPos(hwnd, std::ptr::null_mut(), 80, 60, 640, 780, SWP_NOZORDER);
         set_text(hwnd, &i18n::text("SettingsTitle"));
+        theme_child(hwnd, light);
+        rebuild_tips(&mut state, hwnd, instance);
         place(&mut state, hwnd);
         let n = state.kids.len();
+        let first = state.kids.first().map(|k| k.hwnd).unwrap_or(std::ptr::null_mut());
         let boxed = Box::new(state);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(boxed) as isize);
         PORTAL.store(hwnd as *mut c_void, Ordering::SeqCst);
         ShowWindow(hwnd, 5);
         SetForegroundWindow(hwnd);
+        if !first.is_null() {
+            #[link(name = "user32")]
+            extern "system" {
+                fn SetFocus(hwnd: HWND) -> HWND;
+            }
+            SetFocus(first);
+        }
         crate::host_log::line(&format!("portal: interactive controls n={n}"));
         hwnd
     }
@@ -366,12 +445,21 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             1
         }
         WM_DPICHANGED => {
+            apply_font(state, hwnd);
             place(state, hwnd);
             1
         }
         WM_PAINT => {
-            paint_back(hwnd);
+            paint_back(hwnd, state.bg_brush);
             1
+        }
+        0x0133 | 0x0134 | 0x0135 | 0x0136 | 0x0138 => {
+            let hdc = wparam as HDC;
+            let child = lparam as HWND;
+            let title = state.sections.iter().any(|s| s.hwnd == child);
+            SetTextColor(hdc, if title { state.title_color } else { state.text_color });
+            SetBkColor(hdc, state.bg_color);
+            state.bg_brush as LRESULT
         }
         // A dialog returns 0 so DefDlgProc can supply the UI Automation proxies.
         _ => 0,
@@ -444,7 +532,9 @@ unsafe fn on_control(state: &mut PortalState, hwnd: HWND, index: usize) {
         }
         Kind::Button => {
             match spec.id {
-                "save" => persist(state),
+                "save" => {
+                    persist(state, hwnd);
+                }
                 "close" => {
                     if confirm_close(state, hwnd) {
                         state.close_after = true;
@@ -484,7 +574,11 @@ unsafe fn on_control(state: &mut PortalState, hwnd: HWND, index: usize) {
         // CB_SETCURSEL during CBN_SELCHANGE is overwritten when the notification
         // returns. Re-apply the language index after this message.
         PostMessageW(hwnd, WM_APP_LANG, 0, 0);
+        apply_font(state, hwnd);
+        let instance = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null());
+        rebuild_tips(state, hwnd, instance);
     }
+    refresh_status(state);
     place(state, hwnd);
     publish(&state.draft);
 }
@@ -528,6 +622,10 @@ unsafe fn retitle(state: &PortalState, hwnd: HWND) {
         let key = i18n::text(if hotkey_ok() { "HotkeyActive" } else { "HotkeyTaken" });
         set_text(state.hotkey_note, &key);
     }
+    for head in &state.sections {
+        set_text(head.hwnd, &i18n::text(head.key));
+    }
+    refresh_status(state);
 }
 
 static HOTKEY_OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -554,16 +652,21 @@ pub fn set_hotkey_feedback(ok: bool, active_id: &str) {
     }
 }
 
-unsafe fn persist(state: &mut PortalState) {
+unsafe fn persist(state: &mut PortalState, hwnd: HWND) -> bool {
     state.draft.normalize();
     match config::save_path(&config::local_config_path(), &state.draft) {
         Ok(()) => {
             state.saved = state.draft.clone();
             publish(&state.draft);
+            refresh_status(state);
             crate::host_log::line("portal: saved config.json");
+            true
         }
         Err(err) => {
             crate::host_log::line(&format!("portal: save failed {err}"));
+            refresh_status(state);
+            MessageBoxW(hwnd, wide(&err).as_ptr(), wide(i18n::APP_NAME).as_ptr(), 0x10);
+            false
         }
     }
 }
@@ -574,10 +677,7 @@ unsafe fn confirm_close(state: &mut PortalState, hwnd: HWND) -> bool {
     }
     let answer = MessageBoxW(hwnd, wide(&i18n::text("UnsavedPrompt")).as_ptr(), wide(i18n::APP_NAME).as_ptr(), 0x3);
     match answer {
-        6 => {
-            persist(state);
-            true
-        }
+        6 => persist(state, hwnd),
         7 => {
             state.draft = state.saved.clone();
             publish(&state.saved);
@@ -600,8 +700,31 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
     let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     GetClientRect(hwnd, &mut client);
     let view = (client.bottom - client.top).max(1);
-    let mut y = 12 - state.scroll;
-    let mut content_bottom = 12;
+    let dpi = GetDpiForWindow(hwnd).max(96);
+    let font_px = ((15 * dpi) / 96).max(13) as i32;
+    let labels: Vec<String> = state
+        .kids
+        .iter()
+        .filter_map(|kid| {
+            let spec = portal_catalog::specs().get(kid.index)?;
+            if kid.label.is_null() {
+                return None;
+            }
+            Some(portal_catalog::row_label(spec, &state.draft))
+        })
+        .collect();
+    let refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+    let label_w = crate::portal_view::label_column(&refs, font_px, client.right.max(320));
+    let control_x = 16 + label_w + 12;
+    for head in &state.sections {
+        ShowWindow(head.hwnd, 0);
+    }
+    if !state.hotkey_note.is_null() {
+        ShowWindow(state.hotkey_note, 0);
+    }
+    let mut y = 14 - state.scroll;
+    let mut content_bottom = 14;
+    let mut last = "";
     for kid in &state.kids {
         let Some(spec) = portal_catalog::specs().get(kid.index) else { continue };
         let show = spec.kind != Kind::Number || portal_catalog::number_visible(&state.draft, spec.id);
@@ -612,26 +735,45 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
             }
             continue;
         }
+        let section = portal_catalog::section_key(spec.id);
+        if section != last {
+            if !last.is_empty() {
+                y += 14;
+            }
+            if !section.is_empty() {
+                if let Some(head) = state.sections.iter().find(|h| h.key == section) {
+                    ShowWindow(head.hwnd, 5);
+                    let _ = SetWindowPos(head.hwnd, std::ptr::null_mut(), 16, y, (client.right - 32).max(120), 22, SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+                y += 26;
+            }
+            last = section;
+        }
         ShowWindow(kid.hwnd, 5);
         let h = if spec.kind == Kind::Combo { 28 } else { 26 };
-        let labeled = !kid.label.is_null();
-        if labeled {
+        if !kid.label.is_null() {
             ShowWindow(kid.label, 5);
-            let _ = SetWindowPos(kid.label, std::ptr::null_mut(), 16, y, 180, h, SWP_NOZORDER | SWP_NOACTIVATE);
-            let _ = SetWindowPos(kid.hwnd, std::ptr::null_mut(), 200, y, (client.right - 216).max(80), h, SWP_NOZORDER | SWP_NOACTIVATE);
-            if spec.id == "hotkey" && !state.hotkey_note.is_null() {
-                y += h + 4;
-                ShowWindow(state.hotkey_note, 5);
-                let _ = SetWindowPos(state.hotkey_note, std::ptr::null_mut(), 16, y, (client.right - 32).max(120), h + 8, SWP_NOZORDER | SWP_NOACTIVATE);
-                y += 8;
-            }
+            let _ = SetWindowPos(kid.label, std::ptr::null_mut(), 16, y, label_w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+            let _ = SetWindowPos(kid.hwnd, std::ptr::null_mut(), control_x, y, (client.right - control_x - 16).max(80), h, SWP_NOZORDER | SWP_NOACTIVATE);
         } else {
             let _ = SetWindowPos(kid.hwnd, std::ptr::null_mut(), 16, y, (client.right - 32).max(120), h, SWP_NOZORDER | SWP_NOACTIVATE);
         }
-        y += h + 6;
+        y += h + 8;
+        if spec.id == "hotkey" && !state.hotkey_note.is_null() {
+            ShowWindow(state.hotkey_note, 5);
+            let _ = SetWindowPos(state.hotkey_note, std::ptr::null_mut(), 16, y, (client.right - 32).max(120), h + 6, SWP_NOZORDER | SWP_NOACTIVATE);
+            y += h + 8;
+        }
         content_bottom = y + state.scroll;
     }
-    state.content = content_bottom + 12;
+    if !state.status.is_null() {
+        y += 6;
+        ShowWindow(state.status, 5);
+        let _ = SetWindowPos(state.status, std::ptr::null_mut(), 16, y, (client.right - 32).max(120), 24, SWP_NOZORDER | SWP_NOACTIVATE);
+        y += 28;
+        content_bottom = y + state.scroll;
+    }
+    state.content = content_bottom + 16;
     let max_scroll = (state.content - view).max(0);
     if state.scroll > max_scroll {
         state.scroll = max_scroll;
@@ -647,15 +789,165 @@ unsafe fn scroll_by(state: &mut PortalState, hwnd: HWND, dy: i32) {
     place(state, hwnd);
 }
 
-unsafe fn paint_back(hwnd: HWND) {
+unsafe fn paint_back(hwnd: HWND, brush: HBRUSH) {
     let mut ps = std::mem::zeroed::<PAINTSTRUCT>();
     let hdc = BeginPaint(hwnd, &mut ps);
     let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     GetClientRect(hwnd, &mut client);
-    let brush = windows_sys::Win32::Graphics::Gdi::CreateSolidBrush(0x00262120);
-    FillRect(hdc, &client, brush);
-    windows_sys::Win32::Graphics::Gdi::DeleteObject(brush);
+    let owned = if brush.is_null() { CreateSolidBrush(0x00262120) } else { std::ptr::null_mut() };
+    FillRect(hdc, &client, if brush.is_null() { owned } else { brush });
+    if !owned.is_null() {
+        DeleteObject(owned);
+    }
     EndPaint(hwnd, &ps);
+}
+
+fn chrome_colors(light: bool) -> (u32, u32, u32) {
+    if light {
+        (0x00F7_F4F2, 0x0028_201C, 0x0078_4828)
+    } else {
+        (0x0026_2120, 0x00F2_EEE8, 0x00DC_C6BA)
+    }
+}
+
+fn system_uses_light() -> bool {
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(key: isize, sub: *const u16, value: *const u16, flags: u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32;
+    }
+    let sub = wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    let name = wide("AppsUseLightTheme");
+    let mut data = [0u8; 4];
+    let mut len = 4u32;
+    let rc = unsafe { RegGetValueW(0x8000_0001u32 as i32 as isize, sub.as_ptr(), name.as_ptr(), 0xFFFF, std::ptr::null_mut(), data.as_mut_ptr(), &mut len) };
+    rc == 0 && data[0] != 0
+}
+
+unsafe fn make_font(hwnd: HWND, lang: &str, bold: bool) -> HFONT {
+    let dpi = if hwnd.is_null() { 96 } else { GetDpiForWindow(hwnd).max(96) };
+    let px = -(((15 * dpi) / 96).max(13) as i32);
+    let (face, semi) = i18n::ui_font("Segoe UI", bold, lang, &["Segoe UI", "Yu Gothic UI", "Microsoft YaHei UI"]);
+    let weight = if semi || bold { 600 } else { 400 };
+    CreateFontW(px, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, wide(&face).as_ptr())
+}
+
+unsafe fn apply_font(state: &mut PortalState, hwnd: HWND) {
+    let next = make_font(hwnd, &state.draft.language, false);
+    if next.is_null() {
+        return;
+    }
+    if !state.font.is_null() {
+        DeleteObject(state.font);
+    }
+    state.font = next;
+    let set = |window: HWND| {
+        if !window.is_null() {
+            let _ = SendMessageW(window, WM_SETFONT, next as usize, 1);
+        }
+    };
+    for kid in &state.kids {
+        set(kid.hwnd);
+        set(kid.label);
+    }
+    for head in &state.sections {
+        set(head.hwnd);
+    }
+    set(state.status);
+    set(state.hotkey_note);
+}
+
+unsafe fn theme_child(hwnd: HWND, light: bool) {
+    if hwnd.is_null() || light {
+        return;
+    }
+    #[link(name = "uxtheme")]
+    extern "system" {
+        fn SetWindowTheme(hwnd: HWND, app: *const u16, id: *const u16) -> i32;
+    }
+    let name = wide("DarkMode_Explorer");
+    let _ = SetWindowTheme(hwnd, name.as_ptr(), std::ptr::null());
+}
+
+unsafe fn refresh_status(state: &PortalState) {
+    if state.status.is_null() {
+        return;
+    }
+    let key = if persisted_eq(&state.saved, &state.draft) { "Saved" } else { "Unsaved" };
+    set_text(state.status, &i18n::text(key));
+}
+
+unsafe fn rebuild_tips(state: &mut PortalState, hwnd: HWND, instance: windows_sys::Win32::Foundation::HINSTANCE) {
+    if !state.tip.is_null() && IsWindow(state.tip) != 0 {
+        DestroyWindow(state.tip);
+    }
+    state.tip = std::ptr::null_mut();
+    state.tip_text.clear();
+    let tools: Vec<(HWND, String)> = state
+        .kids
+        .iter()
+        .filter_map(|kid| {
+            let spec = portal_catalog::specs().get(kid.index)?;
+            Some((kid.hwnd, portal_catalog::accessible_name(spec)))
+        })
+        .collect();
+    state.tip = CreateWindowExW(
+        0,
+        wide("tooltips_class32").as_ptr(),
+        std::ptr::null(),
+        WS_POPUP | 0x01 | 0x02,
+        0,
+        0,
+        0,
+        0,
+        hwnd,
+        std::ptr::null_mut(),
+        instance,
+        std::ptr::null(),
+    );
+    if state.tip.is_null() {
+        return;
+    }
+    let _ = SendMessageW(state.tip, 0x0418, 0, 420);
+    #[repr(C)]
+    struct ToolInfo {
+        cb_size: u32,
+        flags: u32,
+        hwnd: HWND,
+        id: usize,
+        rect: RECT,
+        inst: isize,
+        text: *mut u16,
+        param: isize,
+    }
+    let tip = state.tip;
+    for (tool, name) in tools {
+        state.tip_text.push(wide(&name));
+        let text = state.tip_text.last_mut().unwrap().as_mut_ptr();
+        let info = ToolInfo {
+            cb_size: std::mem::size_of::<ToolInfo>() as u32,
+            flags: 0x0011,
+            hwnd,
+            id: tool as usize,
+            rect: RECT { left: 0, top: 0, right: 0, bottom: 0 },
+            inst: 0,
+            text,
+            param: 0,
+        };
+        let _ = SendMessageW(tip, 0x0432, 0, &info as *const ToolInfo as isize);
+    }
+}
+
+impl Drop for PortalState {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.font.is_null() {
+                DeleteObject(self.font);
+            }
+            if !self.bg_brush.is_null() {
+                DeleteObject(self.bg_brush);
+            }
+        }
+    }
 }
 
 unsafe fn state_of<'a>(hwnd: HWND) -> Option<&'a mut PortalState> {

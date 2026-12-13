@@ -109,7 +109,7 @@ fn render_preview(args: &[String], path: &str) -> Result<(), String> {
     let mut cycler = SeasonCycler::new();
     let season = cycler.current(local, &cfg.season, cfg.season_cycle_minutes, seasons::FALLBACK_LATITUDE);
     let preview = cfg.weather_preview.clone();
-    let mood = scene::compose(ComposeInput {
+    let mut mood = scene::compose(ComposeInput {
         cfg: &cfg,
         local,
         hour_override: hour,
@@ -117,6 +117,18 @@ fn render_preview(args: &[String], path: &str) -> Result<(), String> {
         season,
         weather_preview: &preview,
     });
+    if let Some(from_preview) = flag_value(args, "--blend-from") {
+        let t = flag_value(args, "--blend").and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.5).clamp(0.0, 1.0);
+        let from = scene::compose(ComposeInput {
+            cfg: &cfg,
+            local,
+            hour_override: hour,
+            live: None,
+            season,
+            weather_preview: &from_preview,
+        });
+        mood = scene::blend_mood(&from, &mood, t);
+    }
     let region = halcyon::regions::resolve(&cfg.region_mode, &cfg.weather_city, None, 0.0, 0.0, false);
     let mut d = Diorama::new();
     d.full_detail = !args.iter().any(|a| a == "--simple");

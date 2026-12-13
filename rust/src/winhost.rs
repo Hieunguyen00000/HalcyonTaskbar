@@ -1061,6 +1061,7 @@ fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, c
     let season = cycler.current(now, &cfg.season, cfg.season_cycle_minutes, seasons::FALLBACK_LATITUDE);
     let preview = cfg.effective_weather(None);
     let mood = scene::compose(ComposeInput { cfg, local: now, hour_override: None, live: None, season, weather_preview: preview });
+    let mood = scene::crossfade(mood, unix_now());
     let region = regions::resolve(&cfg.region_mode, &cfg.weather_city, None, 0.0, 0.0, false);
     let t = unix_now() - started;
     let mut motion = 0.0f32;

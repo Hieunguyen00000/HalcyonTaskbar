@@ -58,15 +58,6 @@ const SPECS: [Spec; 38] = [
     spec("master", Kind::Slider, "RowMasterVolume", None, "soundMasterVolume"),
     spec("automix", Kind::Check, "CheckAutoMix", None, "soundAutoMix"),
     spec("remix", Kind::Button, "ButtonRemix", None, ""),
-    spec("hotkey", Kind::Combo, "RowHotkey", None, "hotkey"),
-    spec("language", Kind::Combo, "RowLanguage", None, "language"),
-    spec("autostart", Kind::Check, "CheckAutostart", None, ""),
-    spec("autoupdate", Kind::Check, "CheckAutoUpdate", None, "autoUpdateEnabled"),
-    spec("startmin", Kind::Check, "CheckStartMinimized", None, "startMinimized"),
-    spec("update", Kind::Button, "ButtonUpdate", None, ""),
-    spec("close", Kind::Button, "ButtonClose", None, ""),
-    spec("exit", Kind::Button, "ButtonExit", None, ""),
-    spec("save", Kind::Button, "ButtonSave", None, ""),
     spec("rain", Kind::Slider, "Sound.rain", None, "soundVolumes"),
     spec("thunder", Kind::Slider, "Sound.thunder", None, "soundVolumes"),
     spec("wind", Kind::Slider, "Sound.wind", None, "soundVolumes"),
@@ -78,6 +69,41 @@ const SPECS: [Spec; 38] = [
     spec("insects", Kind::Slider, "Sound.insects", None, "soundVolumes"),
     spec("animals", Kind::Slider, "Sound.animals", None, "soundVolumes"),
     spec("waves", Kind::Slider, "Sound.waves", None, "soundVolumes"),
+    spec("hotkey", Kind::Combo, "RowHotkey", None, "hotkey"),
+    spec("language", Kind::Combo, "RowLanguage", None, "language"),
+    spec("autostart", Kind::Check, "CheckAutostart", None, ""),
+    spec("autoupdate", Kind::Check, "CheckAutoUpdate", None, "autoUpdateEnabled"),
+    spec("startmin", Kind::Check, "CheckStartMinimized", None, "startMinimized"),
+    spec("update", Kind::Button, "ButtonUpdate", None, ""),
+    spec("save", Kind::Button, "ButtonSave", None, ""),
+    spec("close", Kind::Button, "ButtonClose", None, ""),
+    spec("exit", Kind::Button, "ButtonExit", None, ""),
+];
+
+/// Card the control belongs to. Empty for the save / close / exit row.
+/// Matches the C# portal cards: scene, weather, season, scenery, sound, system, updates.
+pub fn section_key(id: &str) -> &'static str {
+    match id {
+        "region" => "InfoTitle",
+        "weather" | "weatherMinutes" | "effects" => "WeatherTitle",
+        "season" | "seasonMinutes" => "SeasonTitle",
+        "time" | "cycleMinutes" | "train" | "trainMinutes" | "plane" | "planeMinutes" | "traffic" | "ambient" | "padding" => "SceneryTitle",
+        "master" | "automix" | "remix" | "rain" | "thunder" | "wind" | "traffic-sound" | "horns" | "train-sound" | "airplane" | "birds"
+        | "insects" | "animals" | "waves" => "SoundTitle",
+        "hotkey" | "language" | "autostart" | "autoupdate" | "startmin" => "SystemTitle",
+        "update" => "UpdateTitle",
+        _ => "",
+    }
+}
+
+pub const SECTION_KEYS: [&str; 7] = [
+    "InfoTitle",
+    "WeatherTitle",
+    "SeasonTitle",
+    "SceneryTitle",
+    "SoundTitle",
+    "SystemTitle",
+    "UpdateTitle",
 ];
 
 const fn spec(id: &'static str, kind: Kind, name_key: &'static str, unit_key: Option<&'static str>, config_key: &'static str) -> Spec {
@@ -498,5 +524,40 @@ mod tests {
         assert_eq!(loaded.language, "vi");
         assert!(std::fs::read_dir(&dir).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("config.json.corrupt-")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sections_follow_the_card_order_and_labels_fit() {
+        let ids: Vec<_> = specs().iter().map(|s| s.id).collect();
+        let rain = ids.iter().position(|id| *id == "rain").unwrap();
+        let hotkey = ids.iter().position(|id| *id == "hotkey").unwrap();
+        let save = ids.iter().position(|id| *id == "save").unwrap();
+        assert!(rain < hotkey);
+        assert!(hotkey < save);
+        assert_eq!(specs().len(), 38);
+        for lang in ["vi", "en", "ja", "zh-Hans"] {
+            i18n::with_lang(lang, || {
+                let cfg = AppConfig::fresh();
+                let labels: Vec<String> = specs()
+                    .iter()
+                    .filter(|s| matches!(s.kind, Kind::Combo | Kind::Slider | Kind::Number))
+                    .map(|s| row_label(s, &cfg))
+                    .collect();
+                let refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+                let col = crate::portal_view::label_column(&refs, 15, 640);
+                for text in &labels {
+                    assert!(crate::portal_view::text_width_px(text, 15) <= col, "{lang} '{text}' wider than {col}");
+                }
+                for key in SECTION_KEYS {
+                    let title = i18n::text(key);
+                    assert!(!title.is_empty());
+                    assert!(crate::portal_view::text_width_px(&title, 15) + 40 <= 640, "{lang} {key} '{title}'");
+                }
+                for key in ["Saved", "Unsaved", "HotkeyTaken"] {
+                    let title = i18n::text(key);
+                    assert!(crate::portal_view::text_width_px(&title, 15) + 40 <= 640, "{lang} {key} '{title}'");
+                }
+            });
+        }
     }
 }

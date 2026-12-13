@@ -534,6 +534,147 @@ pub fn compose(input: ComposeInput<'_>) -> SceneMood {
     }
 }
 
+/// How long a weather, season, or day-part change takes to ease in.
+pub const MOOD_FADE_SECS: f64 = 0.55;
+
+/// Smoothstep blend between two settled moods. `e == 0` is `from`, `e >= 1` is `to`
+/// with no leftover rounding, so a finished fade matches a scene that never faded.
+pub fn blend_mood(from: &SceneMood, to: &SceneMood, e: f32) -> SceneMood {
+    if e <= 0.0 {
+        return from.clone();
+    }
+    if e >= 1.0 {
+        return to.clone();
+    }
+    let mut mood = to.clone();
+    let mix = |a: f32, b: f32| crate::transit::lerp(a, b, e);
+    mood.cloudiness = mix(from.cloudiness, to.cloudiness);
+    mood.rain_amt = mix(from.rain_amt, to.rain_amt);
+    mood.snow_amt = mix(from.snow_amt, to.snow_amt);
+    mood.snow_cover = mix(from.snow_cover, to.snow_cover);
+    mood.sun_x = mix(from.sun_x, to.sun_x);
+    mood.moon_phase = mix(from.moon_phase, to.moon_phase);
+    mood.hour = mix(from.hour, to.hour);
+    mood.day_k = mix(from.day_k, to.day_k);
+    mood.lights_k = mix(from.lights_k, to.lights_k);
+    mood.stars_k = mix(from.stars_k, to.stars_k);
+    mood.warm_k = mix(from.warm_k, to.warm_k);
+    mood.sun_t = mix(from.sun_t, to.sun_t);
+    mood.moon_t = mix(from.moon_t, to.moon_t);
+    mood.sky_top = from.sky_top.mix(to.sky_top, e);
+    mood.sky_mid = from.sky_mid.mix(to.sky_mid, e);
+    mood.sky_bot = from.sky_bot.mix(to.sky_bot, e);
+    mood.horizon_glow = from.horizon_glow.mix(to.horizon_glow, e);
+    mood.ground = from.ground.mix(to.ground, e);
+    mood.ground_hi = from.ground_hi.mix(to.ground_hi, e);
+    mood.silhouette = from.silhouette.mix(to.silhouette, e);
+    mood.accent = from.accent.mix(to.accent, e);
+    if e < 0.5 {
+        mood.phase = from.phase;
+        mood.kind = from.kind;
+        mood.season = from.season;
+        mood.is_day = from.is_day;
+        mood.is_night = from.is_night;
+        mood.is_rainy = from.is_rainy;
+        mood.is_storm = from.is_storm;
+        mood.is_fog = from.is_fog;
+        mood.is_cloudy = from.is_cloudy;
+        mood.is_clear = from.is_clear;
+        mood.is_snow = from.is_snow;
+        mood.condition = from.condition.clone();
+        mood.temperature_text = from.temperature_text.clone();
+        mood.place = from.place.clone();
+        mood.ok = from.ok;
+    }
+    mood
+}
+
+fn mood_identity(mood: &SceneMood) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mix = |h: &mut u64, b: u8| {
+        *h ^= b as u64;
+        *h = h.wrapping_mul(0x100_0000_01b3);
+    };
+    mix(&mut h, mood.phase as u8);
+    mix(&mut h, mood.kind as u8);
+    mix(&mut h, mood.season as u8);
+    h
+}
+
+/// Crossfade state for one overlay host. A settled scene is returned unchanged,
+/// so a still frame never depends on the fade.
+#[derive(Clone, Debug)]
+pub struct MoodFade {
+    key: u64,
+    source: Option<SceneMood>,
+    toward: Option<SceneMood>,
+    started: f64,
+}
+
+impl MoodFade {
+    pub const fn idle() -> Self {
+        Self { key: 0, source: None, toward: None, started: 0.0 }
+    }
+
+    fn ease(now: f64, started: f64) -> f32 {
+        let t = ((now - started) / MOOD_FADE_SECS).clamp(0.0, 1.0) as f32;
+        if t >= 1.0 {
+            1.0
+        } else {
+            crate::transit::smooth(t)
+        }
+    }
+
+    fn busy(&self, now: f64) -> bool {
+        self.source.is_some() && now - self.started < MOOD_FADE_SECS
+    }
+
+    /// `now` is seconds on the same clock as the frame. The first sample, and any
+    /// sample whose phase, weather, and season match the one on screen, is exact.
+    pub fn present(&mut self, now: f64, mood: SceneMood) -> SceneMood {
+        let key = mood_identity(&mood);
+        if self.source.is_none() {
+            self.key = key;
+            self.source = Some(mood.clone());
+            self.toward = Some(mood.clone());
+            self.started = now - MOOD_FADE_SECS;
+            return mood;
+        }
+        if key == self.key {
+            if !self.busy(now) {
+                self.source = Some(mood.clone());
+                self.toward = Some(mood.clone());
+                return mood;
+            }
+            self.toward = Some(mood.clone());
+            let e = Self::ease(now, self.started);
+            if e >= 1.0 {
+                self.source = Some(mood.clone());
+                return mood;
+            }
+            return blend_mood(self.source.as_ref().unwrap(), &mood, e);
+        }
+        let shown = if self.busy(now) {
+            blend_mood(self.source.as_ref().unwrap(), self.toward.as_ref().unwrap(), Self::ease(now, self.started).min(0.999))
+        } else {
+            self.source.clone().unwrap()
+        };
+        self.source = Some(shown);
+        self.toward = Some(mood.clone());
+        self.key = key;
+        self.started = now;
+        crate::host_log::line("scene: crossfade");
+        self.source.clone().unwrap()
+    }
+}
+
+/// Host entry. One fade shared by every monitor, because they share one mood.
+pub fn crossfade(mood: SceneMood, now: f64) -> SceneMood {
+    use std::sync::Mutex;
+    static FADE: Mutex<MoodFade> = Mutex::new(MoodFade::idle());
+    FADE.lock().unwrap_or_else(|p| p.into_inner()).present(now, mood)
+}
+
 pub fn arc_screen(t: f32, width: f32, horizon: f32) -> (f32, f32) {
     let x = t.clamp(0.0, 1.0) * width;
     let rise = (t.clamp(0.0, 1.0) * std::f32::consts::PI).sin();
@@ -568,5 +709,63 @@ impl EnsuredBar {
         let top = r + 1.6;
         let y = horizon - elev * (horizon - top);
         (x, y, elev)
+    }
+}
+
+#[cfg(test)]
+mod fade_tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use crate::seasons::SeasonId;
+    use crate::time::CivilTime;
+
+    fn mood(preview: &str, hour: f32) -> SceneMood {
+        let mut cfg = AppConfig::fresh();
+        cfg.weather_preview = preview.into();
+        cfg.time_mode = "day".into();
+        cfg.normalize();
+        compose(ComposeInput {
+            cfg: &cfg,
+            local: CivilTime::new(2026, 6, 21, 12, 0, 0),
+            hour_override: Some(hour),
+            live: None,
+            season: SeasonId::Summer,
+            weather_preview: preview,
+        })
+    }
+
+    #[test]
+    fn a_settled_scene_is_not_blended() {
+        let sunny = mood("sunny", 11.0);
+        let mut fade = MoodFade::idle();
+        let first = fade.present(10.0, sunny.clone());
+        assert_eq!(first.sky_top, sunny.sky_top);
+        assert_eq!(first.kind, sunny.kind);
+        let later = mood("sunny", 11.2);
+        let shown = fade.present(40.0, later.clone());
+        assert_eq!(shown.sky_top, later.sky_top);
+        assert_eq!(shown.hour, later.hour);
+        assert!(!shown.is_rainy);
+    }
+
+    #[test]
+    fn weather_eases_and_then_matches_the_target() {
+        let sunny = mood("sunny", 12.0);
+        let rain = mood("rain", 12.0);
+        assert_ne!(sunny.sky_top, rain.sky_top);
+        let mut fade = MoodFade::idle();
+        fade.present(0.0, sunny.clone());
+        let start = fade.present(5.0, rain.clone());
+        assert_eq!(start.sky_top, sunny.sky_top);
+        assert!(!start.is_rainy);
+        let mid = fade.present(5.0 + MOOD_FADE_SECS * 0.5, rain.clone());
+        assert_ne!(mid.sky_top, sunny.sky_top);
+        assert_ne!(mid.sky_top, rain.sky_top);
+        let done = fade.present(5.0 + MOOD_FADE_SECS, rain.clone());
+        assert_eq!(done.sky_top, rain.sky_top);
+        assert_eq!(done.sky_bot, rain.sky_bot);
+        assert_eq!(done.rain_amt, rain.rain_amt);
+        assert_eq!(done.kind, rain.kind);
+        assert!(done.is_rainy);
     }
 }
