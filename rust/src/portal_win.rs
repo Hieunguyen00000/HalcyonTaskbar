@@ -1166,45 +1166,19 @@ unsafe fn fade_portal(hwnd: HWND, hide: bool) -> bool {
     if hwnd.is_null() || !PORTAL_FADE.load(Ordering::Relaxed) || system_high_contrast() || !client_animation_on() {
         return false;
     }
-    if hide {
-        #[link(name = "user32")]
-        extern "system" {
-            fn AnimateWindow(hwnd: HWND, time: u32, flags: u32) -> i32;
-        }
-        // AW_HIDE | AW_BLEND. 120 ms, then the caller destroys the window.
-        return AnimateWindow(hwnd, 120, 0x0001_0000 | 0x0008_0000) != 0;
-    }
-    // A hidden window has no pixels, so blending it in flashes white or black.
-    // Show it at alpha 0, paint the real dark frame, then raise the alpha.
-    reveal_painted(hwnd)
-}
-
-unsafe fn reveal_painted(hwnd: HWND) -> bool {
     #[link(name = "user32")]
     extern "system" {
-        fn SetLayeredWindowAttributes(hwnd: HWND, key: u32, alpha: u8, flags: u32) -> i32;
+        fn AnimateWindow(hwnd: HWND, time: u32, flags: u32) -> i32;
     }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn Sleep(ms: u32);
+    // AW_BLEND, and AW_HIDE when closing. 120 ms, then the caller destroys or shows.
+    let flags = if hide { 0x0001_0000 | 0x0008_0000 } else { 0x0008_0000 };
+    if !hide {
+        // Paint the dark panel while the window is still hidden, then blend
+        // that frame in. Otherwise the first open flashes white.
+        paint_portal_now(hwnd);
+        ShowWindow(hwnd, 0);
     }
-    const WS_EX_LAYERED: isize = 0x0008_0000;
-    let ex = GetWindowLongPtrW(hwnd, -20);
-    SetWindowLongPtrW(hwnd, -20, ex | WS_EX_LAYERED);
-    if SetLayeredWindowAttributes(hwnd, 0, 0, 0x2) == 0 {
-        SetWindowLongPtrW(hwnd, -20, ex);
-        return false;
-    }
-    ShowWindow(hwnd, 8);
-    paint_portal_now(hwnd);
-    for step in 1..=12 {
-        let _ = SetLayeredWindowAttributes(hwnd, 0, (255 * step / 12) as u8, 0x2);
-        Sleep(10);
-    }
-    // Drop the layered surface so its bitmap does not stay in the working set.
-    SetWindowLongPtrW(hwnd, -20, ex);
-    paint_portal_now(hwnd);
-    true
+    AnimateWindow(hwnd, 120, flags) != 0
 }
 
 unsafe fn paint_portal_now(hwnd: HWND) {
