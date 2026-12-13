@@ -80,6 +80,7 @@ pub fn render_gdi(d: &mut Diorama, cfg: &AppConfig, mood: &SceneMood, region_id:
     paint_far_gdi(&mut d.pixels, width, height, cfg, mood, time_secs, &mut d.weather_motion, motion_steps);
     src_over(&d.work, &mut d.pixels);
     step_traffic(&mut d.bikes, &mut d.cars, cfg, motion_steps);
+    let live_glow = d.frames > 0;
     paint_near_gdi(
         &mut d.pixels,
         width,
@@ -100,6 +101,7 @@ pub fn render_gdi(d: &mut Diorama, cfg: &AppConfig, mood: &SceneMood, region_id:
         &mut d.span_l,
         &mut d.weather_motion,
         motion_steps,
+        live_glow,
     );
     // Pin the sampled corner. Behind the taskbar the scene stays continuous
     // (a faint dim under the icons, the way C# DimUnderIcons works). Safe mode
@@ -222,6 +224,7 @@ fn paint_near_gdi(
     span_l: &mut Vec<(f32, f32)>,
     motion: &mut WeatherMotion,
     steps: f32,
+    live_glow: bool,
 ) {
     let Some(g) = Graphics::from_bgra(buf, width, height) else { return };
     let (scale, lw, lh) = logical(width, height);
@@ -240,7 +243,7 @@ fn paint_near_gdi(
         draw_plane(&g, cfg, mood, lw, ground, time, plane_phase0, debug_plane, full);
     }
     if cfg.show_ambient_details && mood.lights_k > 0.02 {
-        draw_lamps_and_windows(&g, mood, lw, lh, ground, time);
+        draw_lamps_and_windows(&g, mood, lw, lh, ground, time, live_glow);
     }
     if cfg.show_weather_effects && mood.is_rainy {
         draw_rain(&g, motion, mood, lw, lh, true, steps);
@@ -733,6 +736,9 @@ pub struct WeatherMotion {
     rain_rng: Option<NetRandom>,
     far_clouds: Vec<CloudPuff>,
     near_clouds: Vec<CloudPuff>,
+    /// True after this frame created the rain seed. Both layers of that frame
+    /// stay on the original step so a one-frame render does not gain wind.
+    seeded_this_frame: bool,
 }
 
 impl WeatherMotion {
@@ -748,10 +754,12 @@ impl WeatherMotion {
             rain_rng: None,
             far_clouds: Vec::new(),
             near_clouds: Vec::new(),
+            seeded_this_frame: false,
         }
     }
 
     pub fn steps_for(&mut self, now: f64) -> f32 {
+        self.seeded_this_frame = false;
         let steps = crate::pace::frame_steps(self.last_time, now);
         self.last_time = Some(now);
         steps
@@ -855,9 +863,9 @@ fn make_drops(rnd: &mut NetRandom, n: i32, near: bool, lw: f32, lh: f32) -> Vec<
     out
 }
 
-fn step_drops(drops: &mut [DropS], rnd: &mut NetRandom, lw: f32, lh: f32, speed: f32, near: bool, scale: f32) {
+fn step_drops(drops: &mut [DropS], rnd: &mut NetRandom, lw: f32, lh: f32, speed: f32, near: bool, scale: f32, wind: f32) {
     for d in drops {
-        d.x += d.vx * speed * scale;
+        d.x += (d.vx * speed + wind) * scale;
         d.y += d.vy * speed * scale;
         if d.y > lh + 4.0 {
             d.y = -d.len;
@@ -896,6 +904,7 @@ fn ensure_rain(motion: &mut WeatherMotion, lw: f32, lh: f32) -> bool {
     motion.rain_rng = Some(rnd);
     motion.rain_ready = true;
     motion.lw = lw as i32;
+    motion.seeded_this_frame = true;
     true
 }
 
@@ -903,10 +912,18 @@ fn draw_rain(g: &Graphics, motion: &mut WeatherMotion, mood: &SceneMood, lw: f32
     let fresh = ensure_rain(motion, lw, lh);
     let scale = if fresh { 1.0 } else { steps };
     let speed = if mood.is_storm { 1.45 } else { 1.0 };
+    // Wind is applied only after the seed frame. The one-frame still stays put.
+    let wind = if fresh || motion.seeded_this_frame {
+        0.0
+    } else if mood.is_storm {
+        1.8
+    } else {
+        0.65
+    };
     let mut rng = motion.rain_rng.take().unwrap_or_else(|| actor_rng(lw as i32, lh));
-    step_drops(&mut motion.far_rain, &mut rng, lw, lh, speed, false, if near { 0.0 } else { scale });
+    step_drops(&mut motion.far_rain, &mut rng, lw, lh, speed, false, if near { 0.0 } else { scale }, if near { 0.0 } else { wind });
     if near {
-        step_drops(&mut motion.near_rain, &mut rng, lw, lh, speed, true, scale);
+        step_drops(&mut motion.near_rain, &mut rng, lw, lh, speed, true, scale, wind * 1.4);
     }
     motion.rain_rng = Some(rng);
     let drops = if near { &motion.near_rain } else { &motion.far_rain };
@@ -958,7 +975,7 @@ fn skip_flake(rnd: &mut NetRandom, layer: i32) {
     }
 }
 
-fn draw_lamps_and_windows(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, ground: f32, time: f64) {
+fn draw_lamps_and_windows(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, ground: f32, time: f64, live_glow: bool) {
     let lk = mood.lights_k;
     let mut rnd = NetRandom::new(17 + lw as i32);
     let city_l = lw * 0.58;
@@ -991,6 +1008,12 @@ fn draw_lamps_and_windows(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, grou
         let h = 9.0 + (i % 3) as f32;
         let y1 = ground + 2.0;
         g.draw_line(Pen::new(argb(180, 20, 18, 16), 1.2), x, y1, x, y1 - h);
+        if live_glow {
+            let ha = (48.0 * lk) as u8;
+            if ha > 0 {
+                g.fill_ellipse(Brush::solid(argb(ha, 255, 196, 120)), x - 7.0, y1 - h - 8.0, 14.0, 12.0);
+            }
+        }
         g.fill_ellipse(Brush::solid(head), x - 1.5, y1 - h - 2.2, 3.2, 2.6);
         let cone = Path::new();
         cone.poly(&[(x, y1 - h), (x - 9.0, y1 + 2.0), (x + 9.0, y1 + 2.0)]);

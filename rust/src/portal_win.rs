@@ -89,7 +89,9 @@ struct PortalState {
     hotkey_note: HWND,
     font: HFONT,
     bg_brush: HBRUSH,
+    hover_brush: HBRUSH,
     bg_color: u32,
+    hover_color: u32,
     text_color: u32,
     title_color: u32,
     light: bool,
@@ -113,7 +115,7 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
             return hwnd;
         }
         let light = system_uses_light();
-        let (bg_color, text_color, title_color) = chrome_colors(light);
+        let (bg_color, text_color, title_color, hover_color) = chrome_colors(light);
         let mut state = PortalState {
             host,
             saved: cfg.clone(),
@@ -131,7 +133,9 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
             hotkey_note: std::ptr::null_mut(),
             font: std::ptr::null_mut(),
             bg_brush: CreateSolidBrush(bg_color),
+            hover_brush: CreateSolidBrush(hover_color),
             bg_color,
+            hover_color,
             text_color,
             title_color,
             light,
@@ -467,9 +471,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 }
                 GetFocus() == child
             };
+            let hover = HOVER.load(Ordering::Relaxed) == child as isize;
             SetTextColor(hdc, if title || focused { state.title_color } else { state.text_color });
-            SetBkColor(hdc, state.bg_color);
-            state.bg_brush as LRESULT
+            SetBkColor(hdc, if hover { state.hover_color } else { state.bg_color });
+            (if hover { state.hover_brush } else { state.bg_brush }) as LRESULT
         }
         // A dialog returns 0 so DefDlgProc can supply the UI Automation proxies.
         _ => 0,
@@ -812,11 +817,11 @@ unsafe fn paint_back(hwnd: HWND, brush: HBRUSH) {
     EndPaint(hwnd, &ps);
 }
 
-fn chrome_colors(light: bool) -> (u32, u32, u32) {
+fn chrome_colors(light: bool) -> (u32, u32, u32, u32) {
     if light {
-        (0x00F7_F4F2, 0x0028_201C, 0x0078_4828)
+        (0x00F7_F4F2, 0x0028_201C, 0x0078_4828, 0x00F3_EEEA)
     } else {
-        (0x0026_2120, 0x00F2_EEE8, 0x00DC_C6BA)
+        (0x0026_2120, 0x00F2_EEE8, 0x00DC_C6BA, 0x004C_423E)
     }
 }
 
@@ -956,6 +961,9 @@ impl Drop for PortalState {
             if !self.bg_brush.is_null() {
                 DeleteObject(self.bg_brush);
             }
+            if !self.hover_brush.is_null() {
+                DeleteObject(self.hover_brush);
+            }
         }
     }
 }
@@ -993,6 +1001,47 @@ unsafe fn subclass_for_accessibility(hwnd: HWND) {
     let _ = SetWindowSubclass(hwnd, child_accessible, 1, 0);
 }
 
+static HOVER: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+fn invalidate_window(hwnd: HWND) {
+    if hwnd.is_null() {
+        return;
+    }
+    unsafe {
+        #[link(name = "user32")]
+        extern "system" {
+            fn InvalidateRect(hwnd: HWND, rect: *const RECT, erase: i32) -> i32;
+        }
+        let _ = InvalidateRect(hwnd, std::ptr::null(), 0);
+    }
+}
+
+fn note_hover(hwnd: HWND) {
+    let prev = HOVER.swap(hwnd as isize, Ordering::Relaxed);
+    if prev == hwnd as isize {
+        return;
+    }
+    unsafe {
+        #[repr(C)]
+        struct Track {
+            size: u32,
+            flags: u32,
+            hwnd: HWND,
+            time: u32,
+        }
+        #[link(name = "user32")]
+        extern "system" {
+            fn TrackMouseEvent(event: *mut Track) -> i32;
+        }
+        let mut track = Track { size: std::mem::size_of::<Track>() as u32, flags: 2, hwnd, time: 0 };
+        let _ = TrackMouseEvent(&mut track);
+        let parent = GetParent(hwnd);
+        if !parent.is_null() {
+            invalidate_window(parent);
+        }
+    }
+}
+
 unsafe extern "system" fn child_accessible(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
     #[link(name = "comctl32")]
     extern "system" {
@@ -1010,6 +1059,15 @@ unsafe extern "system" fn child_accessible(hwnd: HWND, msg: u32, wparam: WPARAM,
     // OBJID_CLIENT. The standard proxy is what turns a Button into a CheckBox
     // or Button pattern and a trackbar into a Slider. Without it, UI Automation
     // reports every native control as a Pane.
+    if msg == 0x0200 {
+        note_hover(hwnd);
+    } else if msg == 0x02A2 && HOVER.load(Ordering::Relaxed) == hwnd as isize {
+        HOVER.store(0, Ordering::Relaxed);
+        let parent = GetParent(hwnd);
+        if !parent.is_null() {
+            invalidate_window(parent);
+        }
+    }
     if msg == 0x003D && lparam as u32 == 0xFFFF_FFFC {
         if let Some(result) = standard_accessible(hwnd, wparam) {
             return result;
