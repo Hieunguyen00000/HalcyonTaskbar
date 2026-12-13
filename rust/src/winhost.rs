@@ -36,11 +36,22 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::RegisterHotKey;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowExW, FindWindowW, GetMessageW, GetWindowRect, PostQuitMessage, RegisterClassExW,
-    SetTimer, SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, ULW_ALPHA, WM_DESTROY, WM_HOTKEY, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW, FindWindowW, GetMessageW, GetWindowRect, IsWindow, PeekMessageW,
+    PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SendMessageW, SetTimer, SetWindowPos, ShowWindow, TranslateMessage,
+    UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, ULW_ALPHA, WM_DESTROY,
+    WM_DPICHANGED, WM_HOTKEY, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
+
+#[link(name = "user32")]
+extern "system" {
+    fn GetGuiResources(process: windows_sys::Win32::Foundation::HANDLE, flags: u32) -> u32;
+}
+
+#[link(name = "wtsapi32")]
+extern "system" {
+    fn WTSRegisterSessionNotification(hwnd: HWND, flags: u32) -> i32;
+    fn WTSUnRegisterSessionNotification(hwnd: HWND) -> i32;
+}
 
 const AC_SRC_OVER: u8 = 0;
 const AC_SRC_ALPHA: u8 = 1;
@@ -145,7 +156,16 @@ struct Overlay {
     last_place: Rect,
     last_probe_ms: Option<u64>,
     shown: bool,
+    cutouts: Vec<Rect>,
 }
+
+const WM_DISPLAYCHANGE: u32 = 0x007E;
+const WM_POWERBROADCAST: u32 = 0x0218;
+const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
+const PBT_APMRESUMEAUTOMATIC: WPARAM = 0x12;
+const PBT_APMRESUMESUSPEND: WPARAM = 0x7;
+const WTS_SESSION_LOCK: WPARAM = 0x7;
+const WTS_SESSION_UNLOCK: WPARAM = 0x8;
 
 pub fn run(args: &[String]) -> Result<(), String> {
     install_panic_log();
@@ -182,6 +202,88 @@ fn acquire_singleton() -> Option<windows_sys::Win32::Foundation::HANDLE> {
         }
         Some(handle)
     }
+}
+
+fn gui_objects(flag: u32) -> u32 {
+    unsafe { GetGuiResources(windows_sys::Win32::System::Threading::GetCurrentProcess(), flag) }
+}
+
+fn invalidate_overlays(overlays: &mut [Overlay]) {
+    for o in overlays {
+        o.last_probe_ms = None;
+        o.last_place = Rect::empty();
+        o.shown = false;
+    }
+}
+
+/// Create and destroy an overlay, cycle DIB sizes, and open and close settings.
+/// GDI and USER counts must stay flat. This runs on Windows CI with no Explorer.
+unsafe fn smoke_exercise(host: HWND, instance: windows_sys::Win32::Foundation::HINSTANCE, overlay_class: *const u16, cfg: &AppConfig) -> Result<(), String> {
+    // The first real window loads theme brushes that stay for the process.
+    // Count objects only after that warmup, then require the stress pass to stay flat.
+    cycle_overlay_and_settings(host, instance, overlay_class, cfg, 4)?;
+    let g0 = gui_objects(0);
+    let u0 = gui_objects(1);
+    cycle_overlay_and_settings(host, instance, overlay_class, cfg, 4000)?;
+    let g1 = gui_objects(0);
+    let u1 = gui_objects(1);
+    crate::host_log::line(&format!("smoke gdi {g0}->{g1} user {u0}->{u1}"));
+    if g1 > g0.saturating_add(2) || u1 > u0.saturating_add(2) {
+        return Err(format!("gui objects grew gdi {g0}->{g1} user {u0}->{u1}"));
+    }
+    Ok(())
+}
+
+unsafe fn cycle_overlay_and_settings(host: HWND, instance: windows_sys::Win32::Foundation::HINSTANCE, overlay_class: *const u16, cfg: &AppConfig, passes: u32) -> Result<(), String> {
+    let overlay = CreateWindowExW(
+        WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        overlay_class,
+        wide("HalcyonSmoke").as_ptr(),
+        WS_POPUP,
+        0,
+        0,
+        64,
+        32,
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+        instance,
+        std::ptr::null(),
+    );
+    if overlay.is_null() {
+        return Err("smoke overlay was not created".into());
+    }
+    let mut dib = Dib::empty();
+    for i in 0..passes {
+        let w = 16 + (i % 17) * 8;
+        let h = 8 + (i % 5) * 4;
+        if !dib.ensure(w, h) {
+            return Err(format!("dib ensure {w}x{h} failed"));
+        }
+        SetWindowPos(overlay, std::ptr::null_mut(), 0, 0, w, h, SWP_NOMOVE | SWP_NOACTIVATE);
+    }
+    dib.destroy();
+    drop(dib);
+    DestroyWindow(overlay);
+    let settings = crate::portal_win::open(host, cfg);
+    if settings.is_null() {
+        return Err("settings window was not created".into());
+    }
+    let mut suggested = RECT { left: 80, top: 80, right: 600, bottom: 720 };
+    SendMessageW(settings, WM_DPICHANGED, 144, &mut suggested as *mut RECT as isize);
+    DestroyWindow(settings);
+    let mut tray = TrayIcon::add(host);
+    let tray_line = tray.status_line();
+    drop(tray);
+    crate::host_log::line(&tray_line);
+    let mut msg = MSG { hwnd: std::ptr::null_mut(), message: 0, wParam: 0, lParam: 0, time: 0, pt: POINT { x: 0, y: 0 } };
+    while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+        if msg.message == WM_DESTROY && msg.hwnd == host {
+            PostQuitMessage(0);
+        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    Ok(())
 }
 
 fn smoke_seconds(args: &[String]) -> Option<u64> {
@@ -224,6 +326,17 @@ unsafe fn message_loop(cfg: &mut AppConfig, session: &mut ShellSession, overlays
         return Err("host window failed".into());
     }
     crate::host_log::line("host window created");
+    let taskbar_created = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
+    let _ = WTSRegisterSessionNotification(host, 0);
+    if smoke.is_some() {
+        smoke_exercise(host, instance, class_overlay.as_ptr(), cfg)?;
+        let mut suggested = RECT { left: 0, top: 0, right: 64, bottom: 32 };
+        SendMessageW(host, WM_DPICHANGED, 96, &mut suggested as *mut RECT as isize);
+        PostMessageW(host, WM_DISPLAYCHANGE, 0, 0);
+        if taskbar_created != 0 {
+            PostMessageW(host, taskbar_created, 0, 0);
+        }
+    }
     if let Some(hk) = crate::hotkey::try_parse(&cfg.hotkey) {
         RegisterHotKey(host, 1, hk.modifiers, hk.vk);
     }
@@ -251,6 +364,7 @@ unsafe fn message_loop(cfg: &mut AppConfig, session: &mut ShellSession, overlays
     let mut tray = TrayIcon::add(host);
     crate::host_log::line(&tray.status_line());
     let mut audio: Option<AudioIo> = None;
+    let mut session_locked = false;
     let mut layouts: std::collections::HashMap<u64, crate::layout::LayoutSnapshot> = std::collections::HashMap::new();
     let started = unix_now();
     let smoke_deadline = smoke.map(|secs| started + secs as f64);
@@ -259,6 +373,45 @@ unsafe fn message_loop(cfg: &mut AppConfig, session: &mut ShellSession, overlays
         if smoke_deadline.is_some_and(|deadline| unix_now() >= deadline) {
             crate::host_log::line("smoke: deadline, quitting");
             PostQuitMessage(0);
+        }
+        if taskbar_created != 0 && msg.message == taskbar_created {
+            crate::host_log::line("TaskbarCreated");
+            overlays.retain(|o| IsWindow(o.hwnd) != 0);
+            invalidate_overlays(overlays);
+            if smoke.is_none() {
+                let again = FindWindowW(wide("Shell_TrayWnd").as_ptr(), std::ptr::null());
+                let mut new_pid = 0u32;
+                if !again.is_null() {
+                    windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(again, &mut new_pid);
+                }
+                if new_pid != 0 && session.explorer_pid != Some(new_pid) {
+                    crate::host_log::line(&format!("explorer pid {new_pid}, reattaching tap"));
+                    let path = tap_dll_path();
+                    tap = TapSession::attach(new_pid, &path);
+                    if tap.attached {
+                        session.note_attached(new_pid);
+                    }
+                }
+            }
+        }
+        if msg.message == WM_DISPLAYCHANGE || msg.message == WM_DPICHANGED {
+            crate::host_log::line("display or dpi change");
+            invalidate_overlays(overlays);
+        }
+        if msg.message == WM_WTSSESSION_CHANGE {
+            if msg.wParam == WTS_SESSION_LOCK {
+                session_locked = true;
+                crate::host_log::line("session lock");
+            } else if msg.wParam == WTS_SESSION_UNLOCK {
+                session_locked = false;
+                crate::host_log::line("session unlock");
+                invalidate_overlays(overlays);
+            }
+        }
+        if msg.message == WM_POWERBROADCAST && (msg.wParam == PBT_APMRESUMEAUTOMATIC || msg.wParam == PBT_APMRESUMESUSPEND) {
+            crate::host_log::line("resume");
+            session_locked = false;
+            invalidate_overlays(overlays);
         }
         if msg.message == WM_HOTKEY {
             match session.toggle_hotkey() {
@@ -285,6 +438,17 @@ unsafe fn message_loop(cfg: &mut AppConfig, session: &mut ShellSession, overlays
                         tap.signal_restore();
                         PostQuitMessage(0);
                     }
+                    "reload" => {
+                        let (fresh, err) = config::load_path(&config::local_config_path());
+                        if err.is_none() {
+                            *cfg = fresh;
+                            cfg.retire_audio_engine();
+                            i18n::set(&cfg.language);
+                            crate::host_log::line("config reloaded");
+                        } else {
+                            crate::host_log::line(&format!("config reload failed {err:?}"));
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -300,12 +464,16 @@ unsafe fn message_loop(cfg: &mut AppConfig, session: &mut ShellSession, overlays
             if !session.gate.overlay_visible {
                 audio = None;
             }
-            let delay = paint(cfg, session, overlays, cycler, instance, class_overlay.as_ptr(), started, &mut layouts);
+            let delay = paint(cfg, session, overlays, cycler, instance, class_overlay.as_ptr(), started, &mut layouts, session_locked);
             SetTimer(host, 1, delay, None);
         }
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+        // DefWindowProc reads lParam as a RECT. A broadcast with no rect must not be dispatched.
+        if !(msg.message == WM_DPICHANGED && msg.lParam == 0) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
     }
+    let _ = WTSUnRegisterSessionNotification(host);
     crate::host_log::line("message loop ended");
     session.exit();
     tap.signal_restore();
@@ -408,7 +576,7 @@ mod dib_tests {
     }
 }
 
-fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, cycler: &mut SeasonCycler, instance: windows_sys::Win32::Foundation::HINSTANCE, overlay_class: *const u16, started: f64, layouts: &mut std::collections::HashMap<u64, crate::layout::LayoutSnapshot>) -> u32 {
+fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, cycler: &mut SeasonCycler, instance: windows_sys::Win32::Foundation::HINSTANCE, overlay_class: *const u16, started: f64, layouts: &mut std::collections::HashMap<u64, crate::layout::LayoutSnapshot>, locked: bool) -> u32 {
     let mut bars = Vec::new();
     unsafe {
         let mut prev: HWND = std::ptr::null_mut();
@@ -429,7 +597,7 @@ fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, c
     }
     let ids: Vec<u64> = bars.iter().map(|h| *h as u64).collect();
     overlays.retain(|o| ids.contains(&o.id));
-    let paused = PowerFlags { overlay_visible: session.gate.overlay_visible, locked: false, fullscreen: false }.paused();
+    let paused = PowerFlags { overlay_visible: session.gate.overlay_visible, locked, fullscreen: false }.paused();
     if paused {
         for o in overlays.iter_mut() {
             o.diorama.release_static();
@@ -439,8 +607,8 @@ fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, c
     }
     let now = CivilTime::from_unix_seconds(unix_now());
     let season = cycler.current(now, &cfg.season, cfg.season_cycle_minutes, seasons::FALLBACK_LATITUDE);
-    let preview = cfg.effective_weather(None).to_string();
-    let mood = scene::compose(ComposeInput { cfg, local: now, hour_override: None, live: None, season, weather_preview: &preview });
+    let preview = cfg.effective_weather(None);
+    let mood = scene::compose(ComposeInput { cfg, local: now, hour_override: None, live: None, season, weather_preview: preview });
     let region = regions::resolve(&cfg.region_mode, &cfg.weather_city, None, 0.0, 0.0, false);
     let t = unix_now() - started;
     let mut motion = 0.0f32;
@@ -477,6 +645,7 @@ fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, c
                     last_place: Rect::empty(),
                     last_probe_ms: None,
                     shown: false,
+                    cutouts: Vec::new(),
                 });
             }
         }
@@ -491,8 +660,15 @@ fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, c
             layouts.insert(id, snap);
             slot.last_probe_ms = Some(now_ms);
         }
-        let cutouts = layouts.get(&id).map(|s| s.items.clone()).unwrap_or_default();
+        let mut cutouts = std::mem::take(&mut slot.cutouts);
+        if let Some(s) = layouts.get(&id) {
+            cutouts.clear();
+            cutouts.extend_from_slice(&s.items);
+        } else {
+            cutouts.clear();
+        }
         slot.diorama.render(cfg, &mood, region.id, t, rect.w as u32, rect.h as u32, &cutouts, rect);
+        slot.cutouts = cutouts;
         motion = motion.max(pace::motion_of(mood.rain_amt, mood.snow_amt, mood.is_storm, cfg.show_train, cfg.show_airplane, cfg.show_ambient_details, cfg.show_cyclist));
         let hash = fnv_pixels(slot.diorama.pixels());
         let place_changed = slot.last_place != rect || !slot.shown;

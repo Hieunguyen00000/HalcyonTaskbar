@@ -175,29 +175,38 @@ pub fn column_visibility(cutouts: &[Rect], bounds: Rect, width: i32, pad: i32, f
 }
 
 pub fn free_spans(cutouts: &[Rect], bounds: Rect, width: i32, guard: i32, min_width: i32) -> Vec<(i32, i32)> {
-    let mut spans = vec![(0, width)];
+    let mut spans = Vec::new();
+    let mut scratch = Vec::new();
+    free_spans_reuse(&mut spans, &mut scratch, cutouts, bounds, width, guard, min_width);
+    spans
+}
+
+/// Same result as [`free_spans`], writing into two buffers the caller keeps.
+/// The render loop reuses them so a frame with the train on does not allocate.
+pub fn free_spans_reuse(spans: &mut Vec<(i32, i32)>, scratch: &mut Vec<(i32, i32)>, cutouts: &[Rect], bounds: Rect, width: i32, guard: i32, min_width: i32) {
+    spans.clear();
+    spans.push((0, width));
     for c in cutouts {
         let (a, b) = along_span(*c, bounds);
         let l = a - guard;
         let r = b + guard;
-        let mut next = Vec::new();
-        for s in spans {
+        scratch.clear();
+        for s in spans.iter().copied() {
             if r <= s.0 || l >= s.1 {
-                next.push(s);
+                scratch.push(s);
                 continue;
             }
             if l > s.0 {
-                next.push((s.0, l));
+                scratch.push((s.0, l));
             }
             if r < s.1 {
-                next.push((r, s.1));
+                scratch.push((r, s.1));
             }
         }
-        spans = next;
+        std::mem::swap(spans, scratch);
     }
     spans.retain(|s| s.1 - s.0 >= min_width);
     spans.sort_by_key(|s| s.0);
-    spans
 }
 
 pub fn place_badge(spans: &[(i32, i32)], width: f32, height: f32, margin: f32, bar_height: i32, right: bool) -> Option<(f32, f32, f32, f32)> {
@@ -379,4 +388,24 @@ pub fn should_retain_regions(previous: Option<&RegionsHold>, next: Option<&Regio
         return false;
     }
     is_transient_failure(&next.layout_source)
+}
+
+#[cfg(test)]
+mod reuse_tests {
+    use super::{free_spans, free_spans_reuse, Rect};
+
+    #[test]
+    fn reused_spans_match_the_allocating_path() {
+        let bar = Rect::new(0, 0, 400, 48);
+        let cuts = [Rect::new(10, 0, 40, 48), Rect::new(200, 0, 30, 48)];
+        let once = free_spans(&cuts, bar, 400, 0, 8);
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        free_spans_reuse(&mut a, &mut b, &cuts, bar, 400, 0, 8);
+        assert_eq!(a, once);
+        let cap = a.capacity();
+        free_spans_reuse(&mut a, &mut b, &cuts, bar, 400, 0, 8);
+        assert!(a.capacity() >= cap);
+        assert_eq!(a, once);
+    }
 }

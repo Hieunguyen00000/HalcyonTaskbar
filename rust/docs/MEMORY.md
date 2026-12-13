@@ -7,6 +7,8 @@
 | Buffer khung | `Diorama` | Đổi cỡ thì cấp lại đúng số byte. Monitor mất thì overlay bị drop. |
 | Cache trời / danh lam | buffer thứ hai | Ẩn, khóa, đổi mùa/thời tiết/giờ/cỡ. |
 | Hạt mưa, tuyết, mây | mảng cố định | Không `push` mỗi frame. |
+| Khoảng trống tàu | `span_a` / `span_b` / `span_l` | Xóa rồi ghi lại. Không `Vec` mới mỗi frame. |
+| Cutout icon | `Overlay.cutouts` | `mem::take` giữ capacity. |
 | DIB / HDC / HBITMAP | `Dib` | `Drop`: `SelectObject` cũ, `DeleteObject`, `DeleteDC`. Không tạo DIB mỗi frame. |
 | Mutex singleton | handle trong `run()` | `CloseHandle` khi vòng thông điệp kết thúc. Không `mem::forget`. |
 | Lease TAP + event Restore/Apply | `OwnedHandle` trong `TapSession` | `Drop` sau khi đã `SetEvent` Restore và `join` luồng STA. |

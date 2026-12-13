@@ -28,6 +28,9 @@ pub struct Diorama {
     h: u32,
     static_px: Vec<u8>,
     static_key: Option<StaticKey>,
+    span_a: Vec<(i32, i32)>,
+    span_b: Vec<(i32, i32)>,
+    span_l: Vec<(f32, f32)>,
     rain: Vec<Drop>,
     snow: Vec<Drop>,
     clouds: [Cloud; 5],
@@ -111,6 +114,9 @@ impl Diorama {
             h: 0,
             static_px: Vec::new(),
             static_key: None,
+            span_a: Vec::new(),
+            span_b: Vec::new(),
+            span_l: Vec::new(),
             rain,
             snow,
             clouds,
@@ -467,13 +473,14 @@ impl Diorama {
 
         // Platform stays even while the train is away (v5.4.3).
         if cfg.show_train {
-            let spans_px = layout::free_spans(cutouts, bar, w as i32, 0, 8);
-            let spans_l: Vec<(f32, f32)> = if spans_px.is_empty() {
-                vec![(0.0, logical_w)]
+            layout::free_spans_reuse(&mut self.span_a, &mut self.span_b, cutouts, bar, w as i32, 0, 8);
+            self.span_l.clear();
+            if self.span_a.is_empty() {
+                self.span_l.push((0.0, logical_w));
             } else {
-                spans_px.iter().map(|(l, r)| (*l as f32 / scale, *r as f32 / scale)).collect()
-            };
-            let (sl, sr) = transit::station_span(&spans_l, logical_w);
+                self.span_l.extend(self.span_a.iter().map(|(l, r)| (*l as f32 / scale, *r as f32 / scale)));
+            }
+            let (sl, sr) = transit::station_span(&self.span_l, logical_w);
             let stop_left = sl + 12.0;
             let plat_x = (sl * scale) as i32;
             let plat_w = ((sr - sl).max(40.0) * scale * 0.35) as i32;

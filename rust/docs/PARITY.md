@@ -17,13 +17,13 @@ Bản Rust nằm cạnh app C#. Không thay `AudioTaskbar.exe`, test C#, bộ c�
 - Updater: từ chối asset `AudioTaskbar*`, từ chối Store, chỉ ghi `halcyon-taskbar.exe.download` khi SHA-256 khớp.
 - Vẽ đầy đủ hơn: cửa sổ nhà, cáp cầu, đèn sân ga, hành khách xuống/lên tàu. Chế độ `--simple` bỏ hành khách để so sánh.
 
-## Host Windows (biên dịch được, chưa chạy trên desktop trong môi trường này)
+## Host Windows
 
 - Overlay layered click-through, một DIB mỗi taskbar, `Drop` xóa HBITMAP/HDC.
 - FPS thích ứng; ẩn hoặc khóa thì ngừng vẽ và thả cache trời.
 - Mutex singleton giữ trong `run()` và `CloseHandle` khi vòng lặp thoát. Không còn `std::mem::forget`.
 - `TapSession` gọi `InitializeXamlDiagnosticsEx` trên luồng STA (CoInitializeEx apartment), thử 12 endpoint, CLSID của TaskbarTap.dll. `Drop` gửi Restore, báo luồng dừng, `join`, rồi đóng event và mutex lease.
-- Mỗi frame gọi probe UI Automation (`CoCreateInstance` CLSID_CUIAutomation, `FindAll` descendants) rồi `should_retain`. Con trỏ COM được `Release` trước khi hàm trả về. HWND con cũ vẫn được cộng thêm.
+- Probe UI Automation khoảng mỗi 400 ms (`CoCreateInstance` CLSID_CUIAutomation, `FindAll` descendants) rồi `should_retain`. Con trỏ COM được `Release` trước khi hàm trả về. HWND con cũ vẫn được cộng thêm. `TaskbarCreated` gắn lại TAP khi pid Explorer đổi. Khóa phiên và resume thì ngừng hoặc vẽ lại. Mục tải lại config đọc `config.json`.
 - Icon khay `Shell_NotifyIconW` và menu native từ `tray::top_level`. `Drop` gọi `NIM_DELETE`.
 - Cửa sổ cài đặt tự vẽ: DPI `GetDpiForWindow` / `WM_DPICHANGED`, thanh cuộn tối, wheel, hộp thoại chưa lưu. `WM_DESTROY` giải phóng `PortalView`.
 - WASAPI loopback đưa mẫu vào FFT và render client phát mixer khi `soundMasterVolume` > 0. Tắt hiệu ứng thì drop client (`Stop` + `Release` + `CoUninitialize`).
@@ -35,8 +35,9 @@ Ma trận từng case C# nằm ở `docs/COVERAGE.md`. Trên 1261 case portable:
 
 - Bảng điều khiển là danh sách dọc tự vẽ, cùng các mục (khu vực, thời tiết, mùa, ngày đêm, ngôn ngữ, hotkey, ô kiểm, lưu, đóng, thoát), chưa phải bố cục thẻ và đo chữ GDI từng control của `PortalForm.cs`. 266 case text-fit và 36 case DPI WinForms được ghi **na** vì lý do đó. Công thức DPI từ 96 và «không cộng dồn» thì có test Rust.
 - Nét vẽ gần hơn (cầu, nhà, hành khách) nhưng chưa phải từng path GDI+ trong `Scenery.cs`.
-- Probe UIA vẫn chạy mỗi frame trong vòng vẽ. Chưa đo CPU trên desktop.
-- Chưa chạy binary trên session Windows có Explorer, nên TAP, UIA, khay, portal, loa và overlay sống chưa được nhìn thấy. CI Windows chạy `cargo test` (logic) và build exe, không mở desktop.
+- Probe UIA chạy khoảng mỗi 400 ms khi thanh đổi kích thước, cùng nhịp `TaskbarLayoutProbe`, không còn mỗi frame. `UpdateLayeredWindow` chỉ chạy khi pixel hoặc vị trí đổi.
+- `396acb8` đã được mở trên một laptop Windows 11 (cảnh chạy, TAP `patched=4`). Commit sau đó, gồm giảm CPU và smoke GDI, chưa được nhìn trên desktop đó.
+- CI Windows chạy `cargo test` và `--smoke`: tạo/hủy overlay, đổi kích thước DIB 4000 lần, mở/đóng cửa sổ cài đặt, `WM_DPICHANGED`, `WM_DISPLAYCHANGE`, `TaskbarCreated`, rồi kiểm tra số GDI/USER không tăng. Không tiêm Explorer.
 - `enableAudio` vẫn bị host tắt lúc chạy, giống `TrayApp` v4/v5. Âm nền dùng `soundMasterVolume`.
 
 ## Từng hệ điều hành
@@ -51,7 +52,27 @@ Ma trận từng case C# nằm ở `docs/COVERAGE.md`. Trên 1261 case portable:
 | Cấu hình | `%LOCALAPPDATA%\AudioTaskbar` | Application Support | `XDG_CONFIG_HOME` |
 | Tự chạy | Không đổi so với host Windows hiện tại | LaunchAgent | `.desktop` autostart |
 | Cập nhật | Cài `halcyon-taskbar.exe` | Chỉ báo, không tự thay | Chỉ báo, không tự thay |
-| Đã nhìn trên desktop | Chưa | Chưa | Chưa |
+| Đã nhìn trên desktop | `396acb8` chạy và vẽ; bản mới hơn chỉ qua CI | Chưa | Chưa |
+
+## Checklist chỉ làm được trên desktop thật
+
+CI không có Explorer, loa, màn hình, hay giấc ngủ. Những mục sau cần một phiên Windows đã đăng nhập:
+
+- Overlay nằm đúng trên taskbar, icon vẫn bấm được, F8 tắt hiệu ứng và Restore nền gốc, thoát thì trả nền.
+- Khay do Explorer vẽ (không phải cửa sổ con của host): chuột phải ra menu, mở cài đặt, tải lại config, thoát.
+- Restart Explorer: log `TaskbarCreated`, TAP gắn lại, overlay theo taskbar mới.
+- Cắm/rút màn hình, đổi DPI, auto-hide, chuyển taskbar trái/trên/phải.
+- Khóa máy (`Win+L`), ngủ/thức: vẽ dừng rồi chạy lại, RAM không tăng.
+- Đổi thiết bị phát mặc định. Host chưa đăng ký `IMMNotificationClient`; WASAPI mở lúc bật âm và đóng khi tắt hiệu ứng. Đổi loa lúc đang phát cần kiểm tra bằng tai.
+- So sánh CPU host và Explorer với bản C# trên cùng máy, cùng cảnh, ít nhất vài phút đứng yên và vài phút có mưa/tàu.
+- Cập nhật: feed trỏ tới asset `halcyon-taskbar.exe` thì chỉ ghi file `.download`. Không đè `AudioTaskbar.exe`.
+
+## Còn khác sau lần rà này
+
+- Bảng cài đặt vẫn là danh sách tự vẽ, không phải thẻ WinForms. 341 case trong `COVERAGE.md` vẫn **na** vì cần control, glyph GDI, Authenticode, metadata `AudioTaskbar.exe`, hoặc `cmd.exe`. Không có case logic nào bị đánh **na** để né.
+- Nét vẽ không trùng từng path GDI+.
+- Đổi thiết bị âm thanh không có callback. Đó là khoảng trống thật, không phải case đã bỏ qua trong ma trận C#.
+- Profile release: `opt-level = "s"`, LTO, `codegen-units = 1`, `strip`, `panic = "unwind"` để hook panic vẫn ghi log và `Drop` vẫn chạy.
 
 GNOME Wayland không có layer-shell: host in câu hướng dẫn và, nếu có XWayland, dùng cửa sổ trong suốt thường. Công thức đặt thanh (Dock dưới/trái/phải/trên, autohide, hai màn hình, workarea) có test, không cần máy thật.
 

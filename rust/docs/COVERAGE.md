@@ -66,5 +66,6 @@ Một case là **covered** khi test Rust khẳng định cùng đầu vào và c
 - `TrayContrastTests.Rendered_clock_*` (1): đếm pixel chữ "12:00" của GDI. Tỷ lệ tương phản trên ba nền thì có assert, không phải cùng phép đếm glyph.
 - `PortableUpdateTests` hai case chạy `cmd.exe` để đổi exe và rollback. Nội dung script (`:gone`, thoát, `%`) được assert ở case khác.
 - Lease mutex TAP (4), Authenticode, metadata PE, lệnh tự khởi động trỏ `AudioTaskbar.exe`.
-- Desktop thật (TAP, khay, cửa sổ cài đặt, loa, overlay) chưa mở. Working Set Windows không đo. RSS Linux của soak: 3512 → 4928 KiB (400 frame), rồi 4928 → 4936 KiB (thêm 8 KiB đến frame 4000).
+- Desktop thật: `396acb8` đã chạy và vẽ trên một laptop; commit sau đó chưa được nhìn trên desktop. Working Set của bản mới không đo ở đây. RSS Linux của soak: 3512 → 4928 KiB (400 frame), rồi 4928 → 4936 KiB (thêm 8 KiB đến frame 4000).
+- Đường Win32 (DIB, cửa sổ, `TaskbarCreated`, DPI, khóa phiên) không nằm trong 1261 case C#. Windows CI `--smoke` tạo overlay, xoay kích thước DIB 4000 lần, mở/đóng cài đặt, và kiểm tra GDI/USER. Không tiêm Explorer.
 
