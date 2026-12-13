@@ -279,6 +279,23 @@ fn paint_near_gdi(
     if cfg.show_ambient_details {
         draw_grass(&g, mood, lw, lh, time);
     }
+    if live_glow {
+        draw_fireflies(&g, mood, lw, lh, time);
+    }
+}
+
+fn draw_fireflies(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, time: f64) {
+    if !mood.is_night || mood.season != crate::seasons::SeasonId::Summer || mood.lights_k > 0.45 {
+        return;
+    }
+    let ground = lh * 0.72;
+    for i in 0..5 {
+        let phase = i as f64 * 1.7;
+        let x = (lw * (0.12 + 0.16 * i as f32) + (time * 0.35 + phase).sin() as f32 * 8.0).rem_euclid(lw);
+        let y = ground - 5.0 - (time * 0.8 + phase).sin().abs() as f32 * 7.0;
+        let a = (70.0 + 50.0 * (time * 3.0 + phase).sin() as f32).clamp(20.0, 140.0) as u8;
+        g.fill_ellipse(Brush::solid(argb(a, 170, 255, 120)), x, y, 1.3, 1.3);
+    }
 }
 
 #[derive(Clone)]
