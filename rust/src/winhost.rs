@@ -167,6 +167,7 @@ struct Overlay {
     z_tick: u32,
     /// Last calm-scene time bucket that was actually drawn. Idle frames reuse it.
     painted_bucket: i64,
+    last_alpha: u8,
 }
 
 const WM_DISPLAYCHANGE: u32 = 0x007E;
@@ -840,19 +841,77 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
 unsafe fn on_hotkey(ctx: &mut HostCtx<'_>) {
     let effect = ctx.session.toggle_hotkey();
     let applied = ctx.session.gate.tap_applied;
+    let now = unix_now();
     match effect {
         HotkeyEffect::HiddenRestore => {
-            ctx.tap.signal_restore();
+            // Keep painting through a short fade, then restore the stock bar.
+            ctx.session.gate.overlay_visible = true;
+            begin_reveal(current_reveal(now), 0.0, true, true);
             invalidate_overlays(ctx.overlays);
         }
         HotkeyEffect::Shown => {
+            begin_reveal(current_reveal(now), 1.0, false, false);
             if applied {
                 ctx.tap.signal_apply();
             }
             invalidate_overlays(ctx.overlays);
         }
-        HotkeyEffect::Hidden => invalidate_overlays(ctx.overlays),
+        HotkeyEffect::Hidden => {
+            ctx.session.gate.overlay_visible = true;
+            begin_reveal(current_reveal(now), 0.0, true, false);
+            invalidate_overlays(ctx.overlays);
+        }
         HotkeyEffect::Debounced => {}
+    }
+}
+
+const REVEAL_SECS: f64 = 0.28;
+
+struct Reveal {
+    from: f32,
+    to: f32,
+    started: f64,
+    hide: bool,
+    restore: bool,
+}
+
+fn reveal_slot() -> std::sync::MutexGuard<'static, Reveal> {
+    use std::sync::Mutex;
+    static REVEAL: Mutex<Reveal> = Mutex::new(Reveal { from: 1.0, to: 1.0, started: 0.0, hide: false, restore: false });
+    REVEAL.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn current_reveal(now: f64) -> f32 {
+    let r = reveal_slot();
+    let t = ((now - r.started) / REVEAL_SECS).clamp(0.0, 1.0) as f32;
+    let e = if t >= 1.0 { 1.0 } else { t * t * (3.0 - 2.0 * t) };
+    (r.from + (r.to - r.from) * e).clamp(0.0, 1.0)
+}
+
+fn begin_reveal(from: f32, to: f32, hide: bool, restore: bool) {
+    let mut r = reveal_slot();
+    r.from = from.clamp(0.0, 1.0);
+    r.to = to.clamp(0.0, 1.0);
+    r.started = unix_now();
+    r.hide = hide;
+    r.restore = restore;
+}
+
+fn finish_reveal(ctx: &mut HostCtx<'_>) {
+    let now = unix_now();
+    let mut r = reveal_slot();
+    if !r.hide || now - r.started < REVEAL_SECS {
+        return;
+    }
+    r.hide = false;
+    r.from = 0.0;
+    r.to = 0.0;
+    let restore = r.restore;
+    r.restore = false;
+    drop(r);
+    ctx.session.gate.overlay_visible = false;
+    if restore {
+        ctx.tap.signal_restore();
     }
 }
 
@@ -951,6 +1010,17 @@ unsafe fn on_timer(ctx: &mut HostCtx<'_>) {
     }
     if !visible {
         *ctx.audio = None;
+    }
+    finish_reveal(ctx);
+    if ctx.cfg.enable_audio {
+        static LEVEL_TICK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if LEVEL_TICK.fetch_add(1, Ordering::Relaxed) % 4 == 0 {
+            if let Some(audio) = ctx.audio.as_mut() {
+                crate::wasapi::note_audio_level(audio.pump_rms());
+            }
+        }
+    } else {
+        crate::wasapi::note_audio_level(0.0);
     }
     let delay = paint(
         ctx.cfg,
@@ -1076,7 +1146,9 @@ fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, c
         crate::host_log::line("task view: released the z-order hold");
     }
     let fullscreen = cfg.hide_when_fullscreen && snap.hide;
-    let paused = PowerFlags { overlay_visible: session.gate.overlay_visible, locked, fullscreen }.paused();
+    let reveal = current_reveal(unix_now());
+    let fading = reveal_slot().hide && reveal > 0.01;
+    let paused = PowerFlags { overlay_visible: session.gate.overlay_visible, locked, fullscreen }.paused() && !fading;
     if paused {
         for o in overlays.iter_mut() {
             o.diorama.release_static();
@@ -1148,6 +1220,7 @@ fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, c
                     back: std::ptr::null_mut(),
                     z_tick: 0,
                     painted_bucket: -1,
+                    last_alpha: 255,
                 });
             }
         }
@@ -1193,12 +1266,14 @@ fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, c
         slot.z_tick = slot.z_tick.wrapping_add(1);
         let show = crate::host_logic::needs_show(slot.shown, place_changed);
         let reassert = crate::host_logic::needs_z_order(place_changed || show, slot.z_tick, snap.hold_band);
-        if pace::present_due(hash != slot.last_hash, show) {
+        let alpha = (reveal.clamp(0.0, 1.0) * 255.0).round() as u8;
+        if pace::present_due(hash != slot.last_hash || alpha != slot.last_alpha, show) {
             unsafe {
                 if slot.dib.ensure(rect.w, rect.h) {
                     copy_scene(slot.dib.bits, slot.diorama.pixels(), rect.w, rect.h);
-                    present_layered(slot.hwnd, slot.dib.mem, rect);
+                    present_layered(slot.hwnd, slot.dib.mem, rect, alpha);
                     slot.last_hash = hash;
+                    slot.last_alpha = alpha;
                 }
             }
         }
@@ -1238,13 +1313,13 @@ fn copy_scene(dst: *mut u8, src: &[u8], w: i32, h: i32) {
     }
 }
 
-fn present_layered(hwnd: HWND, mem: windows_sys::Win32::Graphics::Gdi::HDC, rect: Rect) {
+fn present_layered(hwnd: HWND, mem: windows_sys::Win32::Graphics::Gdi::HDC, rect: Rect, alpha: u8) {
     unsafe {
         let screen = GetDC(std::ptr::null_mut());
         let dst = POINT { x: rect.x, y: rect.y };
         let size = windows_sys::Win32::Foundation::SIZE { cx: rect.w, cy: rect.h };
         let src = POINT { x: 0, y: 0 };
-        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA };
+        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: AC_SRC_ALPHA };
         UpdateLayeredWindow(hwnd, screen, &dst, &size, mem, &src, 0, &blend, ULW_ALPHA);
         ReleaseDC(std::ptr::null_mut(), screen);
     }
@@ -1280,7 +1355,7 @@ unsafe fn ensure_backdrop(slot: &mut Overlay, instance: windows_sys::Win32::Foun
             *p.add(2) = 12;
             *p.add(3) = 255;
         }
-        present_layered(slot.back, dib.mem, rect);
+        present_layered(slot.back, dib.mem, rect, 255);
     }
     dib.destroy();
 }
