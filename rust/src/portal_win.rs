@@ -187,7 +187,7 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
                 let expect = portal_catalog::accessible_name(spec);
                 crate::host_log::line(&format!("uia-expect: {role}|{expect}"));
             }
-            theme_child(child, light);
+            theme_child(child, light || system_high_contrast());
             state.kids.push(Kid { hwnd: child, label, index });
         }
         for key in portal_catalog::SECTION_KEYS {
@@ -244,7 +244,8 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
         state.syncing = false;
         let _ = SetWindowPos(hwnd, std::ptr::null_mut(), 80, 60, 720, 780, SWP_NOZORDER);
         set_text(hwnd, &i18n::text("SettingsTitle"));
-        theme_child(hwnd, light);
+        theme_child(hwnd, light || system_high_contrast());
+        apply_chrome(&mut state, hwnd);
         rebuild_tips(&mut state, hwnd, instance);
         place(&mut state, hwnd);
         let n = state.kids.len();
@@ -315,6 +316,16 @@ pub unsafe fn filter_dialog(msg: &MSG) -> bool {
         let _ = SendMessageW(portal, WM_CLOSE, 0, 0);
         return true;
     }
+    if owned && msg.message == WM_KEYDOWN && msg.wParam == 0x53 {
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetKeyState(key: i32) -> i16;
+        }
+        if unsafe { GetKeyState(0x11) } as u16 & 0x8000 != 0 {
+            let _ = PostMessageW(portal, WM_APP_SAVE, 0, 0);
+            return true;
+        }
+    }
     IsDialogMessageW(portal, msg) != 0
 }
 
@@ -367,6 +378,7 @@ unsafe fn create_child(parent: HWND, instance: windows_sys::Win32::Foundation::H
 const WS_VSCROLL_STYLE: u32 = 0x0020_0000;
 const SS_NOPREFIX: u32 = 0x0080;
 const WM_APP_LANG: u32 = 0x8000 + 9;
+const WM_APP_SAVE: u32 = 0x8000 + 10;
 
 unsafe fn fill_combo(hwnd: HWND, id: &str, cfg: &AppConfig) {
     let _ = SendMessageW(hwnd, CB_RESETCONTENT, 0, 0);
@@ -499,9 +511,38 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             state.syncing = false;
             1
         }
+        WM_APP_SAVE => {
+            crate::host_log::line("portal: save clicked");
+            persist(state, hwnd);
+            1
+        }
+        0x0015 | 0x001A => {
+            // WM_SYSCOLORCHANGE / WM_SETTINGCHANGE. High contrast and light mode.
+            apply_chrome(state, hwnd);
+            invalidate_window(hwnd);
+            place(state, hwnd);
+            1
+        }
         WM_DPICHANGED => {
+            if lparam != 0 {
+                let suggested = &*(lparam as *const RECT);
+                let w = suggested.right - suggested.left;
+                let h = suggested.bottom - suggested.top;
+                if w >= 200 && h >= 200 {
+                    let _ = SetWindowPos(hwnd, std::ptr::null_mut(), suggested.left, suggested.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+            }
             apply_font(state, hwnd);
             place(state, hwnd);
+            1
+        }
+        0x0014 => {
+            // WM_ERASEBKGND. Scroll and save invalidate with erase. Fill our
+            // own colour or the uncovered strip stays the previous frame.
+            let hdc = wparam as HDC;
+            let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            GetClientRect(hwnd, &mut client);
+            FillRect(hdc, &client, state.bg_brush);
             1
         }
         WM_PAINT => {
@@ -545,6 +586,8 @@ unsafe fn create_dialog(instance: windows_sys::Win32::Foundation::HINSTANCE, hos
         title: u16,
     }
     let tmpl = Tmpl {
+        // WS_CLIPCHILDREN (0x02000000) so the dialog does not paint under controls,
+        // and so a scroll erase only has to cover the gaps they leave behind.
         style: 0x00CF_0000 | 0x1000_0000 | 0x0200_0000,
         ex: 0,
         cdit: 0,
@@ -846,7 +889,9 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
     if state.scroll > max_scroll {
         state.scroll = max_scroll;
         place(state, hwnd);
+        return;
     }
+    redraw_portal(hwnd);
 }
 
 unsafe fn scroll_by(state: &mut PortalState, hwnd: HWND, dy: i32) {
@@ -875,6 +920,52 @@ fn chrome_colors(light: bool) -> (u32, u32, u32) {
         (0x00F7_F4F2, 0x0028_201C, 0x0078_4828)
     } else {
         (0x0026_2120, 0x00F2_EEE8, 0x00DC_C6BA)
+    }
+}
+
+fn system_high_contrast() -> bool {
+    #[repr(C)]
+    struct Hc {
+        size: u32,
+        flags: u32,
+        scheme: *mut u16,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn SystemParametersInfoW(action: u32, param: u32, data: *mut Hc, ini: u32) -> i32;
+    }
+    let mut hc = Hc { size: std::mem::size_of::<Hc>() as u32, flags: 0, scheme: std::ptr::null_mut() };
+    let ok = unsafe { SystemParametersInfoW(0x0042, hc.size, &mut hc, 0) };
+    ok != 0 && hc.flags & 1 != 0
+}
+
+fn sys_color(index: i32) -> u32 {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetSysColor(index: i32) -> u32;
+    }
+    unsafe { GetSysColor(index) }
+}
+
+unsafe fn apply_chrome(state: &mut PortalState, hwnd: HWND) {
+    let contrast = system_high_contrast();
+    let light = system_uses_light();
+    let (bg, text, title) = if contrast {
+        (sys_color(5), sys_color(8), sys_color(13))
+    } else {
+        chrome_colors(light)
+    };
+    state.light = light || contrast;
+    state.bg_color = bg;
+    state.text_color = text;
+    state.title_color = title;
+    if !state.bg_brush.is_null() {
+        DeleteObject(state.bg_brush);
+    }
+    state.bg_brush = CreateSolidBrush(bg);
+    theme_child(hwnd, state.light);
+    for kid in &state.kids {
+        theme_child(kid.hwnd, state.light);
     }
 }
 
@@ -942,7 +1033,8 @@ unsafe fn refresh_status(state: &PortalState) {
     }
     let key = if state.clean { "Saved" } else { "Unsaved" };
     set_text(state.status, &i18n::text(key));
-    invalidate_window(state.status);
+    let parent = GetParent(state.status);
+    redraw_portal(if parent.is_null() { state.status } else { parent });
 }
 
 unsafe fn rebuild_tips(state: &mut PortalState, hwnd: HWND, instance: windows_sys::Win32::Foundation::HINSTANCE) {
@@ -1057,6 +1149,22 @@ unsafe fn subclass_for_accessibility(hwnd: HWND) {
 }
 
 static HOVER: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+fn redraw_portal(hwnd: HWND) {
+    if hwnd.is_null() {
+        return;
+    }
+    unsafe {
+        #[link(name = "user32")]
+        extern "system" {
+            fn RedrawWindow(hwnd: HWND, rect: *const RECT, rgn: *mut c_void, flags: u32) -> i32;
+        }
+        // RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN. No UPDATENOW: the paint
+        // stays in the queue so a scroll does not run a synchronous full redraw
+        // inside the frame thread before the scene can tick.
+        let _ = RedrawWindow(hwnd, std::ptr::null(), std::ptr::null_mut(), 0x0001 | 0x0004 | 0x0080);
+    }
+}
 
 fn invalidate_window(hwnd: HWND) {
     if hwnd.is_null() {

@@ -36,7 +36,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{
-    CreateMutexW, CreateWaitableTimerExW, OpenProcess, QueryFullProcessImageNameW, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS,
+    CreateMutexW, CreateWaitableTimerExW, OpenProcess, QueryFullProcessImageNameW, SetWaitableTimer, WaitForSingleObject, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS,
 };
 use windows_sys::Win32::UI::HiDpi::{
     AreDpiAwarenessContextsEqual, GetDpiForSystem, GetDpiForWindow, GetThreadDpiAwarenessContext, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -553,6 +553,10 @@ unsafe fn message_loop(cfg: &mut AppConfig, mut session: &mut ShellSession, mut 
                 break 'messages;
             }
             if crate::portal_win::filter_dialog(&msg) {
+                // Scrolling the settings window must not drain the queue
+                // until the scene frame is late. A minute of wheel input
+                // otherwise pushes p95 out past 200 ms.
+                paint_if_frame_due(&mut host_ctx);
                 continue;
             }
             if smoke_deadline.is_some_and(|deadline| unix_now() >= deadline) {
@@ -567,6 +571,7 @@ unsafe fn message_loop(cfg: &mut AppConfig, mut session: &mut ShellSession, mut 
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
+            paint_if_frame_due(&mut host_ctx);
         }
         // Advance the smoke script on the frame clock too. It used to ride
         // WM_TIMER, and this loop no longer delivers one unless something posts it.
@@ -1597,6 +1602,17 @@ fn frame_clock_label() -> &'static str {
         CLOCK_HIRES => "waitable-hires",
         CLOCK_SETTIMER => "settimer",
         _ => "unset",
+    }
+}
+
+fn paint_if_frame_due(ctx: &mut HostCtx<'_>) {
+    let timer = FRAME_TIMER.load(Ordering::SeqCst);
+    if timer.is_null() {
+        return;
+    }
+    // Auto-reset timer: a zero wait consumes the signal, and on_timer arms the next one.
+    if unsafe { WaitForSingleObject(timer, 0) } == WAIT_OBJECT_0 {
+        unsafe { on_timer(ctx) };
     }
 }
 
