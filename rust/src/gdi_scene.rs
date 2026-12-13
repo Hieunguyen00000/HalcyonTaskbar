@@ -671,20 +671,47 @@ fn draw_train(g: &Graphics, cfg: &AppConfig, mood: &SceneMood, lw: f32, ground: 
         span_l.extend(span_a.iter().map(|(l, r)| (*l as f32 / scale, *r as f32 / scale)));
     }
     let (sl, sr) = transit::station_span(span_l, lw);
-    let train_w = 90.0;
-    let stop_left = (sl + 12.0).min(lw - train_w);
+    // With no icon gaps the C# host centres a 168 px platform and a full-size
+    // train. The behaviour tests use cutouts and the shorter 90 px consist.
+    let (train_w, stop_left, plat_l, plat_w, s) = if cutouts.is_empty() {
+        let mut plat_l = sl + 2.0;
+        let mut plat_r = sr - 2.0;
+        if plat_r - plat_l > 168.0 {
+            let mid = (plat_l + plat_r) * 0.5;
+            plat_l = mid - 84.0;
+            plat_r = mid + 84.0;
+        }
+        let train_w = 176.0 * 0.8;
+        let stop = (plat_l + plat_r) * 0.5 - train_w * 0.5;
+        (train_w, stop, plat_l, (plat_r - plat_l).max(1.0), 0.8_f32)
+    } else {
+        let train_w = 90.0_f32;
+        let stop = (sl + 12.0).min(lw - train_w);
+        let plat_w = ((sr - sl).max(40.0)) * 0.35;
+        (train_w, stop, sl, plat_w, 90.0 / (176.0 * 0.8))
+    };
     let period = (cfg.train_crossing_minutes as f64 * 60.0).max(1.0);
     let seed = transit::train_stop_start() + 0.25 * 0.06;
     let phase0 = *origin.get_or_insert(seed - time / period);
     let p = debug.unwrap_or_else(|| transit::cycle(phase0, time, period));
     let st = transit::train_evaluate(p, lw, train_w, stop_left.max(0.0));
     let y = ground - 1.2;
-    let plat_w = ((sr - sl).max(40.0)) * 0.35;
-    g.fill_rect(Brush::solid(argb(230, 90, 78, 64)), sl, ground - 3.0, plat_w, 3.2);
+    let concrete = mix_u32(argb(255, 54, 58, 74), argb(255, 150, 150, 148), mood.day_k);
+    g.fill_rect(Brush::solid(concrete), plat_l, y - 0.8, plat_w, 3.7);
+    g.fill_rect(Brush::solid(argb(210, 232, 196, 70)), plat_l, y - 0.8, plat_w, 0.9);
     if !st.visible {
         return;
     }
-    let s = 90.0 / (176.0 * 0.8);
+    if mood.lights_k > 0.03 {
+        let cone = Path::new();
+        cone.poly(&[
+            (st.x + train_w - 3.0, y - 6.5),
+            (st.x + train_w + 60.0, y - 13.0),
+            (st.x + train_w + 60.0, y + 3.0),
+        ]);
+        let a = (70.0 * mood.lights_k) as u8;
+        g.fill_path(Brush::path_fade(&cone, st.x + train_w, y - 6.0, argb(a, 255, 236, 190), argb(0, 255, 236, 190)), &cone);
+    }
     let mut x = st.x;
     for idx in 0..3 {
         let body = argb(255, 54 + idx * 2, 38, 42);
