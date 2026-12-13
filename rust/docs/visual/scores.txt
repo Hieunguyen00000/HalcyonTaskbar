@@ -1,0 +1,9 @@
+# Composited over rgb(12,18,32). C# PNG on top of each *-side.png, Rust below. Global SSIM on luma, mean CIE76 delta-E.
+hanoi-dusk-60	1920x60	deltaE=16.55	SSIM=0.3154
+hanoi-dusk-72	1920x72	deltaE=18.39	SSIM=0.1773
+hcmc-noon-60	1920x60	deltaE=17.76	SSIM=0.4620
+hcmc-dawn-60	1920x60	deltaE=15.93	SSIM=0.5810
+paris-rain-60	1920x60	deltaE=15.05	SSIM=0.2126
+hcmc-storm-60	1920x60	deltaE=15.17	SSIM=0.0788
+tokyo-snow-60	1920x60	deltaE=12.68	SSIM=0.4901
+sydney-clear-night-60	1920x60	deltaE=10.33	SSIM=0.2755
