@@ -147,11 +147,13 @@ jobs:
           $scores | Set-Content -Encoding utf8 rust/docs/visual/scores.txt
           if ($failed) { throw "visual target missed (delta-E <= 3 and SSIM >= 0.90)" }
       - uses: actions/upload-artifact@v7
+        if: always()
         with:
           name: visual-compare
           path: rust/docs/visual/
           if-no-files-found: error
       - uses: actions/upload-artifact@v7
+        if: always()
         with:
           name: halcyon-taskbar-windows
           path: rust/target/release/halcyon-taskbar.exe

@@ -252,6 +252,21 @@ fn draw_celestial(g: &Graphics, mood: &SceneMood, lw: f32, ground: f32) {
             halo.ellipse(cx - grr, cy - grr, grr * 2.0, grr * 2.0);
             g.fill_path(Brush::path_fade(&halo, cx, cy, argb((105.0 * k) as u8, gr, gg, gb), argb(0, gr, gg, gb)), &halo);
             let (cr, cg, cb) = rgb_of(core);
+            if mood.is_clear && elev > 0.12 {
+                let sa = (15.0 * k * smooth(0.12, 0.4, elev)) as u8;
+                if sa > 0 {
+                    for i in 0..6 {
+                        let ang = i as f32 * std::f32::consts::PI / 3.0;
+                        let path = Path::new();
+                        path.poly(&[
+                            (cx, cy),
+                            (cx + (ang - 0.07).cos() * 48.0 * 1.6, cy + (ang - 0.07).sin() * 48.0 * 1.6),
+                            (cx + (ang + 0.07).cos() * 48.0 * 1.6, cy + (ang + 0.07).sin() * 48.0 * 1.6),
+                        ]);
+                        g.fill_path(Brush::solid(argb(sa, gr, gg, gb)), &path);
+                    }
+                }
+            }
             g.fill_ellipse(Brush::solid(argb((85.0 * k) as u8, cr, cg, cb)), cx - rad * 1.3, cy - rad * 1.3, rad * 2.6, rad * 2.6);
             g.fill_ellipse(Brush::solid(argb((245.0 * k) as u8, cr, cg, cb)), cx - rad, cy - rad, rad * 2.0, rad * 2.0);
         }
@@ -506,7 +521,7 @@ fn draw_rain(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, near: bool) {
     let cap = if near { 200.0 } else { 130.0 };
     for d in drops {
         let a = (d.alpha * if near { 200.0 } else { 110.0 } * (0.7 + mood.rain_amt * 0.4)).clamp(0.0, cap) as u8;
-        let pen = Pen::new(argb(a, if near { 210 } else { 180 }, if near { 228 } else { 206 }, 245), if near { 1.35 } else { 1.0 });
+        let pen = Pen::flat(argb(a, if near { 210 } else { 180 }, if near { 228 } else { 206 }, 245), if near { 1.35 } else { 1.0 });
         g.draw_line(pen, d.x, d.y, d.x + d.vx * 0.9, d.y + d.len);
     }
 }

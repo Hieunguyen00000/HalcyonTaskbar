@@ -203,12 +203,21 @@ pub struct Pen(*mut std::ffi::c_void);
 
 impl Pen {
     pub fn new(argb: u32, width: f32) -> Self {
+        Self::with_caps(argb, width, 2)
+    }
+
+    /// Flat caps. Rain streaks use these; round caps add a blob the C# pen does not.
+    pub fn flat(argb: u32, width: f32) -> Self {
+        Self::with_caps(argb, width, 0)
+    }
+
+    fn with_caps(argb: u32, width: f32, cap: i32) -> Self {
         startup();
         let mut p = std::ptr::null_mut();
         unsafe {
             GdipCreatePen1(argb, width, 2, &mut p);
-            GdipSetPenStartCap(p, 2);
-            GdipSetPenEndCap(p, 2);
+            GdipSetPenStartCap(p, cap);
+            GdipSetPenEndCap(p, cap);
         }
         Self(p)
     }
