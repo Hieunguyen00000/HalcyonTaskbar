@@ -183,3 +183,104 @@ struct WaveFormat {
     bits: u16,
     cb_size: u16,
 }
+
+static DEVICE_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// True once after the default render device changes. The host drops its clients and opens them again.
+pub fn take_device_change() -> bool {
+    DEVICE_CHANGED.swap(false, std::sync::atomic::Ordering::SeqCst)
+}
+
+/// `IMMNotificationClient::OnDefaultDeviceChanged`. One process-lifetime callback.
+pub fn watch_default_device() {
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    unsafe { start_device_watch() }
+}
+
+unsafe fn start_device_watch() {
+    let _ = CoInitializeEx(std::ptr::null(), COINIT_MULTITHREADED);
+    let clsid = win_com::guid(0xBCDE0395, 0xE52F, 0x467C, [0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E]);
+    let iid_enum = win_com::guid(0xA95664D2, 0x9614, 0x4F35, [0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6]);
+    let mut raw = std::ptr::null_mut();
+    if CoCreateInstance(&clsid, std::ptr::null_mut(), CLSCTX_ALL, &iid_enum, &mut raw) < 0 || raw.is_null() {
+        return;
+    }
+    let enumerator = ComPtr::from_raw(raw);
+    let client = Box::leak(Box::new(NotifyClient { vtbl: &NOTIFY_VTBL, refs: std::sync::atomic::AtomicI32::new(1) }));
+    type Reg = unsafe extern "system" fn(*mut c_void, *mut NotifyClient) -> i32;
+    let reg: Reg = win_com::vtable_fn(enumerator.as_ptr(), 6);
+    let _ = reg(enumerator.as_ptr(), client);
+}
+
+#[repr(C)]
+struct NotifyClient {
+    vtbl: *const NotifyVtbl,
+    refs: std::sync::atomic::AtomicI32,
+}
+
+#[repr(C)]
+struct NotifyVtbl {
+    qi: unsafe extern "system" fn(*mut NotifyClient, *const windows_sys::core::GUID, *mut *mut c_void) -> i32,
+    add_ref: unsafe extern "system" fn(*mut NotifyClient) -> u32,
+    release: unsafe extern "system" fn(*mut NotifyClient) -> u32,
+    state: unsafe extern "system" fn(*mut NotifyClient, *const u16, u32) -> i32,
+    added: unsafe extern "system" fn(*mut NotifyClient, *const u16) -> i32,
+    removed: unsafe extern "system" fn(*mut NotifyClient, *const u16) -> i32,
+    default_changed: unsafe extern "system" fn(*mut NotifyClient, i32, i32, *const u16) -> i32,
+    property: unsafe extern "system" fn(*mut NotifyClient, *const u16, windows_sys::core::GUID) -> i32,
+}
+
+static NOTIFY_VTBL: NotifyVtbl = NotifyVtbl {
+    qi: notify_qi,
+    add_ref: notify_add,
+    release: notify_release,
+    state: notify_ok,
+    added: notify_ok_id,
+    removed: notify_ok_id,
+    default_changed: notify_default,
+    property: notify_prop,
+};
+
+unsafe extern "system" fn notify_qi(this: *mut NotifyClient, iid: *const windows_sys::core::GUID, out: *mut *mut c_void) -> i32 {
+    if iid.is_null() || out.is_null() {
+        return -0x7FFFBFFD; // E_POINTER
+    }
+    let id = *iid;
+    let note = win_com::guid(0x7991EEC9, 0x7E89, 0x4D85, [0x83, 0x90, 0x6C, 0x70, 0x3C, 0xEC, 0x60, 0xC0]);
+    let unk = win_com::guid(0x00000000, 0x0000, 0x0000, [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46]);
+    let same = |a: windows_sys::core::GUID, b: windows_sys::core::GUID| a.data1 == b.data1 && a.data2 == b.data2 && a.data3 == b.data3 && a.data4 == b.data4;
+    if same(id, note) || same(id, unk) {
+        *out = this as *mut c_void;
+        notify_add(this);
+        0
+    } else {
+        *out = std::ptr::null_mut();
+        -0x7FFFBFFE // E_NOINTERFACE
+    }
+}
+
+unsafe extern "system" fn notify_add(this: *mut NotifyClient) -> u32 {
+    (*this).refs.fetch_add(1, std::sync::atomic::Ordering::SeqCst) as u32 + 1
+}
+
+unsafe extern "system" fn notify_release(this: *mut NotifyClient) -> u32 {
+    let n = (*this).refs.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    n.saturating_sub(1) as u32
+}
+
+unsafe extern "system" fn notify_ok(_: *mut NotifyClient, _: *const u16, _: u32) -> i32 {
+    0
+}
+unsafe extern "system" fn notify_ok_id(_: *mut NotifyClient, _: *const u16) -> i32 {
+    0
+}
+unsafe extern "system" fn notify_default(_: *mut NotifyClient, _: i32, _: i32, _: *const u16) -> i32 {
+    DEVICE_CHANGED.store(true, std::sync::atomic::Ordering::SeqCst);
+    0
+}
+unsafe extern "system" fn notify_prop(_: *mut NotifyClient, _: *const u16, _: windows_sys::core::GUID) -> i32 {
+    0
+}

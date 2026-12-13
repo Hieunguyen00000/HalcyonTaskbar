@@ -288,8 +288,22 @@ impl PortalView {
 
     fn rebuild_combos(&mut self, lang: &str) {
         i18n::set(lang);
+        let draft_index = |id: &str| match id {
+            "region" => crate::host_logic::combo_index(&["auto", "hcmc", "hanoi", "tokyo", "paris", "sydney", "newyork", "default"], &self.portal.draft.region_mode),
+            "weather" => crate::host_logic::combo_index(&["live", "random", "sunny", "cloudy", "rain", "storm", "snow", "night"], &self.portal.draft.weather_preview),
+            "season" => crate::host_logic::combo_index(&["real", "cycle", "spring", "summer", "autumn", "winter"], &self.portal.draft.season),
+            "time" => crate::host_logic::combo_index(&["cycle", "real", "day", "night"], &self.portal.draft.time_mode),
+            "language" => match self.portal.draft.language.as_str() {
+                "en" => 1,
+                "ja" => 2,
+                "zh-Hans" => 3,
+                _ => 0,
+            },
+            "hotkey" => crate::host_logic::combo_index(&["F8", "Ctrl+Alt+F8", "Ctrl+F9"], &self.portal.draft.hotkey),
+            _ => 0,
+        };
         let keep = |id: &'static str, options: Vec<String>| {
-            let selected = self.combos.iter().find(|c| c.id == id).map(|c| c.selected).unwrap_or(0);
+            let selected = self.combos.iter().find(|c| c.id == id).map(|c| c.selected).unwrap_or_else(|| draft_index(id));
             let open = self.combos.iter().find(|c| c.id == id).map(|c| c.open).unwrap_or(false);
             let list_top = self.combos.iter().find(|c| c.id == id).map(|c| c.list_top).unwrap_or(0);
             ComboBox {
@@ -609,13 +623,30 @@ impl PortalView {
             }
             if matches!(c.id, "region" | "weather" | "season" | "time") || self.settings_expanded || !matches!(c.id, "language" | "hotkey") {
                 let label = c.options.get(c.selected).cloned().unwrap_or_default();
-                push(&mut out, RowKind::Combo(i), format!("{}: {label}", c.id), &mut y);
+                let title = match c.id {
+                    "region" => i18n::text("RowRegion"),
+                    "weather" => i18n::text("RowWeather"),
+                    "season" => i18n::text("RowSeason"),
+                    "time" => i18n::text("RowDayNight"),
+                    "language" => i18n::text("RowLanguage"),
+                    "hotkey" => i18n::text("RowHotkey"),
+                    other => other.to_string(),
+                };
+                push(&mut out, RowKind::Combo(i), format!("{title}: {label}"), &mut y);
             }
         }
         push(&mut out, RowKind::ExpanderSettings, i18n::text("SettingsTitle"), &mut y);
         if self.settings_expanded {
             for (i, (id, on)) in self.checks.iter().enumerate() {
-                push(&mut out, RowKind::Check(i), format!("{id}: {}", if *on { "on" } else { "off" }), &mut y);
+                let name = match *id {
+                    "weather" => i18n::text("RowWeatherEffects"),
+                    "vehicles" => i18n::text("RowVehicles"),
+                    "ambient" => i18n::text("RowBackground"),
+                    "padding" => i18n::text("RowPadding"),
+                    other => other.to_string(),
+                };
+                let state = if *on { i18n::text("StatusOn") } else { i18n::text("StatusOff") };
+                push(&mut out, RowKind::Check(i), format!("{name}: {state}"), &mut y);
             }
         }
         push(&mut out, RowKind::ExpanderSound, i18n::text("SoundTitle"), &mut y);
@@ -728,5 +759,31 @@ pub fn portal_info_lines(weather: Option<&WeatherSnapshot>, cfg: &AppConfig, reg
     PortalInfoLines {
         line1: i18n::format_key("InfoLine1", &[&location, &temp, &cond]),
         line2: i18n::format_key("InfoLine2", &[&region.name(), &format!("{season_name}{suffix}"), &showing]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use crate::portal::Portal;
+
+    #[test]
+    fn settings_rows_show_the_stored_region_weather_and_season() {
+        let mut cfg = AppConfig::fresh();
+        cfg.region_mode = "hcmc".into();
+        cfg.weather_preview = "random".into();
+        cfg.season = "cycle".into();
+        cfg.language = "vi".into();
+        let view = PortalView::open(Portal::open(cfg), 600, 96);
+        let rows = view.rows();
+        let text = rows.iter().map(|r| r.text.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(text.contains("TP. Hồ Chí Minh"), "{text}");
+        assert!(text.contains("Ngẫu nhiên") || text.to_lowercase().contains("random") || text.contains("ngẫu"), "{text}");
+        assert!(view.combos.iter().find(|c| c.id == "region").unwrap().selected == 1);
+        assert!(view.combos.iter().find(|c| c.id == "weather").unwrap().selected == 1);
+        assert!(view.combos.iter().find(|c| c.id == "season").unwrap().selected == 1);
+        assert!(text.contains("Khu vực"), "{text}");
+        assert!(!text.contains("region:"), "{text}");
     }
 }

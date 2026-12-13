@@ -25,6 +25,7 @@ use crate::scene::{self, ComposeInput};
 use crate::seasons::{self, SeasonCycler};
 use crate::time::CivilTime;
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicPtr, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -36,7 +37,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::RegisterHotKey;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW, FindWindowW, GetMessageW, GetWindowRect, IsWindow, PeekMessageW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW, FindWindowW, GetMessageW, GetWindowRect, IsWindow, IsWindowVisible, PeekMessageW,
     PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SendMessageW, SetTimer, SetWindowPos, ShowWindow, TranslateMessage,
     UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, ULW_ALPHA, WM_DESTROY,
     WM_DPICHANGED, WM_HOTKEY, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
@@ -157,6 +158,8 @@ struct Overlay {
     last_probe_ms: Option<u64>,
     shown: bool,
     cutouts: Vec<Rect>,
+    back: HWND,
+    z_tick: u32,
 }
 
 const WM_DISPLAYCHANGE: u32 = 0x007E;
@@ -368,30 +371,51 @@ unsafe fn message_loop(cfg: &mut AppConfig, session: &mut ShellSession, overlays
     let mut layouts: std::collections::HashMap<u64, crate::layout::LayoutSnapshot> = std::collections::HashMap::new();
     let started = unix_now();
     let smoke_deadline = smoke.map(|secs| started + secs as f64);
+    let synthetic = if smoke.is_some() {
+        CreateWindowExW(0, class_overlay.as_ptr(), wide("HalcyonSmokeBar").as_ptr(), WS_POPUP, 0, 0, 320, 48, std::ptr::null_mut(), std::ptr::null_mut(), instance, std::ptr::null())
+    } else {
+        std::ptr::null_mut()
+    };
+    let mut breaker = crate::safety::CrashLoopBreaker::new();
+    if tap.attached {
+        breaker.record_attach(crate::time::CivilTime::from_unix_seconds(unix_now()));
+    }
+    crate::wasapi::watch_default_device();
+    {
+    let mut host_ctx = HostCtx {
+        host,
+        tray: &mut tray,
+        session: &mut session,
+        cfg,
+        overlays: &mut overlays,
+        tap: &mut tap,
+        audio: &mut audio,
+        layouts: &mut layouts,
+        cycler,
+        locked: &mut session_locked,
+        taskbar_msg: taskbar_created,
+        instance,
+        overlay_class: class_overlay.as_ptr(),
+        started,
+        breaker: &mut breaker,
+        synthetic,
+    };
+    HOST.store(&mut host_ctx as *mut HostCtx<'_> as *mut HostCtx<'static>, Ordering::SeqCst);
+    let mut smoke_phase = 0u8;
     let mut msg = MSG { hwnd: std::ptr::null_mut(), message: 0, wParam: 0, lParam: 0, time: 0, pt: POINT { x: 0, y: 0 } };
     while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
         if smoke_deadline.is_some_and(|deadline| unix_now() >= deadline) {
             crate::host_log::line("smoke: deadline, quitting");
             PostQuitMessage(0);
         }
-        if taskbar_created != 0 && msg.message == taskbar_created {
-            crate::host_log::line("TaskbarCreated");
-            overlays.retain(|o| IsWindow(o.hwnd) != 0);
-            invalidate_overlays(overlays);
-            if smoke.is_none() {
-                let again = FindWindowW(wide("Shell_TrayWnd").as_ptr(), std::ptr::null());
-                let mut new_pid = 0u32;
-                if !again.is_null() {
-                    windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(again, &mut new_pid);
-                }
-                if new_pid != 0 && session.explorer_pid != Some(new_pid) {
-                    crate::host_log::line(&format!("explorer pid {new_pid}, reattaching tap"));
-                    let path = tap_dll_path();
-                    tap = TapSession::attach(new_pid, &path);
-                    if tap.attached {
-                        session.note_attached(new_pid);
-                    }
-                }
+        if smoke.is_some() {
+            let elapsed = unix_now() - started;
+            if smoke_phase == 0 && elapsed > 0.4 {
+                PostMessageW(host, WM_HOTKEY, 1, 0);
+                smoke_phase = 1;
+            } else if smoke_phase == 1 && elapsed > 0.9 {
+                PostMessageW(host, WM_HOTKEY, 1, 0);
+                smoke_phase = 2;
             }
         }
         if msg.message == WM_DISPLAYCHANGE || msg.message == WM_DPICHANGED {
@@ -413,65 +437,23 @@ unsafe fn message_loop(cfg: &mut AppConfig, session: &mut ShellSession, overlays
             session_locked = false;
             invalidate_overlays(overlays);
         }
-        if msg.message == WM_HOTKEY {
-            match session.toggle_hotkey() {
-                HotkeyEffect::HiddenRestore => tap.signal_restore(),
-                HotkeyEffect::Shown => {
-                    if session.gate.tap_applied {
-                        tap.signal_apply();
-                    }
-                }
-                _ => {}
-            }
-        }
-        if msg.message == tray_win::CALLBACK {
-            if let Some(id) = tray.on_callback(msg.lParam) {
-                match id.as_str() {
-                    "open" => {
-                        crate::portal_win::open(host, cfg);
-                    }
-                    "update" => {
-                        try_self_update(cfg);
-                    }
-                    "exit" => {
-                        session.exit();
-                        tap.signal_restore();
-                        PostQuitMessage(0);
-                    }
-                    "reload" => {
-                        let (fresh, err) = config::load_path(&config::local_config_path());
-                        if err.is_none() {
-                            *cfg = fresh;
-                            cfg.retire_audio_engine();
-                            i18n::set(&cfg.language);
-                            crate::host_log::line("config reloaded");
-                        } else {
-                            crate::host_log::line(&format!("config reload failed {err:?}"));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if msg.message == WM_TIMER {
-            tap.poll_signals();
-            if let Some(line) = tray.ensure() {
-                crate::host_log::line(&line);
-            }
-            if cfg.sound_master_volume > 0 && audio.is_none() && session.gate.overlay_visible {
-                audio = Some(AudioIo::open_loopback_and_render());
-            }
-            if !session.gate.overlay_visible {
-                audio = None;
-            }
-            let delay = paint(cfg, session, overlays, cycler, instance, class_overlay.as_ptr(), started, &mut layouts, session_locked);
-            SetTimer(host, 1, delay, None);
-        }
-        // DefWindowProc reads lParam as a RECT. A broadcast with no rect must not be dispatched.
+        // Tray clicks and TaskbarCreated arrive by SendMessage straight into host_proc.
         if !(msg.message == WM_DPICHANGED && msg.lParam == 0) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+    }
+    HOST.store(std::ptr::null_mut(), Ordering::SeqCst);
+    if smoke_phase == 2 {
+        let visible = overlays.iter().any(|o| !o.hwnd.is_null() && unsafe { IsWindowVisible(o.hwnd) } != 0);
+        if !visible {
+            return Err("smoke: overlay stayed hidden after the hotkey was turned back on".into());
+        }
+        crate::host_log::line("smoke: overlay visible after hotkey");
+    }
+    if !synthetic.is_null() {
+        DestroyWindow(synthetic);
+    }
     }
     let _ = WTSUnRegisterSessionNotification(host);
     crate::host_log::line("message loop ended");
@@ -537,12 +519,164 @@ unsafe fn register(class: &[u16], instance: windows_sys::Win32::Foundation::HINS
     Ok(())
 }
 
+struct HostCtx<'a> {
+    host: HWND,
+    tray: &'a mut TrayIcon,
+    session: &'a mut ShellSession,
+    cfg: &'a mut AppConfig,
+    overlays: &'a mut Vec<Overlay>,
+    tap: &'a mut TapSession,
+    audio: &'a mut Option<AudioIo>,
+    layouts: &'a mut std::collections::HashMap<u64, crate::layout::LayoutSnapshot>,
+    cycler: &'a mut SeasonCycler,
+    locked: &'a mut bool,
+    taskbar_msg: u32,
+    instance: windows_sys::Win32::Foundation::HINSTANCE,
+    overlay_class: *const u16,
+    started: f64,
+    breaker: &'a mut crate::safety::CrashLoopBreaker,
+    synthetic: HWND,
+}
+
+static HOST: AtomicPtr<HostCtx<'static>> = AtomicPtr::new(std::ptr::null_mut());
+
 unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == WM_DESTROY {
         PostQuitMessage(0);
         return 0;
     }
-    DefWindowProcW(hwnd, msg, wparam, lparam)
+    let ctx = HOST.load(Ordering::SeqCst);
+    if ctx.is_null() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    match crate::host_logic::route_host_message(msg, tray_win::CALLBACK, (*ctx).taskbar_msg) {
+        crate::host_logic::HostRoute::Tray => {
+            on_tray(&mut *ctx, lparam);
+            0
+        }
+        crate::host_logic::HostRoute::TaskbarCreated => {
+            on_taskbar_created(&mut *ctx);
+            0
+        }
+        crate::host_logic::HostRoute::Timer => {
+            on_timer(&mut *ctx);
+            0
+        }
+        crate::host_logic::HostRoute::Hotkey => {
+            on_hotkey(&mut *ctx);
+            0
+        }
+        crate::host_logic::HostRoute::Other => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe fn on_hotkey(ctx: &mut HostCtx<'_>) {
+    let effect = ctx.session.toggle_hotkey();
+    let applied = ctx.session.gate.tap_applied;
+    match effect {
+        HotkeyEffect::HiddenRestore => {
+            ctx.tap.signal_restore();
+            invalidate_overlays(ctx.overlays);
+        }
+        HotkeyEffect::Shown => {
+            if applied {
+                ctx.tap.signal_apply();
+            }
+            invalidate_overlays(ctx.overlays);
+        }
+        HotkeyEffect::Hidden => invalidate_overlays(ctx.overlays),
+        HotkeyEffect::Debounced => {}
+    }
+}
+
+unsafe fn on_taskbar_created(ctx: &mut HostCtx<'_>) {
+    crate::host_log::line("TaskbarCreated");
+    ctx.overlays.retain(|o| IsWindow(o.hwnd) != 0);
+    invalidate_overlays(ctx.overlays);
+    ctx.tray.reset();
+    let again = FindWindowW(wide("Shell_TrayWnd").as_ptr(), std::ptr::null());
+    let mut new_pid = 0u32;
+    if !again.is_null() {
+        windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(again, &mut new_pid);
+    }
+    if new_pid != 0 && ctx.session.explorer_pid != Some(new_pid) {
+        let now = crate::time::CivilTime::from_unix_seconds(unix_now());
+        if ctx.breaker.on_explorer_exited(now) {
+            crate::host_log::line("tap left off after two quick explorer exits");
+        } else if ctx.breaker.allows_attach() {
+            crate::host_log::line(&format!("explorer pid {new_pid}, reattaching tap"));
+            let path = tap_dll_path();
+            *ctx.tap = TapSession::attach(new_pid, &path);
+            if ctx.tap.attached {
+                ctx.session.note_attached(new_pid);
+                ctx.breaker.record_attach(now);
+            }
+        }
+    }
+}
+
+unsafe fn on_tray(ctx: &mut HostCtx<'_>, lparam: LPARAM) {
+    let Some(id) = ctx.tray.on_callback(lparam) else { return };
+    match id.as_str() {
+        "open" => {
+            let hwnd = crate::portal_win::open(ctx.host, &*ctx.cfg);
+            if !hwnd.is_null() {
+                windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(hwnd);
+            }
+        }
+        "update" => try_self_update(&*ctx.cfg),
+        "exit" => {
+            ctx.session.exit();
+            ctx.tap.signal_restore();
+            PostQuitMessage(0);
+        }
+        "reload" => {
+            let (fresh, err) = config::load_path(&config::local_config_path());
+            if err.is_none() {
+                *ctx.cfg = fresh;
+                ctx.cfg.retire_audio_engine();
+                i18n::set(&ctx.cfg.language);
+                crate::host_log::line("config reloaded");
+            } else {
+                crate::host_log::line(&format!("config reload failed {err:?}"));
+            }
+        }
+        _ => {}
+    }
+}
+
+unsafe fn on_timer(ctx: &mut HostCtx<'_>) {
+    ctx.tap.poll_signals();
+    if !tray_win::MENU_OPEN.load(Ordering::SeqCst) {
+        if let Some(line) = ctx.tray.ensure() {
+            crate::host_log::line(&line);
+        }
+    }
+    if crate::wasapi::take_device_change() {
+        crate::host_log::line("audio device changed");
+        *ctx.audio = None;
+    }
+    let volume = ctx.cfg.sound_master_volume;
+    let visible = ctx.session.gate.overlay_visible;
+    if volume > 0 && ctx.audio.is_none() && visible {
+        *ctx.audio = Some(AudioIo::open_loopback_and_render());
+    }
+    if !visible {
+        *ctx.audio = None;
+    }
+    let delay = paint(
+        ctx.cfg,
+        ctx.session,
+        ctx.overlays,
+        ctx.cycler,
+        ctx.instance,
+        ctx.overlay_class,
+        ctx.started,
+        ctx.layouts,
+        *ctx.locked,
+        ctx.synthetic,
+    );
+    SetTimer(ctx.host, 1, delay, None);
 }
 
 /// Overlay windows share no quit. Destroying one monitor must not re-enter the
@@ -576,13 +710,16 @@ mod dib_tests {
     }
 }
 
-fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, cycler: &mut SeasonCycler, instance: windows_sys::Win32::Foundation::HINSTANCE, overlay_class: *const u16, started: f64, layouts: &mut std::collections::HashMap<u64, crate::layout::LayoutSnapshot>, locked: bool) -> u32 {
+fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, cycler: &mut SeasonCycler, instance: windows_sys::Win32::Foundation::HINSTANCE, overlay_class: *const u16, started: f64, layouts: &mut std::collections::HashMap<u64, crate::layout::LayoutSnapshot>, locked: bool, synthetic: HWND) -> u32 {
     let mut bars = Vec::new();
     unsafe {
         let mut prev: HWND = std::ptr::null_mut();
         let primary = FindWindowW(wide("Shell_TrayWnd").as_ptr(), std::ptr::null());
         if !primary.is_null() {
             bars.push(primary);
+        }
+        if bars.is_empty() && !synthetic.is_null() {
+            bars.push(synthetic);
         }
         if cfg.show_on_all_monitors {
             loop {
@@ -595,13 +732,28 @@ fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, c
             }
         }
     }
+    let mut kept: Vec<HWND> = Vec::new();
+    for o in overlays.iter() {
+        let bar = o.id as HWND;
+        if !bars.contains(&bar) && unsafe { IsWindow(bar) } != 0 {
+            kept.push(bar);
+        }
+    }
+    bars.extend(kept);
     let ids: Vec<u64> = bars.iter().map(|h| *h as u64).collect();
     overlays.retain(|o| ids.contains(&o.id));
-    let paused = PowerFlags { overlay_visible: session.gate.overlay_visible, locked, fullscreen: false }.paused();
+    let fullscreen = cfg.hide_when_fullscreen && unsafe { foreground_is_fullscreen(&bars) };
+    let paused = PowerFlags { overlay_visible: session.gate.overlay_visible, locked, fullscreen }.paused();
     if paused {
         for o in overlays.iter_mut() {
             o.diorama.release_static();
-            unsafe { ShowWindow(o.hwnd, 0) };
+            o.shown = crate::host_logic::shown_after_pause();
+            unsafe {
+                ShowWindow(o.hwnd, 0);
+                if !o.back.is_null() {
+                    ShowWindow(o.back, 0);
+                }
+            }
         }
         return 250;
     }
@@ -614,14 +766,27 @@ fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, c
     let mut motion = 0.0f32;
     for hwnd in bars {
         let rect = window_rect(hwnd);
-        if rect.w < 8 || rect.h < 8 {
-            continue;
+        match crate::host_logic::bar_visibility(rect.w, rect.h) {
+            crate::host_logic::BarVisibility::Skip => continue,
+            crate::host_logic::BarVisibility::AutoHidden => {
+                if let Some(slot) = overlays.iter_mut().find(|o| o.id == hwnd as u64) {
+                    slot.shown = false;
+                    unsafe {
+                        ShowWindow(slot.hwnd, 0);
+                        if !slot.back.is_null() {
+                            ShowWindow(slot.back, 0);
+                        }
+                    }
+                }
+                continue;
+            }
+            crate::host_logic::BarVisibility::Shown => {}
         }
         let id = hwnd as u64;
         if !overlays.iter().any(|o| o.id == id) {
             let created = unsafe {
                 CreateWindowExW(
-                    WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+                    WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                     overlay_class,
                     wide("Halcyon").as_ptr(),
                     WS_POPUP,
@@ -646,6 +811,8 @@ fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, c
                     last_probe_ms: None,
                     shown: false,
                     cutouts: Vec::new(),
+                    back: std::ptr::null_mut(),
+                    z_tick: 0,
                 });
             }
         }
@@ -667,35 +834,146 @@ fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, c
         } else {
             cutouts.clear();
         }
-        slot.diorama.render(cfg, &mood, region.id, t, rect.w as u32, rect.h as u32, &cutouts, rect);
+        let vertical = rect.h > rect.w;
+        let (pw, ph) = if vertical { (rect.h as u32, rect.w as u32) } else { (rect.w as u32, rect.h as u32) };
+        let bar = if vertical { Rect::new(0, 0, rect.h, rect.w) } else { rect };
+        let cuts: &[Rect] = if vertical { &[] } else { &cutouts };
+        slot.diorama.render(cfg, &mood, region.id, t, pw, ph, cuts, bar);
         slot.cutouts = cutouts;
         motion = motion.max(pace::motion_of(mood.rain_amt, mood.snow_amt, mood.is_storm, cfg.show_train, cfg.show_airplane, cfg.show_ambient_details, cfg.show_cyclist));
         let hash = fnv_pixels(slot.diorama.pixels());
-        let place_changed = slot.last_place != rect || !slot.shown;
-        if !pace::present_due(hash != slot.last_hash, place_changed) {
-            continue;
-        }
-        unsafe {
-            if slot.dib.ensure(rect.w, rect.h) {
-                std::ptr::copy_nonoverlapping(slot.diorama.pixels().as_ptr(), slot.dib.bits, slot.diorama.pixels().len());
-                let screen = GetDC(std::ptr::null_mut());
-                let dst = POINT { x: rect.x, y: rect.y };
-                let size = windows_sys::Win32::Foundation::SIZE { cx: rect.w, cy: rect.h };
-                let src = POINT { x: 0, y: 0 };
-                let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA };
-                UpdateLayeredWindow(slot.hwnd, screen, &dst, &size, slot.dib.mem, &src, 0, &blend, ULW_ALPHA);
-                ReleaseDC(std::ptr::null_mut(), screen);
-                if place_changed {
-                    // Insert immediately after the taskbar so icons stay above the scene.
-                    SetWindowPos(slot.hwnd, hwnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                    slot.shown = true;
-                    slot.last_place = rect;
+        let place_changed = slot.last_place != rect;
+        slot.z_tick = slot.z_tick.wrapping_add(1);
+        let show = crate::host_logic::needs_show(slot.shown, place_changed);
+        let reassert = crate::host_logic::needs_z_order(place_changed || show, slot.z_tick);
+        if pace::present_due(hash != slot.last_hash, show) {
+            unsafe {
+                if slot.dib.ensure(rect.w, rect.h) {
+                    copy_scene(slot.dib.bits, slot.diorama.pixels(), rect.w, rect.h);
+                    present_layered(slot.hwnd, slot.dib.mem, rect);
+                    slot.last_hash = hash;
                 }
-                slot.last_hash = hash;
             }
+        }
+        if cfg.block_wallpaper && (slot.back.is_null() || place_changed) {
+            unsafe { ensure_backdrop(slot, instance, overlay_class, rect) };
+        }
+        if reassert {
+            unsafe {
+                // Directly under the taskbar, not HWND_TOPMOST, so Win+Tab and icons stay above the scene.
+                SetWindowPos(slot.hwnd, hwnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                if !slot.back.is_null() {
+                    SetWindowPos(slot.back, slot.hwnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                }
+            }
+            slot.shown = true;
+            slot.last_place = rect;
         }
     }
     pace::next_delay_ms(cfg.fps as u32, motion, false).unwrap_or(33)
+}
+
+fn copy_scene(dst: *mut u8, src: &[u8], w: i32, h: i32) {
+    if dst.is_null() || w <= 0 || h <= 0 {
+        return;
+    }
+    let w = w as usize;
+    let h = h as usize;
+    if h > w && src.len() >= h * w * 4 {
+        for y in 0..h {
+            for x in 0..w {
+                let si = (x * h + y) * 4;
+                let di = (y * w + x) * 4;
+                unsafe { std::ptr::copy_nonoverlapping(src[si..].as_ptr(), dst.add(di), 4) };
+            }
+        }
+    } else if src.len() >= w * h * 4 {
+        unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst, w * h * 4) };
+    }
+}
+
+fn present_layered(hwnd: HWND, mem: windows_sys::Win32::Graphics::Gdi::HDC, rect: Rect) {
+    unsafe {
+        let screen = GetDC(std::ptr::null_mut());
+        let dst = POINT { x: rect.x, y: rect.y };
+        let size = windows_sys::Win32::Foundation::SIZE { cx: rect.w, cy: rect.h };
+        let src = POINT { x: 0, y: 0 };
+        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA };
+        UpdateLayeredWindow(hwnd, screen, &dst, &size, mem, &src, 0, &blend, ULW_ALPHA);
+        ReleaseDC(std::ptr::null_mut(), screen);
+    }
+}
+
+unsafe fn ensure_backdrop(slot: &mut Overlay, instance: windows_sys::Win32::Foundation::HINSTANCE, class: *const u16, rect: Rect) {
+    if slot.back.is_null() {
+        slot.back = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            class,
+            wide("HalcyonBackdrop").as_ptr(),
+            WS_POPUP,
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            instance,
+            std::ptr::null(),
+        );
+    }
+    if slot.back.is_null() {
+        return;
+    }
+    let mut dib = Dib::empty();
+    if dib.ensure(rect.w, rect.h) && !dib.bits.is_null() {
+        let n = (rect.w as usize) * (rect.h as usize);
+        for i in 0..n {
+            let p = dib.bits.add(i * 4);
+            *p = 18;
+            *p.add(1) = 16;
+            *p.add(2) = 12;
+            *p.add(3) = 255;
+        }
+        present_layered(slot.back, dib.mem, rect);
+    }
+    dib.destroy();
+}
+
+unsafe fn foreground_is_fullscreen(bars: &[HWND]) -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetForegroundWindow() -> HWND;
+        fn MonitorFromRect(rc: *const RECT, flags: u32) -> isize;
+        fn GetMonitorInfoW(monitor: isize, info: *mut MonitorInfo) -> i32;
+    }
+    #[repr(C)]
+    struct MonitorInfo {
+        cb_size: u32,
+        monitor: RECT,
+        work: RECT,
+        flags: u32,
+    }
+    let fg = GetForegroundWindow();
+    if fg.is_null() {
+        return false;
+    }
+    let fg_rect = window_rect(fg);
+    let Some(bar) = bars.first().copied() else { return false };
+    let bar_rect = window_rect(bar);
+    let rc = RECT { left: bar_rect.x, top: bar_rect.y, right: bar_rect.x + bar_rect.w, bottom: bar_rect.y + bar_rect.h };
+    let monitor = MonitorFromRect(&rc, 2);
+    let mut info = MonitorInfo { cb_size: std::mem::size_of::<MonitorInfo>() as u32, monitor: RECT { left: 0, top: 0, right: 0, bottom: 0 }, work: RECT { left: 0, top: 0, right: 0, bottom: 0 }, flags: 0 };
+    if monitor == 0 || GetMonitorInfoW(monitor, &mut info) == 0 {
+        return false;
+    }
+    let mon = info.monitor;
+    let covers = crate::host_logic::covers_monitor(fg_rect.x, fg_rect.y, fg_rect.w, fg_rect.h, mon.left, mon.top, mon.right - mon.left, mon.bottom - mon.top);
+    let mut fg_pid = 0u32;
+    let mut bar_pid = 0u32;
+    windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(fg, &mut fg_pid);
+    windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(bar, &mut bar_pid);
+    let self_pid = windows_sys::Win32::System::Threading::GetCurrentProcessId();
+    crate::host_logic::is_fullscreen_app(covers, fg_pid, self_pid, bar_pid)
 }
 
 fn window_rect(hwnd: HWND) -> Rect {

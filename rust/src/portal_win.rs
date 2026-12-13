@@ -12,7 +12,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, MessageBoxW, RegisterClassExW, SetWindowLongPtrW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, MessageBoxW, RegisterClassExW, SetForegroundWindow, SetWindowLongPtrW,
     CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HMENU, MSG, SW_SHOW, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_PAINT, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
     WS_VISIBLE, ShowWindow,
 };
@@ -58,6 +58,7 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
         let boxed = Box::new(view);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(boxed) as isize);
         ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
         hwnd
     }
 }

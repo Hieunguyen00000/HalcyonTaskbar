@@ -10,6 +10,7 @@ pub mod config;
 pub mod cycles;
 pub mod effects;
 pub mod host_log;
+pub mod host_logic;
 pub mod hotkey;
 pub mod i18n;
 pub mod layout;

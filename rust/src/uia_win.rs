@@ -22,6 +22,11 @@ pub fn probe(hwnd: HWND, previous: Option<&LayoutSnapshot>) -> LayoutSnapshot {
         uia_count: 0,
     };
     if bounds.w <= 4 || bounds.h <= 4 {
+        if let Some(prev) = previous {
+            if layout::is_reliable(prev) {
+                return prev.clone();
+            }
+        }
         snap.source = "autohidden".into();
         return snap;
     }

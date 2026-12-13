@@ -4,10 +4,15 @@ use crate::i18n;
 use crate::tray;
 use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, WPARAM};
 use windows_sys::Win32::UI::Shell::{Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW};
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW, SetForegroundWindow, TrackPopupMenu, IDI_APPLICATION, MF_SEPARATOR, MF_STRING,
-    TPM_RIGHTALIGN, WM_LBUTTONDBLCLK, WM_RBUTTONUP,
+    AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW, PostMessageW, SetForegroundWindow, TrackPopupMenu,
+    IDI_APPLICATION, MF_SEPARATOR,
+    MF_STRING, TPM_RIGHTALIGN, WM_LBUTTONDBLCLK, WM_RBUTTONUP,
 };
+
+pub static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 
 pub const CALLBACK: u32 = 0x8000 + 20;
 pub const CMD_BASE: usize = 400;
@@ -57,6 +62,16 @@ impl TrayIcon {
         None
     }
 
+    /// Explorer restart destroys the icon. The next `ensure` adds it again.
+    pub fn reset(&mut self) {
+        if self.added {
+            unsafe { notify(self.hwnd, NIM_DELETE) };
+        }
+        self.added = false;
+        self.logged_fail = false;
+        self.tries = 0;
+    }
+
     pub fn on_callback(&self, lparam: LPARAM) -> Option<String> {
         let msg = lparam as u32;
         if msg == WM_LBUTTONDBLCLK {
@@ -86,7 +101,11 @@ impl TrayIcon {
             let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
             GetCursorPos(&mut pt);
             SetForegroundWindow(self.hwnd);
+            MENU_OPEN.store(true, Ordering::SeqCst);
             let cmd = TrackPopupMenu(menu, TPM_RIGHTALIGN | 0x0100, pt.x, pt.y, 0, self.hwnd, std::ptr::null());
+            MENU_OPEN.store(false, Ordering::SeqCst);
+            // Lets the modal menu see a posted message so Esc dismisses it.
+            PostMessageW(self.hwnd, 0, 0, 0);
             DestroyMenu(menu);
             if cmd == 0 {
                 return None;
@@ -112,7 +131,7 @@ unsafe fn notify(hwnd: HWND, msg: u32) -> (bool, u32) {
     data.uID = 1;
     data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     data.uCallbackMessage = CALLBACK;
-    data.hIcon = LoadIconW(std::ptr::null_mut(), IDI_APPLICATION);
+    data.hIcon = app_icon();
     let tip = wide(&format!("{} ({})", i18n::APP_NAME, "F8"));
     for (i, u) in tip.iter().take(127).enumerate() {
         data.szTip[i] = *u;
@@ -120,6 +139,48 @@ unsafe fn notify(hwnd: HWND, msg: u32) -> (bool, u32) {
     let ok = Shell_NotifyIconW(msg, &data) != 0;
     let err = if ok { 0 } else { GetLastError() };
     (ok, err)
+}
+
+fn app_icon() -> windows_sys::Win32::UI::WindowsAndMessaging::HICON {
+    const ICO: &[u8] = include_bytes!("../../src/app.ico");
+    unsafe {
+        if let Some(icon) = icon_from_ico(ICO) {
+            return icon;
+        }
+        LoadIconW(std::ptr::null_mut(), IDI_APPLICATION)
+    }
+}
+
+/// Pick a BMP-style image inside an .ico (not a PNG) and hand it to GDI.
+fn icon_from_ico(ico: &[u8]) -> Option<windows_sys::Win32::UI::WindowsAndMessaging::HICON> {
+    if ico.len() < 6 {
+        return None;
+    }
+    let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+    let mut best: Option<(usize, usize, usize)> = None;
+    for i in 0..count {
+        let e = 6 + i * 16;
+        if e + 16 > ico.len() {
+            break;
+        }
+        let bytes = u32::from_le_bytes(ico[e + 8..e + 12].try_into().ok()?) as usize;
+        let off = u32::from_le_bytes(ico[e + 12..e + 16].try_into().ok()?) as usize;
+        let w = if ico[e] == 0 { 256 } else { ico[e] as usize };
+        if off + bytes > ico.len() || bytes < 8 || ico[off..off + 4] == [0x89, b'P', b'N', b'G'] {
+            continue;
+        }
+        let score = if w == 32 { 0 } else { w };
+        if best.map(|(_, _, s)| score < s).unwrap_or(true) {
+            best = Some((off, bytes, score));
+        }
+    }
+    let (off, bytes, _) = best?;
+    let icon = unsafe { CreateIconFromResourceEx(ico[off..].as_ptr(), bytes as u32, 1, 0x0003_0000, 0, 0, 0) };
+    if icon.is_null() {
+        None
+    } else {
+        Some(icon)
+    }
 }
 
 fn wide(s: &str) -> Vec<u16> {
