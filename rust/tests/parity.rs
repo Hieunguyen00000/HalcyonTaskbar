@@ -674,7 +674,9 @@ fn soak_frames_do_not_grow_the_buffer() {
     assert!(d.buffer_allocs <= 2, "allocs {}", d.buffer_allocs);
     assert!(d.static_rebuilds < 8, "rebuilds {}", d.static_rebuilds);
     assert!(d.buffer_capacity() <= 640 * 48 * 4 + 64);
-    assert!(start.elapsed().as_secs() < 30);
+    // 1500 rain frames. The bound only rejects a hang; a busy runner can take
+    // a little over 30 s without the buffers growing.
+    assert!(start.elapsed().as_secs() < 60, "soak took {}s", start.elapsed().as_secs());
     let mut ledger = pace::ResourceLedger::default();
     ledger.frame_buffers = 1;
     ledger.static_caches = 1;

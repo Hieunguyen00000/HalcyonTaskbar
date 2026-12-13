@@ -465,9 +465,11 @@ unsafe fn message_loop(cfg: &mut AppConfig, mut session: &mut ShellSession, mut 
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-            if let Some(err) = smoke_step(smoke, started, &mut smoke_phase, &mut probe, host, instance, &host_ctx) {
-                return Err(err);
-            }
+        }
+        // Advance the smoke script on the frame clock too. It used to ride
+        // WM_TIMER, and this loop no longer delivers one unless something posts it.
+        if let Some(err) = smoke_step(smoke, started, &mut smoke_phase, &mut probe, host, instance, &host_ctx) {
+            return Err(err);
         }
         if smoke_deadline.is_some_and(|deadline| unix_now() >= deadline) {
             note_quit("smoke deadline");
