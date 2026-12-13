@@ -138,8 +138,12 @@ fn paint_built_gdi(buf: &mut [u8], width: u32, height: u32, mood: &SceneMood, re
     let (scale, lw, lh) = logical(width, height);
     g.scale(scale);
     let built = build(region_id, lw, lh);
+    draw_city_glow(&g, mood, lw, built.ground, region_id);
     draw_built(&g, mood, &built, 0.0);
     draw_ground(&g, mood, lw, lh, built.ground);
+    if mood.snow_cover > 0.01 || mood.is_snow {
+        draw_snow_ground(&g, mood, lw, lh, built.ground);
+    }
 }
 
 fn paint_far_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood: &SceneMood, time: f64) {
@@ -242,6 +246,36 @@ fn draw_celestial(g: &Graphics, mood: &SceneMood, lw: f32, ground: f32) {
         }
     }
     let _ = (lw, ground);
+}
+
+fn draw_city_glow(g: &Graphics, mood: &SceneMood, lw: f32, ground: f32, region_id: &str) {
+    if mood.lights_k <= 0.02 {
+        return;
+    }
+    let (r, gc, b) = match region_id {
+        "tokyo" => (255, 150, 190),
+        "paris" => (255, 196, 120),
+        "baria-vungtau" | "danang-hoian" => (120, 190, 230),
+        _ => (255, 176, 110),
+    };
+    let a = (70.0 * mood.lights_k) as u8;
+    let brush = Brush::vertical(0.0, ground - 22.0, lw, 23.0, argb(0, r, gc, b), argb(a, r, gc, b));
+    g.fill_rect(brush, 0.0, ground - 22.0, lw, 23.0);
+}
+
+fn draw_snow_ground(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, ground: f32) {
+    let amt = 0.55 + 0.45 * mood.snow_cover.max(if mood.is_snow { mood.snow_amt } else { 0.0 });
+    let a = (200.0 * amt) as u8;
+    g.fill_rect(Brush::solid(argb(a, 246, 249, 255)), 0.0, ground - 0.6, lw, 1.6);
+    g.fill_rect(Brush::solid(argb((90.0 * amt) as u8, 246, 249, 255)), 0.0, lh - 5.4, lw, 0.9);
+    let mut rnd = NetRandom::new(77 + lw as i32);
+    let mut x = -10.0_f32;
+    while x < lw {
+        let dw = 14.0 + rnd.next_double() as f32 * 30.0;
+        let dh = 1.2 + rnd.next_double() as f32 * 1.6;
+        g.fill_ellipse(Brush::solid(argb(a, 246, 249, 255)), x, ground - dh * 0.6, dw, dh + 0.8);
+        x += dw * (0.8 + rnd.next_double() as f32 * 0.9);
+    }
 }
 
 fn draw_built(g: &Graphics, mood: &SceneMood, built: &Built, time: f32) {
