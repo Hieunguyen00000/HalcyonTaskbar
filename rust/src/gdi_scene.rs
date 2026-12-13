@@ -281,6 +281,25 @@ fn paint_near_gdi(
     }
     if live_glow {
         draw_fireflies(&g, mood, lw, lh, time);
+        draw_season_bits(&g, mood, lw, lh, time);
+    }
+}
+
+fn draw_season_bits(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, time: f64) {
+    let ground = lh * 0.72;
+    if mood.is_rainy {
+        for i in 0..4 {
+            let x = (lw * (0.18 + 0.2 * i as f32) + (time * 1.4 + i as f64).sin() as f32 * 5.0).rem_euclid(lw);
+            let w = 2.2 + (i % 2) as f32;
+            g.fill_ellipse(Brush::solid(argb(36, 200, 214, 230)), x, ground + 0.4, w, 1.1);
+        }
+    }
+    if mood.season == crate::seasons::SeasonId::Autumn && !mood.is_snow {
+        for i in 0..4 {
+            let x = (lw * (0.1 + 0.22 * i as f32) + (time * 0.6 + i as f64).sin() as f32 * 10.0).rem_euclid(lw);
+            let y = ((time * 8.0 + i as f64 * 6.0).rem_euclid(ground as f64 + 8.0)) as f32 - 4.0;
+            g.fill_ellipse(Brush::solid(argb(90, 196, 120, 48)), x, y, 1.6, 1.1);
+        }
     }
 }
 
@@ -1097,7 +1116,8 @@ fn draw_lamps_and_windows(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, grou
         let y1 = ground + 2.0;
         g.draw_line(Pen::new(argb(180, 20, 18, 16), 1.2), x, y1, x, y1 - h);
         if live_glow {
-            let ha = (26.0 * lk * pulse).min(255.0) as u8;
+            let flick = if mood.is_storm { 0.72 + 0.28 * (time as f32 * 9.0 + i as f32).sin().abs() } else { 1.0 };
+            let ha = (26.0 * lk * pulse * flick).min(255.0) as u8;
             if ha > 0 {
                 g.fill_ellipse(Brush::solid(argb(ha, 255, 196, 120)), x - 10.0, y1 - h - 11.0, 20.0, 16.0);
             }
