@@ -34,7 +34,7 @@ Bản Rust nằm cạnh app C#. Không thay `AudioTaskbar.exe`, test C#, bộ c�
 Ma trận từng case C# nằm ở `docs/COVERAGE.md`. Trên 1261 case portable: **920 covered, 0 partial, 341 na, 0 missing**. 341 case na cần cửa sổ WinForms, glyph GDI, `cmd.exe`, Authenticode, hoặc mutex kernel. Bản Rust **không** tương đương giao diện desktop.
 
 - Bảng điều khiển là danh sách dọc tự vẽ, cùng các mục (khu vực, thời tiết, mùa, ngày đêm, ngôn ngữ, hotkey, ô kiểm, lưu, đóng, thoát), chưa phải bố cục thẻ và đo chữ GDI từng control của `PortalForm.cs`. 266 case text-fit và 36 case DPI WinForms được ghi **na** vì lý do đó. Công thức DPI từ 96 và «không cộng dồn» thì có test Rust.
-- Nét vẽ gần hơn (cầu, nhà, hành khách) nhưng chưa phải từng path GDI+ trong `Scenery.cs`.
+- Nét vẽ dùng tiny-skia: fill và stroke chống răng cưa, gradient 3 điểm, mặt trời và mặt trăng có quầng, vị trí tàu/mưa ở tọa độ thực (không làm tròn về pixel), khung logic cao 48 px rồi scale theo bề dày taskbar (60 px là 125%, 72 px là 150%). Buffer đưa vào `UpdateLayeredWindow` là BGRA đã nhân alpha. Vẫn chưa phải từng path GDI+ trong `Scenery.cs`, và chữ HUD chưa phải Segoe UI / DirectWrite. Ảnh so và điểm delta-E / SSIM nằm ở `docs/visual/` sau lần chạy CI Windows.
 - Probe UIA chạy khoảng mỗi 400 ms khi thanh đổi kích thước, cùng nhịp `TaskbarLayoutProbe`, không còn mỗi frame. `UpdateLayeredWindow` chỉ chạy khi pixel hoặc vị trí đổi.
 - `396acb8` đã được mở trên một laptop Windows 11 (cảnh chạy, TAP `patched=4`). Commit sau đó, gồm giảm CPU và smoke GDI, chưa được nhìn trên desktop đó.
 - CI Windows chạy `cargo test` và `--smoke`: tạo/hủy overlay, đổi kích thước DIB 4000 lần, mở/đóng cửa sổ cài đặt, `WM_DPICHANGED`, `WM_DISPLAYCHANGE`, `TaskbarCreated`, rồi kiểm tra số GDI/USER không tăng. Không tiêm Explorer.
@@ -70,7 +70,7 @@ CI không có Explorer, loa, màn hình, hay giấc ngủ. Những mục sau c�
 ## Còn khác sau lần rà này
 
 - Bảng cài đặt vẫn là danh sách tự vẽ, không phải thẻ WinForms. 341 case trong `COVERAGE.md` vẫn **na** vì cần control, glyph GDI, Authenticode, metadata `AudioTaskbar.exe`, hoặc `cmd.exe`. Không có case logic nào bị đánh **na** để né.
-- Nét vẽ không trùng từng path GDI+.
+- Nét vẽ chống răng cưa và đã nhân alpha, nhưng chưa trùng từng path GDI+ và chưa vẽ chữ HUD bằng Segoe UI.
 - Đổi thiết bị âm thanh không có callback. Đó là khoảng trống thật, không phải case đã bỏ qua trong ma trận C#.
 - Profile release: `opt-level = "s"`, LTO, `codegen-units = 1`, `strip`, `panic = "unwind"` để hook panic vẫn ghi log và `Drop` vẫn chạy.
 

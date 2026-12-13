@@ -95,6 +95,10 @@ fn render_preview(args: &[String], path: &str) -> Result<(), String> {
         cfg.region_mode = region;
         cfg.normalize();
     }
+    if let Some(season) = flag_value(args, "--season") {
+        cfg.season = season;
+        cfg.normalize();
+    }
     let hour = flag_value(args, "--hour").and_then(|s| s.parse::<f32>().ok());
     let local = CivilTime::new(2026, 6, 15, hour.unwrap_or(12.0) as u32, 0, 0);
     let mut cycler = SeasonCycler::new();
@@ -111,10 +115,18 @@ fn render_preview(args: &[String], path: &str) -> Result<(), String> {
     let region = halcyon::regions::resolve(&cfg.region_mode, &cfg.weather_city, None, 0.0, 0.0, false);
     let mut d = Diorama::new();
     d.full_detail = !args.iter().any(|a| a == "--simple");
-    let w = 960u32;
-    let h = 48u32;
+    let (w, h) = flag_value(args, "--size")
+        .and_then(|s| {
+            let (a, b) = s.split_once('x')?;
+            Some((a.parse().ok()?, b.parse().ok()?))
+        })
+        .unwrap_or((960, 48));
     let bar = halcyon::layout::Rect::new(0, 0, w as i32, h as i32);
-    d.render(&cfg, &mood, region.id, 12.0, w, h, &[], bar);
+    let t0 = flag_value(args, "--t").and_then(|s| s.parse::<f64>().ok()).unwrap_or(12.0);
+    let frames = flag_value(args, "--frames").and_then(|s| s.parse::<i32>().ok()).unwrap_or(1).max(1);
+    for i in 0..frames {
+        d.render(&cfg, &mood, region.id, t0 + i as f64 / 30.0, w, h, &[], bar);
+    }
     render::write_bmp(&PathBuf::from(path), d.pixels(), w, h).map_err(|e| e.to_string())
 }
 
