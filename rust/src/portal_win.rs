@@ -78,6 +78,12 @@ struct PortalState {
     draft: AppConfig,
     kids: Vec<Kid>,
     sections: Vec<SectionHead>,
+    /// C# starts Âm thanh and Cài đặt collapsed.
+    sound_open: bool,
+    settings_open: bool,
+    title: HWND,
+    settings_exp: HWND,
+    title_font: HFONT,
     status: HWND,
     tip: HWND,
     tip_text: Vec<Vec<u16>>,
@@ -129,6 +135,11 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
             draft: cfg.clone(),
             kids: Vec::new(),
             sections: Vec::new(),
+            sound_open: false,
+            settings_open: false,
+            title: std::ptr::null_mut(),
+            settings_exp: std::ptr::null_mut(),
+            title_font: std::ptr::null_mut(),
             status: std::ptr::null_mut(),
             tip: std::ptr::null_mut(),
             tip_text: Vec::new(),
@@ -154,6 +165,7 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
         };
         state.font = make_font(hwnd, &cfg.language, false);
         state.heading = make_heading_font(hwnd, &cfg.language);
+        state.title_font = make_title_font(hwnd, &cfg.language);
         let font = if state.font.is_null() { GetStockObject(DEFAULT_GUI_FONT) } else { state.font };
         let heading = if state.heading.is_null() { font } else { state.heading };
         for (index, spec) in portal_catalog::specs().iter().enumerate() {
@@ -205,24 +217,81 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
             state.kids.push(Kid { hwnd: child, label, index });
         }
         for key in portal_catalog::SECTION_KEYS {
-            let head = CreateWindowExW(
-                0,
-                wide("STATIC").as_ptr(),
-                wide(&i18n::text(key)).as_ptr(),
-                WS_CHILD | WS_VISIBLE | SS_NOPREFIX,
-                16,
-                16,
-                400,
-                22,
-                hwnd,
-                std::ptr::null_mut(),
-                instance,
-                std::ptr::null(),
-            );
+            let sound = key == "SoundTitle";
+            let head = if sound {
+                CreateWindowExW(
+                    0,
+                    wide("BUTTON").as_ptr(),
+                    wide(&i18n::text(key)).as_ptr(),
+                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | 0x000B,
+                    16,
+                    16,
+                    400,
+                    34,
+                    hwnd,
+                    1301isize as HMENU,
+                    instance,
+                    std::ptr::null(),
+                )
+            } else {
+                CreateWindowExW(
+                    0,
+                    wide("STATIC").as_ptr(),
+                    wide(&i18n::text(key)).as_ptr(),
+                    WS_CHILD | WS_VISIBLE | SS_NOPREFIX,
+                    16,
+                    16,
+                    400,
+                    22,
+                    hwnd,
+                    std::ptr::null_mut(),
+                    instance,
+                    std::ptr::null(),
+                )
+            };
             if !head.is_null() {
                 let _ = SendMessageW(head, WM_SETFONT, heading as usize, 1);
+                if sound {
+                    subclass_for_accessibility(head);
+                }
                 state.sections.push(SectionHead { hwnd: head, key });
             }
+        }
+        state.title = CreateWindowExW(
+            0,
+            wide("STATIC").as_ptr(),
+            wide(i18n::APP_NAME).as_ptr(),
+            WS_CHILD | WS_VISIBLE | SS_NOPREFIX,
+            16,
+            12,
+            420,
+            28,
+            hwnd,
+            std::ptr::null_mut(),
+            instance,
+            std::ptr::null(),
+        );
+        if !state.title.is_null() {
+            let face = if state.title_font.is_null() { heading } else { state.title_font };
+            let _ = SendMessageW(state.title, WM_SETFONT, face as usize, 1);
+        }
+        state.settings_exp = CreateWindowExW(
+            0,
+            wide("BUTTON").as_ptr(),
+            wide(&i18n::text("SettingsTitle")).as_ptr(),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | 0x000B,
+            16,
+            16,
+            400,
+            34,
+            hwnd,
+            1302isize as HMENU,
+            instance,
+            std::ptr::null(),
+        );
+        if !state.settings_exp.is_null() {
+            let _ = SendMessageW(state.settings_exp, WM_SETFONT, heading as usize, 1);
+            subclass_for_accessibility(state.settings_exp);
         }
         state.status = CreateWindowExW(
             0,
@@ -368,7 +437,7 @@ unsafe fn create_child(parent: HWND, instance: windows_sys::Win32::Foundation::H
     let (class, style, text) = match spec.kind {
         Kind::Combo => ("COMBOBOX", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL_STYLE, String::new()),
         Kind::Check => ("BUTTON", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, portal_catalog::button_caption(&name)),
-        Kind::Button => ("BUTTON", WS_CHILD | WS_VISIBLE | WS_TABSTOP, portal_catalog::button_caption(&name)),
+        Kind::Button => ("BUTTON", WS_CHILD | WS_VISIBLE | WS_TABSTOP | 0x000B, portal_catalog::button_caption(&name)),
         Kind::Slider => ("msctls_trackbar32", WS_CHILD | WS_VISIBLE | WS_TABSTOP, String::new()),
         Kind::Number => ("EDIT", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, portal_catalog::number_text(cfg, spec.id)),
     };
@@ -442,6 +511,17 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         WM_COMMAND => {
             let id = (wparam & 0xffff) as u16;
             let code = ((wparam >> 16) & 0xffff) as u16;
+            if id == 1301 || id == 1302 {
+                if code == BN_CLICKED {
+                    if id == 1301 {
+                        state.sound_open = !state.sound_open;
+                    } else {
+                        state.settings_open = !state.settings_open;
+                    }
+                    place(state, hwnd);
+                }
+                return 1;
+            }
             if id >= ID_BASE {
                 let index = (id - ID_BASE) as usize;
                 if code == CBN_DROPDOWN {
@@ -535,6 +615,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 code: i32,
             }
             let hdr = &*(lparam as *const NmHdr);
+            if hdr.code == -12 {
+                return custom_track(lparam);
+            }
             if hdr.code == -521 {
                 let hover = HOVER.load(Ordering::Relaxed) as HWND;
                 if let Some(text) = state.kids.iter().find(|k| k.hwnd == hover).and_then(|k| {
@@ -584,6 +667,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             }
             apply_font(state, hwnd);
             place(state, hwnd);
+            1
+        }
+        0x002B => {
+            draw_owner_item(state, lparam);
             1
         }
         0x0014 => {
@@ -806,6 +893,9 @@ unsafe fn retitle(state: &PortalState, hwnd: HWND) {
     for head in &state.sections {
         set_text(head.hwnd, &i18n::text(head.key));
     }
+    if !state.settings_exp.is_null() {
+        set_text(state.settings_exp, &i18n::text("SettingsTitle"));
+    }
     refresh_status(state);
 }
 
@@ -927,7 +1017,7 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
     GetClientRect(hwnd, &mut client);
     let view = (client.bottom - client.top).max(1);
     let dpi = GetDpiForWindow(hwnd).max(96);
-    let font_px = ((15 * dpi) / 96).max(13) as i32;
+    let font_px = ((13 * dpi) / 96).max(12) as i32;
     let labels: Vec<String> = state
         .kids
         .iter()
@@ -945,37 +1035,62 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
     for head in &state.sections {
         ShowWindow(head.hwnd, 0);
     }
+    if !state.settings_exp.is_null() {
+        ShowWindow(state.settings_exp, 0);
+    }
     if !state.hotkey_note.is_null() {
         ShowWindow(state.hotkey_note, 0);
     }
-    let mut y = 14 - state.scroll;
-    let mut content_bottom = 14;
+    let width = (client.right - 32).max(120);
+    let mut y = 12 - state.scroll;
+    if !state.title.is_null() {
+        ShowWindow(state.title, 5);
+        let _ = SetWindowPos(state.title, std::ptr::null_mut(), 16, y, width - 72, 26, SWP_NOZORDER | SWP_NOACTIVATE);
+        y += 28;
+    }
+    if !state.status.is_null() {
+        ShowWindow(state.status, 5);
+        let _ = SetWindowPos(state.status, std::ptr::null_mut(), 16, y, width, 20, SWP_NOZORDER | SWP_NOACTIVATE);
+        y += 28;
+    }
+    let mut content_bottom = y + state.scroll;
     let mut last = "";
     let mut tab_section = "\0";
+    let mut settings_placed = false;
     for kid in &state.kids {
         let Some(spec) = portal_catalog::specs().get(kid.index) else { continue };
-        let show = spec.kind != Kind::Number || portal_catalog::number_visible(&state.draft, spec.id);
-        if !show {
-            ShowWindow(kid.hwnd, 0);
-            set_tab_style(kid.hwnd, false, false);
-            if !kid.label.is_null() {
-                ShowWindow(kid.label, 0);
-            }
-            continue;
-        }
         let section = portal_catalog::section_key(spec.id);
+        let open = match section {
+            "SoundTitle" => state.sound_open,
+            "SystemTitle" | "UpdateTitle" => state.settings_open,
+            _ => true,
+        };
         if section != last {
             if !last.is_empty() {
-                y += 28;
+                y += 12;
             }
-            if !section.is_empty() {
+            if section == "SystemTitle" && !settings_placed && !state.settings_exp.is_null() {
+                ShowWindow(state.settings_exp, 5);
+                let _ = SetWindowPos(state.settings_exp, std::ptr::null_mut(), 16, y, width, 34, SWP_NOZORDER | SWP_NOACTIVATE);
+                y += 42;
+                settings_placed = true;
+            }
+            let show_head = section == "SoundTitle" || (open && !section.is_empty());
+            if show_head {
                 if let Some(head) = state.sections.iter().find(|h| h.key == section) {
+                    let head_h = if section == "SoundTitle" { 34 } else { 22 };
                     ShowWindow(head.hwnd, 5);
-                    let _ = SetWindowPos(head.hwnd, std::ptr::null_mut(), 16, y, (client.right - 32).max(120), 24, SWP_NOZORDER | SWP_NOACTIVATE);
+                    let _ = SetWindowPos(head.hwnd, std::ptr::null_mut(), 16, y, width, head_h, SWP_NOZORDER | SWP_NOACTIVATE);
+                    y += head_h + 8;
                 }
-                y += 32;
             }
             last = section;
+        }
+        let show = open && (spec.kind != Kind::Number || portal_catalog::number_visible(&state.draft, spec.id));
+        if !show {
+            park_control(kid.hwnd);
+            park_control(kid.label);
+            continue;
         }
         let group = section != tab_section;
         tab_section = section;
@@ -984,24 +1099,24 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
         let h = if spec.kind == Kind::Combo { 28 } else { 26 };
         if !kid.label.is_null() {
             ShowWindow(kid.label, 5);
-            let _ = SetWindowPos(kid.label, std::ptr::null_mut(), 16, y, label_w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-            let _ = SetWindowPos(kid.hwnd, std::ptr::null_mut(), control_x, y, (client.right - control_x - 16).max(80), h, SWP_NOZORDER | SWP_NOACTIVATE);
+            let _ = SetWindowPos(kid.label, std::ptr::null_mut(), 28, y, label_w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+            let _ = SetWindowPos(kid.hwnd, std::ptr::null_mut(), control_x, y, (client.right - control_x - 28).max(80), h, SWP_NOZORDER | SWP_NOACTIVATE);
         } else {
-            let _ = SetWindowPos(kid.hwnd, std::ptr::null_mut(), 16, y, (client.right - 32).max(120), h, SWP_NOZORDER | SWP_NOACTIVATE);
+            let _ = SetWindowPos(kid.hwnd, std::ptr::null_mut(), 28, y, (width - 12).max(120), h, SWP_NOZORDER | SWP_NOACTIVATE);
         }
-        y += h + 8;
+        y += h + 6;
         if spec.id == "hotkey" && !state.hotkey_note.is_null() {
             ShowWindow(state.hotkey_note, 5);
-            let _ = SetWindowPos(state.hotkey_note, std::ptr::null_mut(), 16, y, (client.right - 32).max(120), h + 6, SWP_NOZORDER | SWP_NOACTIVATE);
-            y += h + 8;
+            let _ = SetWindowPos(state.hotkey_note, std::ptr::null_mut(), 28, y, width, h + 4, SWP_NOZORDER | SWP_NOACTIVATE);
+            y += h + 6;
         }
         content_bottom = y + state.scroll;
     }
-    if !state.status.is_null() {
-        y += 6;
-        ShowWindow(state.status, 5);
-        let _ = SetWindowPos(state.status, std::ptr::null_mut(), 16, y, (client.right - 32).max(120), 24, SWP_NOZORDER | SWP_NOACTIVATE);
-        y += 28;
+    if !settings_placed && !state.settings_exp.is_null() {
+        y += 12;
+        ShowWindow(state.settings_exp, 5);
+        let _ = SetWindowPos(state.settings_exp, std::ptr::null_mut(), 16, y, width, 34, SWP_NOZORDER | SWP_NOACTIVATE);
+        y += 42;
         content_bottom = y + state.scroll;
     }
     state.content = content_bottom + 16;
@@ -1112,6 +1227,9 @@ unsafe fn paint_cards(hwnd: HWND, hdc: HDC) {
         let mut b = windows_sys::Win32::Foundation::POINT { x: rect.right, y: rect.bottom };
         ScreenToClient(hwnd, &mut a);
         ScreenToClient(hwnd, &mut b);
+        if a.y < 0 {
+            return None;
+        }
         Some(RECT { left: a.x, top: a.y, right: b.x, bottom: b.y })
     };
     let pen = CreatePen(0, 1, state.border_color);
@@ -1160,7 +1278,7 @@ unsafe fn paint_button_hover(hwnd: HWND, hdc: HDC) {
     let Some(state) = state_of(hwnd) else { return };
     let Some(index) = state.kids.iter().find(|k| k.hwnd == hover).map(|k| k.index) else { return };
     let Some(spec) = portal_catalog::specs().get(index) else { return };
-    if !matches!(spec.kind, Kind::Button | Kind::Check) {
+    if !matches!(spec.kind, Kind::Check) {
         return;
     }
     #[link(name = "user32")]
@@ -1292,6 +1410,231 @@ unsafe fn set_tab_style(hwnd: HWND, tab: bool, group: bool) {
     SetWindowLongPtrW(hwnd, -16, style);
 }
 
+unsafe fn draw_owner_item(state: &PortalState, lparam: LPARAM) {
+    #[repr(C)]
+    struct DrawItem {
+        ctl_type: u32,
+        ctl_id: u32,
+        item_id: u32,
+        item_action: u32,
+        item_state: u32,
+        hwnd_item: HWND,
+        hdc: HDC,
+        rc: RECT,
+        item_data: usize,
+    }
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreatePen(style: i32, width: i32, color: u32) -> *mut c_void;
+        fn CreateSolidBrush(color: u32) -> HBRUSH;
+        fn SelectObject(hdc: HDC, object: *mut c_void) -> *mut c_void;
+        fn DeleteObject(object: *mut c_void) -> i32;
+        fn Rectangle(hdc: HDC, l: i32, t: i32, r: i32, b: i32) -> i32;
+        fn RoundRect(hdc: HDC, l: i32, t: i32, r: i32, b: i32, w: i32, h: i32) -> i32;
+        fn SetBkMode(hdc: HDC, mode: i32) -> i32;
+        fn SetTextColor(hdc: HDC, color: u32) -> u32;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn DrawTextW(hdc: HDC, text: *const u16, len: i32, rect: *mut RECT, format: u32) -> i32;
+        fn GetWindowTextW(hwnd: HWND, buf: *mut u16, max: i32) -> i32;
+        fn DrawFocusRect(hdc: HDC, rect: *const RECT) -> i32;
+    }
+    if lparam == 0 {
+        return;
+    }
+    let item = &*(lparam as *const DrawItem);
+    if item.hwnd_item.is_null() {
+        return;
+    }
+    let down = item.item_state & 1 != 0;
+    let focus = item.item_state & 0x10 != 0;
+    let hover = HOVER.load(Ordering::Relaxed) == item.hwnd_item as isize;
+    let expander = item.ctl_id == 1301 || item.ctl_id == 1302;
+    let open = if item.ctl_id == 1301 { state.sound_open } else { state.settings_open };
+    let id = item.ctl_id.saturating_sub(ID_BASE as u32) as usize;
+    let spec = portal_catalog::specs().get(id);
+    let primary = spec.map(|s| s.id == "save" || s.id == "update").unwrap_or(false);
+    let danger = spec.map(|s| s.id == "exit").unwrap_or(false);
+    let (fill, text, border) = if expander {
+        let fill = if hover { if state.light { 0x00EA_EEF3 } else { 0x004C_423E } } else { state.card_color };
+        (fill, state.title_color, if focus { state.title_color } else { state.border_color })
+    } else if primary {
+        let fill = if down { 0x006E_7810 } else { state.title_color };
+        (fill, 0x00FF_FFFF, fill)
+    } else if down {
+        (if state.light { 0x00FF_FFFF } else { 0x0041_3835 }, if danger { 0x0060_64F0 } else { state.text_color }, state.border_color)
+    } else if hover {
+        (if state.light { 0x00EA_EEF3 } else { 0x004C_423E }, if danger { 0x0060_64F0 } else { state.text_color }, state.border_color)
+    } else {
+        (state.card_color, if danger { 0x0060_64F0 } else { state.text_color }, state.border_color)
+    };
+    let pen = CreatePen(0, 1, border);
+    let brush = CreateSolidBrush(fill);
+    let old_pen = SelectObject(item.hdc, pen);
+    let old_brush = SelectObject(item.hdc, brush as *mut c_void);
+    if expander {
+        let _ = RoundRect(item.hdc, item.rc.left, item.rc.top, item.rc.right, item.rc.bottom, 16, 16);
+    } else {
+        let _ = Rectangle(item.hdc, item.rc.left, item.rc.top, item.rc.right, item.rc.bottom);
+    }
+    SelectObject(item.hdc, old_brush);
+    SelectObject(item.hdc, old_pen);
+    DeleteObject(brush as *mut c_void);
+    DeleteObject(pen);
+    SetBkMode(item.hdc, 1);
+    SetTextColor(item.hdc, text);
+    let mut buf = [0u16; 128];
+    let n = GetWindowTextW(item.hwnd_item, buf.as_mut_ptr(), buf.len() as i32);
+    let mut text_rc = item.rc;
+    if expander {
+        text_rc.left += 28;
+        // Chevron: down when open, right when closed.
+        let pen = CreatePen(0, 2, state.title_color);
+        let old = SelectObject(item.hdc, pen);
+        #[link(name = "gdi32")]
+        extern "system" {
+            fn MoveToEx(hdc: HDC, x: i32, y: i32, prev: *mut c_void) -> i32;
+            fn LineTo(hdc: HDC, x: i32, y: i32) -> i32;
+        }
+        let cx = item.rc.left + 16;
+        let cy = (item.rc.top + item.rc.bottom) / 2;
+        if open {
+            let _ = MoveToEx(item.hdc, cx - 4, cy - 2, std::ptr::null_mut());
+            let _ = LineTo(item.hdc, cx, cy + 3);
+            let _ = LineTo(item.hdc, cx + 5, cy - 2);
+        } else {
+            let _ = MoveToEx(item.hdc, cx - 2, cy - 4, std::ptr::null_mut());
+            let _ = LineTo(item.hdc, cx + 3, cy);
+            let _ = LineTo(item.hdc, cx - 2, cy + 5);
+        }
+        SelectObject(item.hdc, old);
+        DeleteObject(pen);
+    }
+    if n > 0 {
+        let format = if expander { 0x0024 } else { 0x0025 };
+        let _ = DrawTextW(item.hdc, buf.as_ptr(), n, &mut text_rc, format);
+    }
+    if focus {
+        let focus_rc = RECT {
+            left: item.rc.left + 3,
+            top: item.rc.top + 3,
+            right: item.rc.right - 3,
+            bottom: item.rc.bottom - 3,
+        };
+        let _ = DrawFocusRect(item.hdc, &focus_rc);
+        let _ = focus_rc;
+    }
+}
+
+unsafe fn custom_track(lparam: LPARAM) -> LRESULT {
+    #[repr(C)]
+    struct NmHdr {
+        hwnd: HWND,
+        id: usize,
+        code: i32,
+    }
+    #[repr(C)]
+    struct Custom {
+        hdr: NmHdr,
+        stage: u32,
+        hdc: HDC,
+        rc: RECT,
+        item: usize,
+        state: u32,
+        param: isize,
+    }
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreatePen(style: i32, width: i32, color: u32) -> *mut c_void;
+        fn CreateSolidBrush(color: u32) -> HBRUSH;
+        fn SelectObject(hdc: HDC, object: *mut c_void) -> *mut c_void;
+        fn DeleteObject(object: *mut c_void) -> i32;
+        fn Ellipse(hdc: HDC, l: i32, t: i32, r: i32, b: i32) -> i32;
+        fn RoundRect(hdc: HDC, l: i32, t: i32, r: i32, b: i32, w: i32, h: i32) -> i32;
+    }
+    if lparam == 0 {
+        return 0;
+    }
+    let draw = &*(lparam as *const Custom);
+    if draw.stage == 1 {
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetClientRect(hwnd: HWND, rect: *mut RECT) -> i32;
+            fn FillRect(hdc: HDC, rect: *const RECT, brush: HBRUSH) -> i32;
+        }
+        let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        GetClientRect(draw.hdr.hwnd, &mut client);
+        let parent = GetParent(draw.hdr.hwnd);
+        let color = state_of(parent).map(|s| s.card_color).unwrap_or(0x0034_2D2B);
+        let brush = CreateSolidBrush(color);
+        FillRect(draw.hdc, &client, brush);
+        DeleteObject(brush as *mut c_void);
+        return 0x20;
+    }
+    if draw.stage != 0x0001_0001 {
+        return 0;
+    }
+    let parent = GetParent(draw.hdr.hwnd);
+    let Some(state) = state_of(parent) else { return 0 };
+    let accent = state.title_color;
+    let border = state.border_color;
+    let card = state.card_color;
+    if draw.item == 1 {
+        return 4;
+    }
+    if draw.item == 3 {
+        let pen = CreatePen(0, 1, border);
+        let brush = CreateSolidBrush(border);
+        let old_p = SelectObject(draw.hdc, pen);
+        let old_b = SelectObject(draw.hdc, brush as *mut c_void);
+        let _ = RoundRect(draw.hdc, draw.rc.left, draw.rc.top, draw.rc.right, draw.rc.bottom, 8, 8);
+        let value = SendMessageW(draw.hdr.hwnd, TBM_GETPOS, 0, 0).clamp(0, 100) as i32;
+        if value > 0 {
+            SelectObject(draw.hdc, old_b);
+            DeleteObject(brush as *mut c_void);
+            let fill = CreateSolidBrush(accent);
+            let old_b = SelectObject(draw.hdc, fill as *mut c_void);
+            let span = (draw.rc.right - draw.rc.left).max(1);
+            let end = draw.rc.left + span * value / 100;
+            let _ = RoundRect(draw.hdc, draw.rc.left, draw.rc.top, end, draw.rc.bottom, 8, 8);
+            SelectObject(draw.hdc, old_b);
+            DeleteObject(fill as *mut c_void);
+        } else {
+            SelectObject(draw.hdc, old_b);
+            DeleteObject(brush as *mut c_void);
+        }
+        SelectObject(draw.hdc, old_p);
+        DeleteObject(pen);
+        return 4;
+    }
+    if draw.item == 2 {
+        let hot = draw.state & 1 != 0 || HOVER.load(Ordering::Relaxed) == draw.hdr.hwnd as isize;
+        let fill = if hot { accent } else { 0x00FF_FFFF };
+        let pen = CreatePen(0, 2, accent);
+        let brush = CreateSolidBrush(fill);
+        let old_p = SelectObject(draw.hdc, pen);
+        let old_b = SelectObject(draw.hdc, brush as *mut c_void);
+        let _ = Ellipse(draw.hdc, draw.rc.left, draw.rc.top, draw.rc.right, draw.rc.bottom);
+        SelectObject(draw.hdc, old_b);
+        SelectObject(draw.hdc, old_p);
+        DeleteObject(brush as *mut c_void);
+        DeleteObject(pen);
+        let _ = card;
+        return 4;
+    }
+    0
+}
+
+unsafe fn park_control(hwnd: HWND) {
+    if hwnd.is_null() {
+        return;
+    }
+    ShowWindow(hwnd, 5);
+    set_tab_style(hwnd, false, false);
+    let _ = SetWindowPos(hwnd, std::ptr::null_mut(), 16, -8000, 40, 20, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 unsafe fn scroll_edge(state: &mut PortalState, hwnd: HWND, top: bool) {
     let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     GetClientRect(hwnd, &mut client);
@@ -1403,16 +1746,23 @@ fn system_uses_light() -> bool {
     rc == 0 && data[0] != 0
 }
 
+unsafe fn make_title_font(hwnd: HWND, lang: &str) -> HFONT {
+    let dpi = if hwnd.is_null() { 96 } else { GetDpiForWindow(hwnd).max(96) };
+    let px = -(((20 * dpi) / 96).max(16) as i32);
+    let (face, _) = i18n::ui_font("Segoe UI", true, lang, &["Segoe UI", "Yu Gothic UI", "Microsoft YaHei UI"]);
+    CreateFontW(px, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, wide(&face).as_ptr())
+}
+
 unsafe fn make_heading_font(hwnd: HWND, lang: &str) -> HFONT {
     let dpi = if hwnd.is_null() { 96 } else { GetDpiForWindow(hwnd).max(96) };
-    let px = -(((16 * dpi) / 96).max(14) as i32);
+    let px = -(((14 * dpi) / 96).max(13) as i32);
     let (face, _) = i18n::ui_font("Segoe UI", true, lang, &["Segoe UI", "Yu Gothic UI", "Microsoft YaHei UI"]);
     CreateFontW(px, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, wide(&face).as_ptr())
 }
 
 unsafe fn make_font(hwnd: HWND, lang: &str, bold: bool) -> HFONT {
     let dpi = if hwnd.is_null() { 96 } else { GetDpiForWindow(hwnd).max(96) };
-    let px = -(((15 * dpi) / 96).max(13) as i32);
+    let px = -(((13 * dpi) / 96).max(12) as i32);
     let (face, semi) = i18n::ui_font("Segoe UI", bold, lang, &["Segoe UI", "Yu Gothic UI", "Microsoft YaHei UI"]);
     let weight = if semi || bold { 600 } else { 400 };
     CreateFontW(px, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, wide(&face).as_ptr())
@@ -1451,6 +1801,13 @@ unsafe fn apply_font(state: &mut PortalState, hwnd: HWND) {
     }
     set(state.status);
     set(state.hotkey_note);
+    set(state.title);
+    if !state.settings_exp.is_null() {
+        let _ = SendMessageW(state.settings_exp, WM_SETFONT, heads as usize, 1);
+    }
+    if !state.title.is_null() && !state.title_font.is_null() {
+        let _ = SendMessageW(state.title, WM_SETFONT, state.title_font as usize, 1);
+    }
 }
 
 unsafe fn theme_child(hwnd: HWND, light: bool) {
@@ -1579,6 +1936,9 @@ impl Drop for PortalState {
             }
             if !self.heading.is_null() {
                 DeleteObject(self.heading);
+            }
+            if !self.title_font.is_null() {
+                DeleteObject(self.title_font);
             }
             if !self.bg_brush.is_null() {
                 DeleteObject(self.bg_brush);
@@ -1717,6 +2077,7 @@ fn note_hover(hwnd: HWND) {
         let mut track = Track { size: std::mem::size_of::<Track>() as u32, flags: 2, hwnd, time: 0 };
         let _ = TrackMouseEvent(&mut track);
         let parent = GetParent(hwnd);
+        invalidate_window(hwnd);
         if !parent.is_null() {
             invalidate_window(parent);
         }
@@ -1747,6 +2108,7 @@ unsafe extern "system" fn child_accessible(hwnd: HWND, msg: u32, wparam: WPARAM,
         note_hover(hwnd);
     } else if msg == 0x02A2 && HOVER.load(Ordering::Relaxed) == hwnd as isize {
         HOVER.store(0, Ordering::Relaxed);
+        invalidate_window(hwnd);
         let parent = GetParent(hwnd);
         if !parent.is_null() {
             invalidate_window(parent);
