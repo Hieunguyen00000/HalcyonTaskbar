@@ -181,7 +181,7 @@ fn paint_far_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood:
         draw_stars(&g, mood, lw, lh, time, live_glow);
     }
     if cfg.show_weather_effects || mood.is_cloudy {
-        draw_clouds(&g, motion, mood, lw, true, steps);
+        draw_clouds(&g, motion, mood, lw, true, steps, live_glow);
     }
     if live_glow {
         let ground = lh * 0.72;
@@ -200,6 +200,9 @@ fn paint_far_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood:
             let mr = 48.0 * 0.115;
             let (mx, my, _) = arc(mood.moon_t, mr, lw, ground);
             g.fill_ellipse(Brush::solid(argb(28, 186, 204, 245)), mx - mr * 2.4, my - mr * 2.4, mr * 4.8, mr * 4.8);
+            if mood.is_rainy || mood.rain_amt > 0.25 {
+                g.fill_ellipse(Brush::solid(argb(22, 186, 204, 230)), mx - 9.0, ground + 1.2, 18.0, 2.8);
+            }
         }
     }
     if cfg.show_weather_effects && mood.is_rainy {
@@ -251,7 +254,7 @@ fn paint_near_gdi(
     g.scale(scale);
     let ground = lh * 0.72;
     if cfg.show_weather_effects && mood.is_cloudy {
-        draw_clouds(&g, motion, mood, lw, false, steps);
+        draw_clouds(&g, motion, mood, lw, false, steps, live_glow);
     }
     if cfg.show_train {
         draw_train(&g, cfg, mood, lw, ground, time, train_phase0, full, debug_train, cutouts, bar, width, height, span_a, span_b, span_l);
@@ -824,7 +827,7 @@ fn seed_clouds(lw: f32, far: bool) -> Vec<CloudPuff> {
     out
 }
 
-fn draw_clouds(g: &Graphics, motion: &mut WeatherMotion, mood: &SceneMood, lw: f32, far: bool, steps: f32) {
+fn draw_clouds(g: &Graphics, motion: &mut WeatherMotion, mood: &SceneMood, lw: f32, far: bool, steps: f32, live: bool) {
     let (r, gc, b) = cloud_color(mood);
     let wind = if mood.is_storm { 1.8 } else if mood.is_rainy { 1.25 } else { 0.7 };
     let fresh = motion.lw != lw as i32 || if far { !motion.far_clouds_ready } else { !motion.near_clouds_ready };
@@ -863,6 +866,12 @@ fn draw_clouds(g: &Graphics, motion: &mut WeatherMotion, mood: &SceneMood, lw: f
         g.fill_ellipse(Brush::solid(brush_c), puff.x, puff.y + puff.h * 0.25, puff.w * 0.55, puff.h * 0.7);
         g.fill_ellipse(Brush::solid(brush_c), puff.x + puff.w * 0.28, puff.y, puff.w * 0.5, puff.h * 0.75);
         g.fill_ellipse(Brush::solid(brush_c), puff.x + puff.w * 0.48, puff.y + puff.h * 0.22, puff.w * 0.5, puff.h * 0.7);
+        if live && !far && mood.day_k > 0.45 && !mood.is_storm {
+            let shade = (14.0 * puff.alpha * mood.day_k).clamp(0.0, 22.0) as u8;
+            if shade > 0 {
+                g.fill_ellipse(Brush::solid(argb(shade, 18, 22, 28)), puff.x + puff.w * 0.15, 48.0 * 0.74, puff.w * 0.42, 2.6);
+            }
+        }
     }
 }
 
