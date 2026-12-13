@@ -322,6 +322,14 @@ pub unsafe fn filter_dialog(msg: &MSG) -> bool {
     if owned && msg.message == 0x0114 {
         return false;
     }
+    if owned && msg.message == WM_KEYDOWN && (msg.wParam == 0x24 || msg.wParam == 0x23) {
+        if let Some(state) = state_of(portal) {
+            if !focus_is_editor(state) {
+                scroll_edge(state, portal, msg.wParam == 0x24);
+                return true;
+            }
+        }
+    }
     if owned && msg.message == WM_KEYDOWN && msg.wParam == 0x1B {
         let _ = SendMessageW(portal, WM_CLOSE, 0, 0);
         return true;
@@ -473,6 +481,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             scroll_by(state, hwnd, -delta / 40);
             0
         }
+        WM_KEYDOWN if wparam == 0x24 || wparam == 0x23 => {
+            if !focus_is_editor(state) {
+                scroll_edge(state, hwnd, wparam == 0x24);
+            }
+            0
+        }
         WM_KEYDOWN if wparam == 0x1B => {
             let _ = SendMessageW(hwnd, WM_CLOSE, 0, 0);
             0
@@ -619,7 +633,9 @@ unsafe fn create_dialog(instance: windows_sys::Win32::Foundation::HINSTANCE, hos
     let tmpl = Tmpl {
         // WS_CLIPCHILDREN (0x02000000) so the dialog does not paint under controls,
         // and so a scroll erase only has to cover the gaps they leave behind.
-        style: 0x00CF_0000 | 0x1000_0000 | 0x0200_0000,
+        // No WS_VISIBLE. The window stays hidden until the dark background has
+        // been painted, then the 120 ms blend reveals that frame.
+        style: 0x00CF_0000 | 0x0200_0000,
         ex: 0,
         cdit: 0,
         x: 0,
@@ -929,11 +945,13 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
     let mut y = 14 - state.scroll;
     let mut content_bottom = 14;
     let mut last = "";
+    let mut tab_section = "\0";
     for kid in &state.kids {
         let Some(spec) = portal_catalog::specs().get(kid.index) else { continue };
         let show = spec.kind != Kind::Number || portal_catalog::number_visible(&state.draft, spec.id);
         if !show {
             ShowWindow(kid.hwnd, 0);
+            set_tab_style(kid.hwnd, false, false);
             if !kid.label.is_null() {
                 ShowWindow(kid.label, 0);
             }
@@ -953,7 +971,10 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
             }
             last = section;
         }
+        let group = section != tab_section;
+        tab_section = section;
         ShowWindow(kid.hwnd, 5);
+        set_tab_style(kid.hwnd, true, group);
         let h = if spec.kind == Kind::Combo { 28 } else { 26 };
         if !kid.label.is_null() {
             ShowWindow(kid.label, 5);
@@ -1152,9 +1173,54 @@ unsafe fn fade_portal(hwnd: HWND, hide: bool) -> bool {
     // AW_BLEND, and AW_HIDE when closing. 120 ms, then the caller destroys or shows.
     let flags = if hide { 0x0001_0000 | 0x0008_0000 } else { 0x0008_0000 };
     if !hide {
+        // Paint the dark panel while the window is still hidden, then blend
+        // that frame in. Otherwise the first open flashes white.
+        paint_portal_now(hwnd);
         ShowWindow(hwnd, 0);
     }
     AnimateWindow(hwnd, 120, flags) != 0
+}
+
+unsafe fn paint_portal_now(hwnd: HWND) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn RedrawWindow(hwnd: HWND, rect: *const RECT, rgn: *mut c_void, flags: u32) -> i32;
+    }
+    // Invalidate, erase, children, and paint now. Used once at open, not while scrolling.
+    let _ = RedrawWindow(hwnd, std::ptr::null(), std::ptr::null_mut(), 0x0001 | 0x0004 | 0x0080 | 0x0100);
+}
+
+fn focus_is_editor(state: &PortalState) -> bool {
+    let focus = unsafe {
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetFocus() -> HWND;
+        }
+        GetFocus()
+    };
+    state.kids.iter().any(|kid| {
+        kid.hwnd == focus && portal_catalog::specs().get(kid.index).map(|s| s.kind) == Some(Kind::Number)
+    })
+}
+
+unsafe fn set_tab_style(hwnd: HWND, tab: bool, group: bool) {
+    if hwnd.is_null() {
+        return;
+    }
+    const WS_GROUP: isize = 0x0002_0000;
+    let mut style = GetWindowLongPtrW(hwnd, -16);
+    style = if tab { style | WS_TABSTOP as isize } else { style & !(WS_TABSTOP as isize) };
+    style = if group { style | WS_GROUP } else { style & !WS_GROUP };
+    SetWindowLongPtrW(hwnd, -16, style);
+}
+
+unsafe fn scroll_edge(state: &mut PortalState, hwnd: HWND, top: bool) {
+    let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    GetClientRect(hwnd, &mut client);
+    let max_scroll = (state.content - (client.bottom - client.top)).max(0);
+    state.scroll = if top { 0 } else { max_scroll };
+    state.scroll_queued = false;
+    place(state, hwnd);
 }
 
 unsafe fn close_portal(hwnd: HWND) {
@@ -1311,9 +1377,21 @@ unsafe fn rebuild_tips(state: &mut PortalState, hwnd: HWND, instance: windows_sy
         .iter()
         .filter_map(|kid| {
             let spec = portal_catalog::specs().get(kid.index)?;
-            Some((kid.hwnd, portal_catalog::accessible_name(spec)))
+            Some((kid.hwnd, portal_catalog::row_label(spec, &state.draft)))
         })
         .collect();
+    let mut tools = tools;
+    for head in &state.sections {
+        if !head.hwnd.is_null() {
+            tools.push((head.hwnd, i18n::text(head.key)));
+        }
+    }
+    if !state.status.is_null() {
+        tools.push((state.status, i18n::text(if state.clean { "Saved" } else { "Unsaved" })));
+    }
+    if !state.hotkey_note.is_null() {
+        tools.push((state.hotkey_note, i18n::text(if hotkey_ok() { "HotkeyActive" } else { "HotkeyTaken" })));
+    }
     // Build every string before taking pointers. Pushing during the loop
     // reallocates and the tooltip keeps a dangling lpszText, so UI Automation
     // reads an empty name.
