@@ -326,6 +326,16 @@ pub unsafe fn filter_dialog(msg: &MSG) -> bool {
             return true;
         }
     }
+    if owned && msg.message == WM_KEYDOWN && (0x31..=0x37).contains(&msg.wParam) {
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetKeyState(key: i32) -> i16;
+        }
+        if unsafe { GetKeyState(0x11) } as u16 & 0x8000 != 0 {
+            let _ = PostMessageW(portal, WM_APP_JUMP, msg.wParam - 0x31, 0);
+            return true;
+        }
+    }
     IsDialogMessageW(portal, msg) != 0
 }
 
@@ -379,6 +389,7 @@ const WS_VSCROLL_STYLE: u32 = 0x0020_0000;
 const SS_NOPREFIX: u32 = 0x0080;
 const WM_APP_LANG: u32 = 0x8000 + 9;
 const WM_APP_SAVE: u32 = 0x8000 + 10;
+const WM_APP_JUMP: u32 = 0x8000 + 11;
 
 unsafe fn fill_combo(hwnd: HWND, id: &str, cfg: &AppConfig) {
     let _ = SendMessageW(hwnd, CB_RESETCONTENT, 0, 0);
@@ -514,6 +525,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         WM_APP_SAVE => {
             crate::host_log::line("portal: save clicked");
             persist(state, hwnd);
+            1
+        }
+        WM_APP_JUMP => {
+            jump_section(state, hwnd, wparam);
             1
         }
         0x0015 | 0x001A => {
@@ -775,7 +790,15 @@ unsafe fn persist(state: &mut PortalState, hwnd: HWND) -> bool {
         }
         Err(err) => {
             crate::host_log::line(&format!("portal: save failed {err}"));
-            refresh_status(state);
+            let mut note = format!("● {err}");
+            if note.chars().count() > 80 {
+                note = note.chars().take(79).collect();
+                note.push('…');
+            }
+            if !state.status.is_null() {
+                set_text(state.status, &note);
+                redraw_portal(hwnd);
+            }
             MessageBoxW(hwnd, wide(&err).as_ptr(), wide(i18n::APP_NAME).as_ptr(), 0x10);
             false
         }
@@ -1149,6 +1172,27 @@ unsafe fn subclass_for_accessibility(hwnd: HWND) {
 }
 
 static HOVER: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+unsafe fn jump_section(state: &mut PortalState, hwnd: HWND, index: usize) {
+    let Some(key) = portal_catalog::SECTION_KEYS.get(index) else { return };
+    let Some(head) = state.sections.iter().find(|h| h.key == *key) else { return };
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> i32;
+    }
+    let mut child = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let mut parent = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    if GetWindowRect(head.hwnd, &mut child) == 0 || GetWindowRect(hwnd, &mut parent) == 0 {
+        return;
+    }
+    let rel = child.top - parent.top;
+    let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    GetClientRect(hwnd, &mut client);
+    let max_scroll = (state.content - (client.bottom - client.top)).max(0);
+    state.scroll = (state.scroll + rel - 12).clamp(0, max_scroll);
+    place(state, hwnd);
+    crate::host_log::line(&format!("portal: jump section {key}"));
+}
 
 fn redraw_portal(hwnd: HWND) {
     if hwnd.is_null() {

@@ -193,13 +193,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Some(h) => h,
         None => return Ok(()),
     };
-    let (mut cfg, _) = config::load_path(&config::local_config_path());
+    let config_path = config::local_config_path();
+    let first_run = !config_path.exists();
+    let (mut cfg, _) = config::load_path(&config_path);
+    if first_run {
+        let _ = config::save_path(&config_path, &cfg);
+    }
     cfg.retire_audio_engine();
     i18n::set(&cfg.language);
     let mut session = ShellSession::new();
     let mut overlays: Vec<Overlay> = Vec::new();
     let mut cycler = SeasonCycler::new();
-    let result = unsafe { message_loop(&mut cfg, &mut session, &mut overlays, &mut cycler, smoke) };
+    let result = unsafe { message_loop(&mut cfg, &mut session, &mut overlays, &mut cycler, smoke, first_run) };
     unsafe { CloseHandle(singleton) };
     result
 }
@@ -392,7 +397,7 @@ fn smoke_seconds(args: &[String]) -> Option<u64> {
     args.get(i + 1).and_then(|s| s.parse().ok()).or(Some(3))
 }
 
-unsafe fn message_loop(cfg: &mut AppConfig, mut session: &mut ShellSession, mut overlays: &mut Vec<Overlay>, cycler: &mut SeasonCycler, smoke: Option<u64>) -> Result<(), String> {
+unsafe fn message_loop(cfg: &mut AppConfig, mut session: &mut ShellSession, mut overlays: &mut Vec<Overlay>, cycler: &mut SeasonCycler, smoke: Option<u64>, first_run: bool) -> Result<(), String> {
     let class_host = wide(crate::host_logic::HOST_CLASS);
     let class_overlay = wide("HalcyonRustOverlay");
     let instance = GetModuleHandleW(std::ptr::null());
@@ -482,6 +487,11 @@ unsafe fn message_loop(cfg: &mut AppConfig, mut session: &mut ShellSession, mut 
         if !cfg.start_minimized {
             let settings = crate::portal_win::open(host, cfg);
             crate::host_log::line(&format!("portal: opened at startup because start is not minimized hwnd={settings:?}"));
+        }
+        if first_run {
+            let display = crate::hotkey::try_parse(&cfg.hotkey).map(|h| h.display).unwrap_or_else(|| cfg.hotkey.clone());
+            tray.balloon(crate::i18n::APP_NAME, &crate::i18n::format_key("StatusLine", &[crate::i18n::APP_NAME, &display]));
+            crate::host_log::line("tray: first-run hint");
         }
     }
     let mut audio: Option<AudioIo> = None;
