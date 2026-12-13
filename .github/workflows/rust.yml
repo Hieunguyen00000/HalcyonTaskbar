@@ -173,7 +173,6 @@ jobs:
               if ($line -notmatch "uia-expect: ([A-Za-z]+)\|(.+)$") { continue }
               $role = $Matches[1]
               $name = Norm $Matches[2]
-              $class = WantedClass $role
               $hit = $false
               for ($i = 0; $i -lt $nodes.Count; $i++) {
                 if ((Norm $nodes[$i].n) -ne $name) { continue }
