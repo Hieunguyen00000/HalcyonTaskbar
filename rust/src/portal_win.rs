@@ -63,6 +63,7 @@ pub fn set_updater(f: Updater) {
 
 struct Kid {
     hwnd: HWND,
+    label: HWND,
     index: usize,
 }
 
@@ -136,9 +137,43 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
         let font = GetStockObject(DEFAULT_GUI_FONT);
         for (index, spec) in portal_catalog::specs().iter().enumerate() {
             let child = create_child(hwnd, instance, font, index as u16 + ID_BASE, spec, &state.draft);
-            if !child.is_null() {
-                state.kids.push(Kid { hwnd: child, index });
+            if child.is_null() {
+                continue;
             }
+            let name = portal_catalog::accessible_name(spec);
+            let label = if matches!(spec.kind, Kind::Combo | Kind::Slider | Kind::Number) {
+                let label = CreateWindowExW(
+                    0,
+                    wide("STATIC").as_ptr(),
+                    wide(&name).as_ptr(),
+                    WS_CHILD | WS_VISIBLE,
+                    16,
+                    16,
+                    180,
+                    22,
+                    hwnd,
+                    std::ptr::null_mut(),
+                    instance,
+                    std::ptr::null(),
+                );
+                if !label.is_null() {
+                    let _ = SendMessageW(label, WM_SETFONT, font as usize, 1);
+                }
+                label
+            } else {
+                std::ptr::null_mut()
+            };
+            let role = match spec.kind {
+                Kind::Combo => "ComboBox",
+                Kind::Check => "CheckBox",
+                Kind::Slider => "Slider",
+                Kind::Number => "Edit",
+                Kind::Button => "Button",
+            };
+            if spec.kind != Kind::Number || portal_catalog::number_visible(&state.draft, spec.id) {
+                crate::host_log::line(&format!("uia-expect: {role}|{name}"));
+            }
+            state.kids.push(Kid { hwnd: child, label, index });
         }
         state.syncing = false;
         place(&mut state, hwnd);
@@ -489,11 +524,21 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
         let show = spec.kind != Kind::Number || portal_catalog::number_visible(&state.draft, spec.id);
         if !show {
             ShowWindow(kid.hwnd, 0);
+            if !kid.label.is_null() {
+                ShowWindow(kid.label, 0);
+            }
             continue;
         }
         ShowWindow(kid.hwnd, 5);
         let h = if spec.kind == Kind::Combo { 28 } else { 26 };
-        let _ = SetWindowPos(kid.hwnd, std::ptr::null_mut(), 16, y, (client.right - 32).max(120), h, SWP_NOZORDER | SWP_NOACTIVATE);
+        let labeled = !kid.label.is_null();
+        if labeled {
+            ShowWindow(kid.label, 5);
+            let _ = SetWindowPos(kid.label, std::ptr::null_mut(), 16, y, 180, h, SWP_NOZORDER | SWP_NOACTIVATE);
+            let _ = SetWindowPos(kid.hwnd, std::ptr::null_mut(), 200, y, (client.right - 216).max(80), h, SWP_NOZORDER | SWP_NOACTIVATE);
+        } else {
+            let _ = SetWindowPos(kid.hwnd, std::ptr::null_mut(), 16, y, (client.right - 32).max(120), h, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
         y += h + 6;
         content_bottom = y + state.scroll;
     }
