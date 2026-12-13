@@ -216,14 +216,8 @@ fn sky_at(mood: &SceneMood, y: f32, lh: f32) -> u32 {
 }
 
 fn draw_sky(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32) {
-    // One row per logical pixel, the same sample `Diorama.SkyAt` uses. A two-stop
-    // brush drops the dusk orange that sits at 48% of the height.
-    let rows = 48i32;
-    let row_h = lh / rows as f32;
-    for i in 0..rows {
-        let y = i as f32 * row_h;
-        g.fill_rect(Brush::solid(sky_at(mood, y + row_h * 0.5, lh)), 0.0, y, lw, row_h + 0.05);
-    }
+    let brush = Brush::vertical3(0.0, -1.0, lw.max(1.0), lh + 2.0, from_rgba(mood.sky_top), from_rgba(mood.sky_mid), from_rgba(mood.sky_bot));
+    g.fill_rect(brush, 0.0, 0.0, lw, lh);
     let ga = (40.0 * (1.0 - mood.day_k) + if mood.is_clear { 70.0 } else { 30.0 } * mood.day_k + 120.0 * mood.warm_k) as u8;
     if ga > 0 {
         let cx = mood.sun_x * lw;
