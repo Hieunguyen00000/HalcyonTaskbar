@@ -88,6 +88,45 @@ pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
+/// Pull a platform anchor toward a new measurement. A one-pixel icon jitter
+/// barely moves; a real layout change glides instead of snapping the train.
+pub fn ease_anchor(prev: f32, target: f32, dt: f32) -> f32 {
+    let dt = if dt.is_finite() { dt.clamp(0.0, 0.1) } else { 0.0 };
+    if dt <= 0.0 {
+        return prev;
+    }
+    let k = 1.0 - (-dt / 0.30).exp();
+    prev + (target - prev) * k
+}
+
+/// Follow a celestial parameter. A normal frame is already continuous, so it
+/// is taken as-is. A jump (scene change, resume, a new exclusion span) eases.
+pub fn follow_arc(prev: f32, target: f32, dt: f32) -> f32 {
+    let on = |v: f32| (-0.08..=1.08).contains(&v);
+    let mut d = target - prev;
+    let wrapped = on(prev) && on(target);
+    if wrapped {
+        if d > 0.5 {
+            d -= 1.0;
+        } else if d < -0.5 {
+            d += 1.0;
+        }
+    }
+    if d.abs() <= 0.02 {
+        return target;
+    }
+    let dt = if dt.is_finite() { dt.clamp(1.0 / 120.0, 0.1) } else { 1.0 / 30.0 };
+    let k = 1.0 - (-dt / 0.45).exp();
+    let next = prev + d * k;
+    if wrapped && next < 0.0 {
+        next + 1.0
+    } else if wrapped && next > 1.0 {
+        next - 1.0
+    } else {
+        next
+    }
+}
+
 pub fn cycle(phase0: f64, time_seconds: f64, mut period_seconds: f64) -> f64 {
     if !period_seconds.is_finite() || period_seconds < 1.0 {
         period_seconds = 1.0;
@@ -267,5 +306,35 @@ pub fn plane_evaluate(p: f64, bar_w: f32) -> PlaneState {
                 visible: true,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod motion_tests {
+    use super::{ease_anchor, follow_arc, train_evaluate};
+
+    #[test]
+    fn the_platform_anchor_glides_and_the_rail_position_stays_continuous() {
+        let jumped = ease_anchor(100.0, 140.0, 1.0 / 30.0);
+        assert!(jumped > 100.0 && jumped < 115.0, "{jumped}");
+        assert!((ease_anchor(100.0, 101.0, 1.0 / 30.0) - 100.0).abs() < 0.2);
+        let table = super::TRAIN_PLAN.map(|(ph, f)| (ph as i32, f));
+        let mut prev = train_evaluate(super::start_of(&table, 1), 1200.0, 140.0, 400.0).x;
+        let mut p = super::start_of(&table, 1);
+        for _ in 0..90 {
+            p += 1.0 / 30.0 / 120.0;
+            let x = train_evaluate(p, 1200.0, 140.0, 400.0).x;
+            assert!((x - prev).abs() < 8.0, "step {} from {prev}", x - prev);
+            prev = x;
+        }
+    }
+
+    #[test]
+    fn a_moon_jump_eases_and_a_normal_step_is_exact() {
+        let eased = follow_arc(0.10, 0.50, 1.0 / 30.0);
+        assert!(eased > 0.10 && eased < 0.25, "{eased}");
+        assert!((follow_arc(0.40, 0.401, 1.0 / 30.0) - 0.401).abs() < 0.0001);
+        let across = follow_arc(0.96, 0.04, 1.0 / 30.0);
+        assert!(across > 0.96 || across < 0.08, "{across}");
     }
 }

@@ -26,6 +26,9 @@ struct StaticKey {
     kind: u8,
     hour_q: i32,
     snow_q: i32,
+    /// Coarse free-span fingerprint. Landmarks rebuild when the icon gaps move,
+    /// not when a probe jitters by a pixel.
+    span_q: u64,
 }
 
 pub struct Diorama {
@@ -60,6 +63,8 @@ pub struct Diorama {
     light_cursor: i64,
     /// C# seeds the train so the first frame is at the platform, then it moves.
     train_phase0: Option<f64>,
+    /// Smoothed platform left edge, and the time it was last updated.
+    train_anchor: Option<(f32, f64)>,
     /// C# seeds the airplane a little into the climb, then it moves.
     plane_phase0: Option<f64>,
     /// TAP is behind the icons. Do not punch those columns out of the scene.
@@ -156,6 +161,7 @@ impl Diorama {
             debug_plane_cycle: None,
             light_cursor: 0,
             train_phase0: None,
+            train_anchor: None,
             plane_phase0: None,
             present_behind_icons: false,
             last_motion: None,
@@ -252,7 +258,7 @@ impl Diorama {
         }
         #[cfg(not(windows))]
         self.ensure(width, height);
-        let key = static_key(width, height, region_id, mood);
+        let key = static_key(width, height, region_id, mood, 0);
         if self.static_key != Some(key) || self.static_px.len() != self.pixels.len() {
             self.paint_static(cfg, mood, region_id);
             self.static_key = Some(key);
@@ -294,7 +300,7 @@ impl Diorama {
 }
 
 
-fn static_key(w: u32, h: u32, region_id: &str, mood: &SceneMood) -> StaticKey {
+fn static_key(w: u32, h: u32, region_id: &str, mood: &SceneMood, span_q: u64) -> StaticKey {
     StaticKey {
         w,
         h,
@@ -303,6 +309,7 @@ fn static_key(w: u32, h: u32, region_id: &str, mood: &SceneMood) -> StaticKey {
         kind: mood.kind as u8,
         hour_q: (mood.hour * 4.0) as i32,
         snow_q: (mood.snow_cover * 10.0) as i32,
+        span_q,
     }
 }
 

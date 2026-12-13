@@ -59,7 +59,16 @@ struct Built {
 }
 
 pub fn render_gdi(d: &mut Diorama, cfg: &AppConfig, mood: &SceneMood, region_id: &str, time_secs: f64, width: u32, height: u32, cutouts: &[Rect], bar: Rect) {
-    let key = static_key(width, height, region_id, mood);
+    let scale = (height as f32 / 48.0).max(0.5);
+    let lw = width as f32 / scale;
+    layout::free_spans_reuse(&mut d.span_a, &mut d.span_b, cutouts, bar, width as i32, 0, 8);
+    d.span_l.clear();
+    if d.span_a.is_empty() {
+        d.span_l.push((0.0, lw));
+    } else {
+        d.span_l.extend(d.span_a.iter().map(|(l, r)| (*l as f32 / scale, *r as f32 / scale)));
+    }
+    let key = static_key(width, height, region_id, mood, span_fingerprint(&d.span_l));
     let n = d.pixels.len();
     if d.static_px.len() != n {
         d.static_px = vec![0; n];
@@ -70,7 +79,7 @@ pub fn render_gdi(d: &mut Diorama, cfg: &AppConfig, mood: &SceneMood, region_id:
     if d.static_key != Some(key) {
         paint_sky_gdi(&mut d.static_px, width, height, mood, region_id);
         d.work.fill(0);
-        paint_built_gdi(&mut d.work, width, height, mood, region_id);
+        paint_built_gdi(&mut d.work, width, height, mood, region_id, &d.span_l);
         d.static_key = Some(key);
         d.static_rebuilds += 1;
     }
@@ -90,6 +99,7 @@ pub fn render_gdi(d: &mut Diorama, cfg: &AppConfig, mood: &SceneMood, region_id:
         region_id,
         time_secs,
         &mut d.train_phase0,
+        &mut d.train_anchor,
         &mut d.plane_phase0,
         d.full_detail,
         d.debug_train_cycle,
@@ -156,15 +166,16 @@ fn paint_sky_gdi(buf: &mut [u8], width: u32, height: u32, mood: &SceneMood, regi
     g.scale(scale);
     let ground = lh * 0.72;
     draw_sky(&g, mood, lw, lh);
-    draw_celestial(&g, mood, lw, ground);
-    let _ = region_id;
+    // The sun and moon are drawn every frame in the far layer. Baking them
+    // into this cache made the moon sit still, then jump when the hour bucket changed.
+    let _ = (region_id, ground);
 }
 
-fn paint_built_gdi(buf: &mut [u8], width: u32, height: u32, mood: &SceneMood, region_id: &str) {
+fn paint_built_gdi(buf: &mut [u8], width: u32, height: u32, mood: &SceneMood, region_id: &str, spans: &[(f32, f32)]) {
     let Some(g) = Graphics::from_bgra(buf, width, height) else { return };
     let (scale, lw, lh) = logical(width, height);
     g.scale(scale);
-    let built = build(region_id, lw, lh);
+    let built = build(region_id, lw, lh, spans);
     draw_city_glow(&g, mood, lw, built.ground, region_id);
     draw_built(&g, mood, &built, 0.0);
     draw_ground(&g, mood, lw, lh, built.ground);
@@ -173,10 +184,39 @@ fn paint_built_gdi(buf: &mut [u8], width: u32, height: u32, mood: &SceneMood, re
     }
 }
 
+fn follow_body(slot: &mut Option<f32>, target: f32, live: bool, dt: f32) -> f32 {
+    if !live {
+        *slot = Some(target);
+        return target;
+    }
+    let prev = slot.unwrap_or(target);
+    let next = transit::follow_arc(prev, target, dt);
+    *slot = Some(next);
+    next
+}
+
+fn span_fingerprint(spans: &[(f32, f32)]) -> u64 {
+    let mut h = spans.len() as u64;
+    for (l, r) in spans {
+        let lq = (l / 8.0).round() as i64;
+        let rq = (r / 8.0).round() as i64;
+        h = h.wrapping_mul(131).wrapping_add(lq as u64);
+        h = h.wrapping_mul(131).wrapping_add(rq as u64);
+    }
+    h
+}
+
 fn paint_far_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood: &SceneMood, time: f64, motion: &mut WeatherMotion, steps: f32, live_glow: bool) {
     let Some(g) = Graphics::from_bgra(buf, width, height) else { return };
     let (scale, lw, lh) = logical(width, height);
     g.scale(scale);
+    let ground = lh * 0.72;
+    let mut shown = mood.clone();
+    let dt = motion.body_time.map(|t| (time - t) as f32).unwrap_or(0.0);
+    shown.sun_t = follow_body(&mut motion.sun_shown, mood.sun_t, live_glow, dt);
+    shown.moon_t = follow_body(&mut motion.moon_shown, mood.moon_t, live_glow, dt);
+    motion.body_time = Some(time);
+    draw_celestial(&g, &shown, lw, ground);
     if mood.stars_k > 0.01 && (cfg.show_weather_effects || cfg.show_ambient_details) {
         draw_stars(&g, mood, lw, lh, time, live_glow);
     }
@@ -196,9 +236,9 @@ fn paint_far_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood:
         if mood.is_fog {
             g.fill_ellipse(Brush::solid(argb(36, 210, 216, 222)), lw * 0.05, ground - 18.0, lw * 0.9, 22.0);
         }
-        if mood.moon_t > 0.02 && mood.moon_t < 0.98 && mood.day_k < 0.5 {
+        if shown.moon_t > 0.02 && shown.moon_t < 0.98 && mood.day_k < 0.5 {
             let mr = 48.0 * 0.115;
-            let (mx, my, _) = arc(mood.moon_t, mr, lw, ground);
+            let (mx, my, _) = arc(shown.moon_t, mr, lw, ground);
             g.fill_ellipse(Brush::solid(argb(28, 186, 204, 245)), mx - mr * 2.4, my - mr * 2.4, mr * 4.8, mr * 4.8);
             if mood.is_rainy || mood.rain_amt > 0.25 {
                 g.fill_ellipse(Brush::solid(argb(22, 186, 204, 230)), mx - 9.0, ground + 1.2, 18.0, 2.8);
@@ -236,6 +276,7 @@ fn paint_near_gdi(
     region_id: &str,
     time: f64,
     train_phase0: &mut Option<f64>,
+    train_anchor: &mut Option<(f32, f64)>,
     plane_phase0: &mut Option<f64>,
     full: bool,
     debug_train: Option<f64>,
@@ -257,7 +298,7 @@ fn paint_near_gdi(
         draw_clouds(&g, motion, mood, lw, false, steps, live_glow);
     }
     if cfg.show_train {
-        draw_train(&g, cfg, mood, lw, ground, time, train_phase0, full, debug_train, cutouts, bar, width, height, span_a, span_b, span_l);
+        draw_train(&g, cfg, mood, lw, ground, time, train_phase0, train_anchor, full, debug_train, cutouts, bar, width, height, span_a, span_b, span_l, live_glow);
     }
     if cfg.show_cyclist {
         draw_road(&g, motion, mood, region_id, lw, lh, time, live_glow);
@@ -817,6 +858,9 @@ pub struct WeatherMotion {
     seeded_this_frame: bool,
     road: Vec<Veh>,
     road_lw: i32,
+    sun_shown: Option<f32>,
+    moon_shown: Option<f32>,
+    body_time: Option<f64>,
 }
 
 impl WeatherMotion {
@@ -835,6 +879,9 @@ impl WeatherMotion {
             seeded_this_frame: false,
             road: Vec::new(),
             road_lw: -1,
+            sun_shown: None,
+            moon_shown: None,
+            body_time: None,
         }
     }
 
@@ -1212,7 +1259,7 @@ fn draw_snow_layer(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, time: f64, 
     }
 }
 
-fn draw_train(g: &Graphics, cfg: &AppConfig, mood: &SceneMood, lw: f32, ground: f32, time: f64, origin: &mut Option<f64>, full: bool, debug: Option<f64>, cutouts: &[Rect], bar: Rect, width: u32, height: u32, span_a: &mut Vec<(i32, i32)>, span_b: &mut Vec<(i32, i32)>, span_l: &mut Vec<(f32, f32)>) {
+fn draw_train(g: &Graphics, cfg: &AppConfig, mood: &SceneMood, lw: f32, ground: f32, time: f64, origin: &mut Option<f64>, anchor: &mut Option<(f32, f64)>, full: bool, debug: Option<f64>, cutouts: &[Rect], bar: Rect, width: u32, height: u32, span_a: &mut Vec<(i32, i32)>, span_b: &mut Vec<(i32, i32)>, span_l: &mut Vec<(f32, f32)>, live: bool) {
     let scale = (height as f32 / 48.0).max(0.5);
     layout::free_spans_reuse(span_a, span_b, cutouts, bar, width as i32, 0, 8);
     span_l.clear();
@@ -1245,7 +1292,18 @@ fn draw_train(g: &Graphics, cfg: &AppConfig, mood: &SceneMood, lw: f32, ground: 
     let seed = transit::train_stop_start() + 0.25 * 0.06;
     let phase0 = *origin.get_or_insert(seed - time / period);
     let p = debug.unwrap_or_else(|| transit::cycle(phase0, time, period));
-    let st = transit::train_evaluate(p, lw, train_w, stop_left.max(0.0));
+    let target = stop_left.max(0.0);
+    let stop = if live {
+        let (prev, prev_t) = anchor.unwrap_or((target, time));
+        let dt = (time - prev_t) as f32;
+        let next = transit::ease_anchor(prev, target, dt);
+        *anchor = Some((next, time));
+        next
+    } else {
+        *anchor = Some((target, time));
+        target
+    };
+    let st = transit::train_evaluate(p, lw, train_w, stop);
     // The rail sits below the scenery ground: height minus max(7, 20% of height).
     let lh = ground / 0.72;
     let rail_y = lh - 7.0_f32.max(lh * 0.20);
@@ -1389,7 +1447,7 @@ fn punch(px: &mut [u8], w: u32, h: u32, cfg: &AppConfig, cutouts: &[Rect], bar: 
     }
 }
 
-fn build(region_id: &str, lw: f32, lh: f32) -> Built {
+fn build(region_id: &str, lw: f32, lh: f32, spans: &[(f32, f32)]) -> Built {
     let region = regions::get(region_id);
     let ground = lh * 0.72;
     let shore = if region.water2 != WaterKind::None { ground - 3.6 } else { ground };
@@ -1406,7 +1464,7 @@ fn build(region_id: &str, lw: f32, lh: f32) -> Built {
     if region.water2 == WaterKind::River || region.water2 == WaterKind::Sea {
         water.push((0.0, lw));
     }
-    place_landmarks(region, lw, ground, &sil, &far, &mut accents, &mut strokes, &mut windows, &mut lights, &mut water);
+    place_landmarks(region, lw, ground, spans, &sil, &far, &mut accents, &mut strokes, &mut windows, &mut lights, &mut water);
     Built { sil, far, mid, accents, strokes, windows, lights, water, shore, ground }
 }
 
@@ -1607,16 +1665,13 @@ fn add_windows(windows: &mut Vec<Win>, rnd: &mut NetRandom, x: f32, y: f32, w: f
     }
 }
 
-fn place_landmarks(region: &regions::RegionProfile, lw: f32, ground: f32, sil: &Path, far: &Path, accents: &mut Vec<Accent>, strokes: &mut Vec<Stroke>, windows: &mut Vec<Win>, lights: &mut Vec<Light>, water: &mut Vec<(f32, f32)>) {
+fn place_landmarks(region: &regions::RegionProfile, lw: f32, ground: f32, spans: &[(f32, f32)], sil: &Path, far: &Path, accents: &mut Vec<Accent>, strokes: &mut Vec<Stroke>, windows: &mut Vec<Win>, lights: &mut Vec<Light>, water: &mut Vec<(f32, f32)>) {
     let b = ground + 0.6;
     let widths: Vec<f32> = region.landmarks.iter().map(|id| landmark_width(id)).collect();
-    let total: f32 = widths.iter().sum();
-    let slack = (lw - total).max(0.0);
-    let gap = slack / (widths.len().max(1) as f32 + 1.0);
-    let mut x = gap;
-    for (id, width) in region.landmarks.iter().zip(widths) {
+    let origins = layout::landmark_origins(&widths, spans, lw);
+    for ((id, width), origin) in region.landmarks.iter().zip(widths).zip(origins) {
+        let Some(x) = origin else { continue };
         landmark(id, x, width, b, region.water2, sil, far, accents, strokes, windows, lights, water);
-        x += width + gap;
     }
 }
 

@@ -550,6 +550,23 @@ pub fn reduced_motion() -> bool {
     REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Blend a sun or moon parameter. Values on the arc take the short way, so a
+/// change that crosses midnight does not fly the body back across the sky.
+pub fn mix_arc(from: f32, to: f32, e: f32) -> f32 {
+    let e = e.clamp(0.0, 1.0);
+    let on = |v: f32| (-0.08..=1.08).contains(&v);
+    if !on(from) || !on(to) {
+        return crate::transit::lerp(from, to, e);
+    }
+    let mut d = to - from;
+    if d > 0.5 {
+        d -= 1.0;
+    } else if d < -0.5 {
+        d += 1.0;
+    }
+    from + d * e
+}
+
 /// Smoothstep blend between two settled moods. `e == 0` is `from`, `e >= 1` is `to`
 /// with no leftover rounding, so a finished fade matches a scene that never faded.
 pub fn blend_mood(from: &SceneMood, to: &SceneMood, e: f32) -> SceneMood {
@@ -572,8 +589,8 @@ pub fn blend_mood(from: &SceneMood, to: &SceneMood, e: f32) -> SceneMood {
     mood.lights_k = mix(from.lights_k, to.lights_k);
     mood.stars_k = mix(from.stars_k, to.stars_k);
     mood.warm_k = mix(from.warm_k, to.warm_k);
-    mood.sun_t = mix(from.sun_t, to.sun_t);
-    mood.moon_t = mix(from.moon_t, to.moon_t);
+    mood.sun_t = mix_arc(from.sun_t, to.sun_t, e);
+    mood.moon_t = mix_arc(from.moon_t, to.moon_t, e);
     mood.sky_top = from.sky_top.mix(to.sky_top, e);
     mood.sky_mid = from.sky_mid.mix(to.sky_mid, e);
     mood.sky_bot = from.sky_bot.mix(to.sky_bot, e);
@@ -791,5 +808,14 @@ mod fade_tests {
         assert_eq!(done.rain_amt, rain.rain_amt);
         assert_eq!(done.kind, rain.kind);
         assert!(done.is_rainy);
+    }
+
+    #[test]
+    fn the_moon_takes_the_short_way_across_midnight() {
+        let mid = mix_arc(0.92, 0.08, 0.5);
+        assert!(mid > 0.95 || mid < 0.05, "short arc {mid}");
+        assert!((mix_arc(0.2, 0.6, 0.5) - 0.4).abs() < 0.001);
+        let off = mix_arc(-0.4, 0.2, 0.5);
+        assert!((off - (-0.1)).abs() < 0.001);
     }
 }

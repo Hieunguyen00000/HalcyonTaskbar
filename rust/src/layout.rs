@@ -262,6 +262,62 @@ pub fn should_keep_existing_overlay_layout(layout_source: &str, has_existing: bo
     has_existing && is_transient_failure(layout_source)
 }
 
+/// Where each landmark's left edge goes. Same rule as `RegionScenery.PlaceLandmarks`:
+/// prefer the roomiest free span that can hold the silhouette, then share that
+/// span's slack. One span covering the bar matches the even full-width spread.
+/// A landmark that fits nowhere is `None` (C# skips it).
+pub fn landmark_origins(widths: &[f32], spans_in: &[(f32, f32)], bar_w: f32) -> Vec<Option<f32>> {
+    struct Span {
+        l: f32,
+        r: f32,
+        used: f32,
+        items: Vec<(usize, f32)>,
+    }
+    let mut spans: Vec<Span> = spans_in
+        .iter()
+        .copied()
+        .filter(|(l, r)| r - l >= 12.0)
+        .map(|(l, r)| Span { l, r, used: 0.0, items: Vec::new() })
+        .collect();
+    if spans.is_empty() {
+        spans.push(Span { l: 0.0, r: bar_w, used: 0.0, items: Vec::new() });
+    }
+    for (i, &w) in widths.iter().enumerate() {
+        let mut best: Option<usize> = None;
+        let mut best_score = f32::MIN;
+        for (s, span) in spans.iter().enumerate() {
+            let free = span.r - span.l - span.used;
+            if free < w + 4.0 {
+                continue;
+            }
+            let score = free / (span.items.len() as f32 + 1.0);
+            if score > best_score {
+                best_score = score;
+                best = Some(s);
+            }
+        }
+        if let Some(s) = best {
+            spans[s].used += w + 4.0;
+            spans[s].items.push((i, w));
+        }
+    }
+    let mut out = vec![None; widths.len()];
+    for span in &spans {
+        if span.items.is_empty() {
+            continue;
+        }
+        let total: f32 = span.items.iter().map(|(_, w)| *w).sum();
+        let slack = (span.r - span.l - total).max(0.0);
+        let gap = slack / (span.items.len() as f32 + 1.0);
+        let mut x = span.l + gap;
+        for (i, w) in &span.items {
+            out[*i] = Some(x);
+            x += *w + gap;
+        }
+    }
+    out
+}
+
 pub fn should_expand_collapsed_spans(layout_source: &str, total_free: f32, bar_width: f32) -> bool {
     if is_transient_failure(layout_source) {
         return false;
@@ -407,5 +463,34 @@ mod reuse_tests {
         free_spans_reuse(&mut a, &mut b, &cuts, bar, 400, 0, 8);
         assert!(a.capacity() >= cap);
         assert_eq!(a, once);
+    }
+}
+
+#[cfg(test)]
+mod landmark_tests {
+    use super::landmark_origins;
+
+    #[test]
+    fn one_span_spreads_landmarks_the_way_a_full_bar_does() {
+        let widths = [15.0, 13.0, 21.0];
+        let lw = 400.0;
+        let xs = landmark_origins(&widths, &[(0.0, lw)], lw);
+        let total: f32 = widths.iter().sum();
+        let gap = (lw - total) / (widths.len() as f32 + 1.0);
+        let mut x = gap;
+        for (i, w) in widths.iter().enumerate() {
+            assert!((xs[i].unwrap() - x).abs() < 0.01, "{i}");
+            x += w + gap;
+        }
+    }
+
+    #[test]
+    fn landmarks_sit_in_the_free_side_not_on_the_icon_cluster() {
+        // Icons occupy the middle. Fuji is wide and belongs in the roomy left gap.
+        let xs = landmark_origins(&[112.0, 19.0], &[(0.0, 280.0), (900.0, 1200.0)], 1200.0);
+        for (x, w) in [(xs[0].unwrap(), 112.0), (xs[1].unwrap(), 19.0)] {
+            let clear = x + w <= 280.0 + 0.1 || x >= 900.0 - 0.1;
+            assert!(clear, "landmark at {x} overlaps the icon cluster");
+        }
     }
 }
