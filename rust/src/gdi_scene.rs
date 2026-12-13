@@ -1001,6 +1001,12 @@ fn draw_lamps_and_windows(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, grou
             continue;
         }
         g.fill_rect(Brush::solid(argb((200.0 * lk) as u8, 255, 206, 120)), x, y, 1.6, 1.8);
+        if live_glow {
+            let ga = (64.0 * lk) as u8;
+            if ga > 0 {
+                g.fill_ellipse(Brush::solid(argb(ga, 255, 196, 110)), x - 1.4, y - 1.1, 4.4, 4.0);
+            }
+        }
     }
     let n = 3.max(lw as i32 / 280);
     let head = mix_u32(argb(220, 70, 66, 60), argb(220, 255, 220, 150), lk);

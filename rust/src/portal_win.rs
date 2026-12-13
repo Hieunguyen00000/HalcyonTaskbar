@@ -405,6 +405,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                         let _ = SetWindowPos(kid.hwnd, std::ptr::null_mut(), 0, 0, 480, 28, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
                     }
                 }
+                if code == 3 || code == 6 || code == 0x0100 {
+                    // CBN_SETFOCUS, BN_SETFOCUS, EN_SETFOCUS. Repaint so the row label picks up the focus color.
+                    invalidate_window(hwnd);
+                }
                 if code == CBN_SELCHANGE || code == BN_CLICKED || code == 0x0200 {
                     on_control(state, hwnd, index);
                     // The click was handled. Returning 0 lets the dialog treat it
@@ -508,15 +512,16 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             let hdc = wparam as HDC;
             let child = lparam as HWND;
             let title = state.sections.iter().any(|s| s.hwnd == child);
-            let focused = {
-                #[link(name = "user32")]
-                extern "system" {
-                    fn GetFocus() -> HWND;
-                }
-                GetFocus() == child
-            };
+            #[link(name = "user32")]
+            extern "system" {
+                fn GetFocus() -> HWND;
+            }
+            let focus = GetFocus();
+            let focused = focus == child;
             let hover = HOVER.load(Ordering::Relaxed) == child as isize;
-            SetTextColor(hdc, if title || focused || hover { state.title_color } else { state.text_color });
+            let paired = state.kids.iter().find(|k| k.label == child).map(|k| k.hwnd).unwrap_or(std::ptr::null_mut());
+            let paired_hot = !paired.is_null() && (focus == paired || HOVER.load(Ordering::Relaxed) == paired as isize);
+            SetTextColor(hdc, if title || focused || hover || paired_hot { state.title_color } else { state.text_color });
             SetBkColor(hdc, state.bg_color);
             state.bg_brush as LRESULT
         }
