@@ -1015,9 +1015,11 @@ unsafe fn on_timer(ctx: &mut HostCtx<'_>) {
     if ctx.cfg.enable_audio {
         static LEVEL_TICK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         if LEVEL_TICK.fetch_add(1, Ordering::Relaxed) % 4 == 0 {
-            if let Some(audio) = ctx.audio.as_mut() {
-                crate::wasapi::note_audio_level(audio.pump_rms());
-            }
+            let level = match ctx.audio.as_mut() {
+                Some(audio) => audio.pump_rms(),
+                None => 0.0,
+            };
+            crate::wasapi::note_audio_level(level);
         }
     } else {
         crate::wasapi::note_audio_level(0.0);

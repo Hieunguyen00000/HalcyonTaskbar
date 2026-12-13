@@ -231,14 +231,23 @@ pub fn take_device_change() -> bool {
 }
 
 static AUDIO_LEVEL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static BAR_CURSOR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static BARS: [std::sync::atomic::AtomicU32; 8] = [const { std::sync::atomic::AtomicU32::new(0) }; 8];
 
 pub fn audio_level() -> f32 {
     AUDIO_LEVEL.load(std::sync::atomic::Ordering::Relaxed) as f32 / 1000.0
 }
 
+/// Recent RMS samples, oldest to newest is not required — each slot is one capture.
+pub fn audio_bar(index: usize) -> f32 {
+    BARS[index % 8].load(std::sync::atomic::Ordering::Relaxed) as f32 / 1000.0
+}
+
 pub fn note_audio_level(level: f32) {
     let q = (level.clamp(0.0, 1.0) * 1000.0) as u32;
     AUDIO_LEVEL.store(q, std::sync::atomic::Ordering::Relaxed);
+    let i = BAR_CURSOR.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as usize % 8;
+    BARS[i].store(q, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// `IMMNotificationClient::OnDefaultDeviceChanged`. One process-lifetime callback.

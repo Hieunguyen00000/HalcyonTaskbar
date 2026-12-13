@@ -1035,7 +1035,8 @@ fn draw_lamps_and_windows(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, grou
         }
         g.fill_rect(Brush::solid(argb((200.0 * lk) as u8, 255, 206, 120)), x, y, 1.6, 1.8);
         if live_glow {
-            let ga = (64.0 * lk * pulse) as u8;
+            let spread = crate::wasapi::audio_bar(i as usize);
+            let ga = (64.0 * lk * (pulse + 0.28 * spread)).min(255.0) as u8;
             if ga > 0 {
                 g.fill_ellipse(Brush::solid(argb(ga, 255, 196, 110)), x - 1.4, y - 1.1, 4.4, 4.0);
             }
@@ -1056,7 +1057,7 @@ fn draw_lamps_and_windows(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, grou
         let y1 = ground + 2.0;
         g.draw_line(Pen::new(argb(180, 20, 18, 16), 1.2), x, y1, x, y1 - h);
         if live_glow {
-            let ha = (48.0 * lk) as u8;
+            let ha = (48.0 * lk * pulse).min(255.0) as u8;
             if ha > 0 {
                 g.fill_ellipse(Brush::solid(argb(ha, 255, 196, 120)), x - 7.0, y1 - h - 8.0, 14.0, 12.0);
             }

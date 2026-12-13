@@ -91,6 +91,7 @@ struct PortalState {
     clean: bool,
     hotkey_note: HWND,
     font: HFONT,
+    heading: HFONT,
     bg_brush: HBRUSH,
     bg_color: u32,
     text_color: u32,
@@ -134,6 +135,7 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
             clean: true,
             hotkey_note: std::ptr::null_mut(),
             font: std::ptr::null_mut(),
+            heading: std::ptr::null_mut(),
             bg_brush: CreateSolidBrush(bg_color),
             bg_color,
             text_color,
@@ -141,7 +143,9 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
             light,
         };
         state.font = make_font(hwnd, &cfg.language, false);
+        state.heading = make_heading_font(hwnd, &cfg.language);
         let font = if state.font.is_null() { GetStockObject(DEFAULT_GUI_FONT) } else { state.font };
+        let heading = if state.heading.is_null() { font } else { state.heading };
         for (index, spec) in portal_catalog::specs().iter().enumerate() {
             // UI Automation names a control from the static created immediately
             // before it. The label has to exist first, or the control inherits
@@ -206,7 +210,7 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
                 std::ptr::null(),
             );
             if !head.is_null() {
-                let _ = SendMessageW(head, WM_SETFONT, font as usize, 1);
+                let _ = SendMessageW(head, WM_SETFONT, heading as usize, 1);
                 state.sections.push(SectionHead { hwnd: head, key });
             }
         }
@@ -877,9 +881,9 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
             if !section.is_empty() {
                 if let Some(head) = state.sections.iter().find(|h| h.key == section) {
                     ShowWindow(head.hwnd, 5);
-                    let _ = SetWindowPos(head.hwnd, std::ptr::null_mut(), 16, y, (client.right - 32).max(120), 22, SWP_NOZORDER | SWP_NOACTIVATE);
+                    let _ = SetWindowPos(head.hwnd, std::ptr::null_mut(), 16, y, (client.right - 32).max(120), 24, SWP_NOZORDER | SWP_NOACTIVATE);
                 }
-                y += 26;
+                y += 28;
             }
             last = section;
         }
@@ -1005,6 +1009,13 @@ fn system_uses_light() -> bool {
     rc == 0 && data[0] != 0
 }
 
+unsafe fn make_heading_font(hwnd: HWND, lang: &str) -> HFONT {
+    let dpi = if hwnd.is_null() { 96 } else { GetDpiForWindow(hwnd).max(96) };
+    let px = -(((16 * dpi) / 96).max(14) as i32);
+    let (face, _) = i18n::ui_font("Segoe UI", true, lang, &["Segoe UI", "Yu Gothic UI", "Microsoft YaHei UI"]);
+    CreateFontW(px, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, wide(&face).as_ptr())
+}
+
 unsafe fn make_font(hwnd: HWND, lang: &str, bold: bool) -> HFONT {
     let dpi = if hwnd.is_null() { 96 } else { GetDpiForWindow(hwnd).max(96) };
     let px = -(((15 * dpi) / 96).max(13) as i32);
@@ -1022,6 +1033,14 @@ unsafe fn apply_font(state: &mut PortalState, hwnd: HWND) {
         DeleteObject(state.font);
     }
     state.font = next;
+    let head_font = make_heading_font(hwnd, &state.draft.language);
+    if !head_font.is_null() {
+        if !state.heading.is_null() {
+            DeleteObject(state.heading);
+        }
+        state.heading = head_font;
+    }
+    let heads = if state.heading.is_null() { next } else { state.heading };
     let set = |window: HWND| {
         if !window.is_null() {
             let _ = SendMessageW(window, WM_SETFONT, next as usize, 1);
@@ -1032,7 +1051,9 @@ unsafe fn apply_font(state: &mut PortalState, hwnd: HWND) {
         set(kid.label);
     }
     for head in &state.sections {
-        set(head.hwnd);
+        if !head.hwnd.is_null() {
+            let _ = SendMessageW(head.hwnd, WM_SETFONT, heads as usize, 1);
+        }
     }
     set(state.status);
     set(state.hotkey_note);
@@ -1130,6 +1151,9 @@ impl Drop for PortalState {
         unsafe {
             if !self.font.is_null() {
                 DeleteObject(self.font);
+            }
+            if !self.heading.is_null() {
+                DeleteObject(self.heading);
             }
             if !self.bg_brush.is_null() {
                 DeleteObject(self.bg_brush);
