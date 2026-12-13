@@ -1063,7 +1063,9 @@ pub fn persisted_eq(a: &AppConfig, b: &AppConfig) -> bool {
 }
 
 /// Strip `//` and `/* */` comments and trailing commas, without touching string contents.
+/// A leading UTF-8 BOM (U+FEFF), which Notepad and PowerShell often write, is dropped first.
 pub fn strip_json(src: &str) -> String {
+    let src = src.strip_prefix('\u{FEFF}').unwrap_or(src);
     let b = src.as_bytes();
     let mut raw = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -1141,4 +1143,38 @@ pub fn strip_json(src: &str) -> String {
         i += 1;
     }
     String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
+#[cfg(test)]
+mod bom_tests {
+    use super::*;
+
+    #[test]
+    fn a_leading_utf8_bom_loads_and_the_save_stays_without_one() {
+        let fresh = AppConfig::fresh();
+        let body = to_pretty_json(&fresh);
+        assert!(!body.starts_with('\u{FEFF}'));
+        let bommed = format!("\u{FEFF}{body}");
+        let parsed = parse_config_str(&bommed).expect("startup parse");
+        assert_eq!(parsed.language, fresh.language);
+        assert_eq!(parsed.hotkey, fresh.hotkey);
+
+        let dir = std::env::temp_dir().join(format!("halcyon-bom-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        std::fs::write(&path, bommed.as_bytes()).unwrap();
+        let (loaded, err) = load_path(&path);
+        assert!(err.is_none(), "{err:?}");
+        assert_eq!(loaded.hotkey, fresh.hotkey);
+        let quarantined = std::fs::read_dir(&dir).unwrap().any(|e| {
+            e.unwrap().file_name().to_string_lossy().starts_with("config.json.corrupt-")
+        });
+        assert!(!quarantined);
+
+        save_path(&path, &loaded).unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        assert_ne!(saved.get(..3), Some(&[0xEF, 0xBB, 0xBF][..]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
