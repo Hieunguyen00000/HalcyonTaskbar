@@ -76,11 +76,11 @@ pub fn render_gdi(d: &mut Diorama, cfg: &AppConfig, mood: &SceneMood, region_id:
     }
     d.pixels.copy_from_slice(&d.static_px);
     let motion_steps = d.weather_motion.steps_for(time_secs);
+    let live_glow = d.frames > 0;
     // Far weather sits under the skyline. The building layer is cached with a clear background.
-    paint_far_gdi(&mut d.pixels, width, height, cfg, mood, time_secs, &mut d.weather_motion, motion_steps);
+    paint_far_gdi(&mut d.pixels, width, height, cfg, mood, time_secs, &mut d.weather_motion, motion_steps, live_glow);
     src_over(&d.work, &mut d.pixels);
     step_traffic(&mut d.bikes, &mut d.cars, cfg, motion_steps);
-    let live_glow = d.frames > 0;
     paint_near_gdi(
         &mut d.pixels,
         width,
@@ -173,7 +173,7 @@ fn paint_built_gdi(buf: &mut [u8], width: u32, height: u32, mood: &SceneMood, re
     }
 }
 
-fn paint_far_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood: &SceneMood, time: f64, motion: &mut WeatherMotion, steps: f32) {
+fn paint_far_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood: &SceneMood, time: f64, motion: &mut WeatherMotion, steps: f32, live_glow: bool) {
     let Some(g) = Graphics::from_bgra(buf, width, height) else { return };
     let (scale, lw, lh) = logical(width, height);
     g.scale(scale);
@@ -182,6 +182,13 @@ fn paint_far_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood:
     }
     if cfg.show_weather_effects || mood.is_cloudy {
         draw_clouds(&g, motion, mood, lw, true, steps);
+    }
+    if live_glow {
+        let ground = lh * 0.72;
+        let a = (28.0 * mood.day_k.max(mood.lights_k)).clamp(0.0, 36.0) as u8;
+        if a > 0 {
+            g.fill_ellipse(Brush::solid(argb(a, mood.horizon_glow.r, mood.horizon_glow.g, mood.horizon_glow.b)), lw * 0.15, ground - 10.0, lw * 0.7, 16.0);
+        }
     }
     if cfg.show_weather_effects && mood.is_rainy {
         draw_rain(&g, motion, mood, lw, lh, false, steps);
@@ -803,7 +810,8 @@ fn draw_clouds(g: &Graphics, motion: &mut WeatherMotion, mood: &SceneMood, lw: f
             motion.near_clouds_ready = true;
         }
     }
-    let scale = if fresh { 1.0 } else { steps };
+    // Seed frame stays at one step. Later frames let the far layer lag.
+    let scale = if fresh { 1.0 } else { steps * crate::pace::cloud_parallax(false, far) };
     let mut base_a = if far { 70.0 } else { 110.0 };
     if mood.is_fog {
         base_a *= 0.7;

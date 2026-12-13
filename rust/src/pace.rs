@@ -85,6 +85,18 @@ pub fn frame_steps(previous: Option<f64>, now: f64) -> f32 {
     }
 }
 
+/// Far clouds drift slower than near ones. The seed frame uses 1 so a single
+/// still matches the picture without parallax.
+pub fn cloud_parallax(seed_frame: bool, far: bool) -> f32 {
+    if seed_frame {
+        1.0
+    } else if far {
+        0.45
+    } else {
+        1.35
+    }
+}
+
 /// The conversion that stalled the host: `i64` multiplication saturates, and two
 /// readings a second apart collapse to the same value.
 pub fn saturating_i64_qpc_to_100ns(counter: i64, freq: i64) -> i64 {
@@ -203,7 +215,8 @@ impl ResourceLedger {
 #[cfg(test)]
 mod tests {
     use super::{
-        frame_steps, next_deadline_100ns, present_due, probe_due, qpc_to_100ns, relative_wait_100ns, saturating_i64_qpc_to_100ns, wait_after_frame_ms, PROBE_INTERVAL_MS,
+        cloud_parallax, frame_steps, next_deadline_100ns, present_due, probe_due, qpc_to_100ns, relative_wait_100ns, saturating_i64_qpc_to_100ns, wait_after_frame_ms,
+        PROBE_INTERVAL_MS,
     };
 
     #[test]
@@ -236,6 +249,9 @@ mod tests {
         assert_eq!(frame_steps(None, 40.0), 1.0);
         assert_eq!(frame_steps(Some(40.0), 40.0 + 1.0 / 30.0), 1.0);
         assert_eq!(frame_steps(Some(0.0), 5.0), 3.0);
+        assert_eq!(cloud_parallax(true, true), 1.0);
+        assert_eq!(cloud_parallax(true, false), 1.0);
+        assert!(cloud_parallax(false, true) < cloud_parallax(false, false));
     }
 
     #[test]
