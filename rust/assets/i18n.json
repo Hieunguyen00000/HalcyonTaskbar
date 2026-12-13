@@ -18,10 +18,10 @@
     "已开启 · 安全模式"
   ],
   "StatusLine": [
-    "● {0}  ·  {1} bật/tắt",
-    "● {0}  ·  {1} to toggle",
-    "● {0}  ·  {1} でオン/オフ",
-    "● {0}  ·  {1} 开关"
+    "Nhấn {1} để hiện hoặc ẩn cảnh.",
+    "Press {1} to show or hide the scene.",
+    "{1} でシーンの表示を切り替えます。",
+    "按 {1} 显示或隐藏场景。"
   ],
   "Unsaved": [
     "● Chưa lưu",

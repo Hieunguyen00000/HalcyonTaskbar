@@ -1047,7 +1047,54 @@ unsafe fn paint_back(hwnd: HWND, brush: HBRUSH) {
         DeleteObject(owned);
     }
     paint_focus_ring(hwnd, hdc);
+    paint_button_hover(hwnd, hdc);
     EndPaint(hwnd, &ps);
+}
+
+unsafe fn paint_button_hover(hwnd: HWND, hdc: HDC) {
+    let hover = HOVER.load(Ordering::Relaxed) as HWND;
+    if hover.is_null() || GetParent(hover) != hwnd {
+        return;
+    }
+    let Some(state) = state_of(hwnd) else { return };
+    let Some(index) = state.kids.iter().find(|k| k.hwnd == hover).map(|k| k.index) else { return };
+    let Some(spec) = portal_catalog::specs().get(index) else { return };
+    if !matches!(spec.kind, Kind::Button | Kind::Check) {
+        return;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetFocus() -> HWND;
+        fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> i32;
+        fn ScreenToClient(hwnd: HWND, pt: *mut windows_sys::Win32::Foundation::POINT) -> i32;
+    }
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreatePen(style: i32, width: i32, color: u32) -> *mut c_void;
+        fn SelectObject(hdc: HDC, object: *mut c_void) -> *mut c_void;
+        fn Rectangle(hdc: HDC, left: i32, top: i32, right: i32, bottom: i32) -> i32;
+    }
+    if GetFocus() == hover {
+        return;
+    }
+    let mut child = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    if GetWindowRect(hover, &mut child) == 0 {
+        return;
+    }
+    let mut a = windows_sys::Win32::Foundation::POINT { x: child.left, y: child.top };
+    let mut b = windows_sys::Win32::Foundation::POINT { x: child.right, y: child.bottom };
+    let _ = ScreenToClient(hwnd, &mut a);
+    let _ = ScreenToClient(hwnd, &mut b);
+    let pen = CreatePen(0, 1, state.title_color);
+    if pen.is_null() {
+        return;
+    }
+    let old = SelectObject(hdc, pen);
+    let _ = Rectangle(hdc, a.x - 2, a.y - 1, b.x + 2, b.y + 1);
+    if !old.is_null() {
+        SelectObject(hdc, old);
+    }
+    DeleteObject(pen);
 }
 
 unsafe fn paint_focus_ring(hwnd: HWND, hdc: HDC) {
@@ -1078,7 +1125,7 @@ fn chrome_colors(light: bool) -> (u32, u32, u32) {
     if light {
         (0x00F7_F4F2, 0x0028_201C, 0x0078_4828)
     } else {
-        (0x0026_2120, 0x00F2_EEE8, 0x00DC_C6BA)
+        (0x0026_2120, 0x00FF_FFFF, 0x0060_B4F0)
     }
 }
 
