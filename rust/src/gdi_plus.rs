@@ -171,6 +171,22 @@ impl Brush {
         brush
     }
 
+    /// Center-to-edge fade, the same brush as `PathGradientBrush`.
+    pub fn path_fade(path: &Path, cx: f32, cy: f32, center: u32, edge: u32) -> Self {
+        startup();
+        let mut b = std::ptr::null_mut();
+        unsafe {
+            if GdipCreatePathGradientFromPath(path.raw(), &mut b) != 0 || b.is_null() {
+                return Self::solid(center);
+            }
+            GdipSetPathGradientCenterColor(b, center);
+            let mut n = 1i32;
+            GdipSetPathGradientSurroundColorsWithCount(b, &edge, &mut n);
+            let pt = PointF { x: cx, y: cy };
+            GdipSetPathGradientCenterPoint(b, &pt);
+        }
+        Self(b)
+    }
 }
 
 impl Drop for Brush {
@@ -247,6 +263,26 @@ impl Path {
         unsafe { GdipAddPathBeziers(self.0, p.as_ptr(), 4) };
     }
 
+    pub fn arc(&self, x: f32, y: f32, w: f32, h: f32, start: f32, sweep: f32) {
+        unsafe { GdipAddPathArc(self.0, x, y, w, h, start, sweep) };
+    }
+
+    pub fn pie(&self, x: f32, y: f32, w: f32, h: f32, start: f32, sweep: f32) {
+        unsafe { GdipAddPathPie(self.0, x, y, w, h, start, sweep) };
+    }
+
+    pub fn curve(&self, pts: &[(f32, f32)], tension: f32) {
+        if pts.len() < 2 {
+            return;
+        }
+        let p: Vec<PointF> = pts.iter().map(|q| PointF { x: q.0, y: q.1 }).collect();
+        unsafe { GdipAddPathCurve2(self.0, p.as_ptr(), p.len() as i32, tension) };
+    }
+
+    pub fn raw(&self) -> *mut std::ffi::c_void {
+        self.0
+    }
+
     pub fn poly(&self, pts: &[(f32, f32)]) {
         if pts.len() < 3 {
             return;
@@ -314,6 +350,13 @@ extern "system" {
     fn GdipAddPathEllipse(path: *mut std::ffi::c_void, x: f32, y: f32, w: f32, h: f32) -> i32;
     fn GdipAddPathBeziers(path: *mut std::ffi::c_void, points: *const PointF, count: i32) -> i32;
     fn GdipAddPathPolygon(path: *mut std::ffi::c_void, points: *const PointF, count: i32) -> i32;
+    fn GdipAddPathArc(path: *mut std::ffi::c_void, x: f32, y: f32, w: f32, h: f32, start: f32, sweep: f32) -> i32;
+    fn GdipAddPathPie(path: *mut std::ffi::c_void, x: f32, y: f32, w: f32, h: f32, start: f32, sweep: f32) -> i32;
+    fn GdipAddPathCurve2(path: *mut std::ffi::c_void, points: *const PointF, count: i32, tension: f32) -> i32;
+    fn GdipCreatePathGradientFromPath(path: *mut std::ffi::c_void, brush: *mut *mut std::ffi::c_void) -> i32;
+    fn GdipSetPathGradientCenterColor(brush: *mut std::ffi::c_void, color: u32) -> i32;
+    fn GdipSetPathGradientSurroundColorsWithCount(brush: *mut std::ffi::c_void, colors: *const u32, count: *mut i32) -> i32;
+    fn GdipSetPathGradientCenterPoint(brush: *mut std::ffi::c_void, point: *const PointF) -> i32;
     fn GdipCreateFontFamilyFromName(name: *const u16, collection: *mut std::ffi::c_void, family: *mut *mut std::ffi::c_void) -> i32;
     fn GdipDeleteFontFamily(family: *mut std::ffi::c_void) -> i32;
     fn GdipCreateFont(family: *mut std::ffi::c_void, size: f32, style: i32, unit: i32, font: *mut *mut std::ffi::c_void) -> i32;
