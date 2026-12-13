@@ -44,15 +44,12 @@ pub fn hold_taskbar_band(class: &str, fg_w: i32, fg_h: i32, mon_w: i32, mon_h: i
     }
 }
 
-/// A cloaked or hidden taskbar is not painted. Sitting under it leaves the
-/// strip as Task View's blur. The scene then has to be its own topmost window
-/// on that rectangle. Alt+Tab leaves the taskbar visible, so it stays tucked
-/// underneath.
-pub fn raise_scene_over_task_view(hold: bool, taskbar_visible: bool, taskbar_cloaked: bool, frame_covers: bool) -> bool {
-    // A full-screen Task View frame paints its own strip. Alt+Tab's frame does
-    // not cover the monitor, and the real taskbar stays visible, so the scene
-    // stays tucked under it.
-    hold && (frame_covers || taskbar_cloaked || !taskbar_visible)
+/// Win+Tab raises the scene onto the strip. The frame's rectangle on this
+/// machine does not pass a "covers the monitor" test, and the taskbar stays
+/// visible and uncloaked, so that test must not decide. Alt+Tab holds Alt, and
+/// stays tucked under the taskbar so the icons are not covered.
+pub fn raise_scene_over_task_view(task_view_open: bool, alt_held: bool) -> bool {
+    task_view_open && !alt_held
 }
 
 /// The smoke probe is a window this process sized to the screen. It must hide
@@ -243,11 +240,9 @@ mod tests {
         assert!(!hold_taskbar_band("Windows.UI.Core.CoreWindow", 1920, 1080, 1920, 1080));
         assert_eq!(z_order_delay_ms(250, true), 32);
         assert_eq!(z_order_delay_ms(33, false), 33);
-        assert!(raise_scene_over_task_view(true, false, false, false));
-        assert!(raise_scene_over_task_view(true, true, true, false));
-        assert!(raise_scene_over_task_view(true, true, false, true));
-        assert!(!raise_scene_over_task_view(true, true, false, false));
-        assert!(!raise_scene_over_task_view(false, false, true, true));
+        assert!(raise_scene_over_task_view(true, false));
+        assert!(!raise_scene_over_task_view(true, true));
+        assert!(!raise_scene_over_task_view(false, false));
         assert!(hide_for_covering_probe(true, true));
         assert!(!hide_for_covering_probe(true, false));
         assert!(!hide_for_covering_probe(false, true));

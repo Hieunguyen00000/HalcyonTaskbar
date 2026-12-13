@@ -878,10 +878,20 @@ fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, c
     let primary = bars.first().copied().unwrap_or(std::ptr::null_mut());
     let taskbar_visible = !primary.is_null() && unsafe { IsWindowVisible(primary) } != 0;
     let taskbar_cloaked = unsafe { window_cloaked(primary) };
-    let raise = crate::host_logic::raise_scene_over_task_view(snap.hold_band, taskbar_visible, taskbar_cloaked, snap.frame_covers);
+    let raise = crate::host_logic::raise_scene_over_task_view(snap.hold_band, snap.alt_held);
     if snap.hold_band && !TASK_VIEW_HOLD.swap(true, Ordering::Relaxed) {
         crate::host_log::line(&format!(
-            "task view: taskbar visible={} cloaked={}; {}",
+            "task view: class={} frame={},{} {}x{} monitor={},{} {}x{} alt={} taskbar_visible={} cloaked={}; {}",
+            snap.frame_class,
+            snap.frame.x,
+            snap.frame.y,
+            snap.frame.w,
+            snap.frame.h,
+            snap.monitor.x,
+            snap.monitor.y,
+            snap.monitor.w,
+            snap.monitor.h,
+            snap.alt_held as u8,
             taskbar_visible as u8,
             taskbar_cloaked as u8,
             if raise { "raising the scene over the frame" } else { "keeping the scene under the taskbar" }
@@ -989,7 +999,10 @@ fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, c
         let place_changed = slot.last_place != rect;
         // C# redraws every timer tick at Fps. The skyline buffer is still rebuilt
         // only when static_key changes; clouds, the train and the stars move.
-        let behind = fused && !raise;
+        // Fused: the scene stays continuous behind icons (C# does not punch).
+        // Task View raises that same full-width picture, because Windows has
+        // taken the real taskbar off the strip. Alt+Tab does not raise.
+        let behind = fused || raise;
         slot.diorama.present_behind_icons = behind;
         slot.diorama.render(cfg, &mood, region.id, t, pw, ph, cuts, bar);
         slot.painted_bucket = crate::host_logic::frame_bucket(t, false);
@@ -1113,12 +1126,9 @@ unsafe fn place_under_taskbar(overlay: HWND, back: HWND, taskbar: HWND, hold_ban
     let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW;
     let quiet = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
     ensure_topmost_style(overlay);
+    let _ = (hold_band, quiet);
     if raise {
         SetWindowPos(overlay, hwnd_topmost(), 0, 0, 0, 0, flags);
-    } else if hold_band && !taskbar.is_null() {
-        SetWindowPos(overlay, hwnd_topmost(), 0, 0, 0, 0, flags);
-        SetWindowPos(taskbar, hwnd_topmost(), 0, 0, 0, 0, quiet);
-        SetWindowPos(overlay, taskbar, 0, 0, 0, 0, flags);
     } else if !taskbar.is_null() {
         SetWindowPos(overlay, taskbar, 0, 0, 0, 0, flags);
     }
@@ -1131,7 +1141,10 @@ unsafe fn place_under_taskbar(overlay: HWND, back: HWND, taskbar: HWND, hold_ban
 struct ForegroundSnap {
     hide: bool,
     hold_band: bool,
-    frame_covers: bool,
+    alt_held: bool,
+    frame_class: String,
+    frame: Rect,
+    monitor: Rect,
 }
 
 static SMOKE_PROBE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -1161,10 +1174,17 @@ fn probe_covers_screen(probe: HWND) -> bool {
 }
 
 struct TaskViewSearch {
+    mon_x: i32,
+    mon_y: i32,
     mon_w: i32,
     mon_h: i32,
     found: bool,
-    covers: bool,
+    area: i32,
+    class: String,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
 }
 
 unsafe extern "system" fn enum_task_view(hwnd: HWND, param: isize) -> i32 {
@@ -1175,41 +1195,71 @@ unsafe extern "system" fn enum_task_view(hwnd: HWND, param: isize) -> i32 {
     let class = window_class(hwnd);
     let rect = window_rect(hwnd);
     if crate::host_logic::hold_taskbar_band(&class, rect.w, rect.h, search.mon_w, search.mon_h) {
-        search.found = true;
-        if crate::host_logic::covers_monitor(rect.x, rect.y, rect.w, rect.h, 0, 0, search.mon_w, search.mon_h)
-            || rect.w >= search.mon_w.saturating_sub(64) && rect.h >= (search.mon_h.saturating_mul(3)) / 4
-        {
-            search.covers = true;
+        let area = rect.w.saturating_mul(rect.h);
+        if !search.found || area > search.area {
+            search.found = true;
+            search.area = area;
+            search.class = class;
+            search.x = rect.x;
+            search.y = rect.y;
+            search.w = rect.w;
+            search.h = rect.h;
         }
-        return 1;
     }
     1
 }
 
+fn alt_held() -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetAsyncKeyState(key: i32) -> i16;
+    }
+    unsafe { GetAsyncKeyState(0x12) < 0 }
+}
+
 fn with_task_view(mut snap: ForegroundSnap) -> ForegroundSnap {
-    let (open, covers) = task_view_state();
-    snap.hold_band = snap.hold_band || open;
-    snap.frame_covers = snap.frame_covers || covers;
+    let hit = task_view_state(snap.monitor);
+    if hit.found {
+        snap.hold_band = true;
+        snap.frame_class = hit.class;
+        snap.frame = Rect::new(hit.x, hit.y, hit.w, hit.h);
+    }
+    snap.alt_held = alt_held();
     snap
 }
 
-fn task_view_state() -> (bool, bool) {
+fn task_view_state(mon: Rect) -> TaskViewSearch {
     let mut search = TaskViewSearch {
-        mon_w: unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1),
-        mon_h: unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(1),
+        mon_x: mon.x,
+        mon_y: mon.y,
+        mon_w: mon.w.max(1),
+        mon_h: mon.h.max(1),
         found: false,
-        covers: false,
+        area: 0,
+        class: String::new(),
+        x: 0,
+        y: 0,
+        w: 0,
+        h: 0,
     };
     unsafe {
         windows_sys::Win32::UI::WindowsAndMessaging::EnumWindows(Some(enum_task_view), &mut search as *mut TaskViewSearch as isize);
     }
-    (search.found, search.covers)
+    search
 }
 
 unsafe fn foreground_snap(bars: &[HWND]) -> ForegroundSnap {
-    let none = ForegroundSnap { hide: false, hold_band: false, frame_covers: false };
+    let screen = Rect::new(0, 0, unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1), unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(1));
+    let none = ForegroundSnap {
+        hide: false,
+        hold_band: false,
+        alt_held: false,
+        frame_class: String::new(),
+        frame: Rect::empty(),
+        monitor: screen,
+    };
     if crate::host_logic::hide_for_covering_probe(true, probe_covers_screen(SMOKE_PROBE.load(Ordering::SeqCst) as HWND)) {
-        return ForegroundSnap { hide: true, hold_band: false, frame_covers: false };
+        return ForegroundSnap { hide: true, ..none };
     }
     #[link(name = "user32")]
     extern "system" {
@@ -1250,11 +1300,22 @@ unsafe fn foreground_snap(bars: &[HWND]) -> ForegroundSnap {
     // The smoke probe is our process, but it stands in for Edge F11.
     let probe = class == "HalcyonFullscreenProbe";
     let shell = crate::host_logic::is_shell_process(&process_exe(fg_pid)) || (!probe && (fg_pid == self_pid || (bar_pid != 0 && fg_pid == bar_pid)));
-    let (open, frame_covers) = task_view_state();
+    let hit = task_view_state(Rect::new(mon.left, mon.top, mon_w, mon_h));
+    let open = hit.found || crate::host_logic::hold_taskbar_band(&class, fg_rect.w, fg_rect.h, mon_w, mon_h);
+    let (frame_class, frame) = if hit.found {
+        (hit.class, Rect::new(hit.x, hit.y, hit.w, hit.h))
+    } else if open {
+        (class.clone(), fg_rect)
+    } else {
+        (String::new(), Rect::empty())
+    };
     ForegroundSnap {
         hide: crate::host_logic::hide_for_fullscreen(covers, shell, &class),
-        hold_band: crate::host_logic::hold_taskbar_band(&class, fg_rect.w, fg_rect.h, mon_w, mon_h) || open,
-        frame_covers,
+        hold_band: open,
+        alt_held: alt_held(),
+        frame_class,
+        frame,
+        monitor: Rect::new(mon.left, mon.top, mon_w, mon_h),
     }
 }
 
