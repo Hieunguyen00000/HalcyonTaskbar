@@ -89,9 +89,7 @@ struct PortalState {
     hotkey_note: HWND,
     font: HFONT,
     bg_brush: HBRUSH,
-    hover_brush: HBRUSH,
     bg_color: u32,
-    hover_color: u32,
     text_color: u32,
     title_color: u32,
     light: bool,
@@ -115,7 +113,7 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
             return hwnd;
         }
         let light = system_uses_light();
-        let (bg_color, text_color, title_color, hover_color) = chrome_colors(light);
+        let (bg_color, text_color, title_color) = chrome_colors(light);
         let mut state = PortalState {
             host,
             saved: cfg.clone(),
@@ -133,9 +131,7 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
             hotkey_note: std::ptr::null_mut(),
             font: std::ptr::null_mut(),
             bg_brush: CreateSolidBrush(bg_color),
-            hover_brush: CreateSolidBrush(hover_color),
             bg_color,
-            hover_color,
             text_color,
             title_color,
             light,
@@ -472,9 +468,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 GetFocus() == child
             };
             let hover = HOVER.load(Ordering::Relaxed) == child as isize;
-            SetTextColor(hdc, if title || focused { state.title_color } else { state.text_color });
-            SetBkColor(hdc, if hover { state.hover_color } else { state.bg_color });
-            (if hover { state.hover_brush } else { state.bg_brush }) as LRESULT
+            SetTextColor(hdc, if title || focused || hover { state.title_color } else { state.text_color });
+            SetBkColor(hdc, state.bg_color);
+            state.bg_brush as LRESULT
         }
         // A dialog returns 0 so DefDlgProc can supply the UI Automation proxies.
         _ => 0,
@@ -817,11 +813,11 @@ unsafe fn paint_back(hwnd: HWND, brush: HBRUSH) {
     EndPaint(hwnd, &ps);
 }
 
-fn chrome_colors(light: bool) -> (u32, u32, u32, u32) {
+fn chrome_colors(light: bool) -> (u32, u32, u32) {
     if light {
-        (0x00F7_F4F2, 0x0028_201C, 0x0078_4828, 0x00F3_EEEA)
+        (0x00F7_F4F2, 0x0028_201C, 0x0078_4828)
     } else {
-        (0x0026_2120, 0x00F2_EEE8, 0x00DC_C6BA, 0x004C_423E)
+        (0x0026_2120, 0x00F2_EEE8, 0x00DC_C6BA)
     }
 }
 
@@ -960,9 +956,6 @@ impl Drop for PortalState {
             }
             if !self.bg_brush.is_null() {
                 DeleteObject(self.bg_brush);
-            }
-            if !self.hover_brush.is_null() {
-                DeleteObject(self.hover_brush);
             }
         }
     }

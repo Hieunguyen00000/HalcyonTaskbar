@@ -35,6 +35,7 @@ fn main() -> ExitCode {
         match halcyon::winhost::run(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
+                halcyon::host_log::line(&format!("exit: {err}"));
                 eprintln!("{err}");
                 ExitCode::from(1)
             }
