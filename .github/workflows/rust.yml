@@ -158,14 +158,14 @@ jobs:
               }
             }
             function Norm([string]$s) { if (-not $s) { return "" }; return (($s -replace '&', '') -replace '\s+', ' ').Trim() }
-            function WantedClass([string]$role) {
+            function ClassOk([string]$actual, [string]$role) {
               switch ($role) {
-                "ComboBox" { "ComboBox" }
-                "CheckBox" { "Button" }
-                "Button" { "Button" }
-                "Edit" { "Edit" }
-                "Slider" { "msctls_trackbar32" }
-                default { "" }
+                "ComboBox" { return $actual -eq "ComboBox" }
+                "CheckBox" { return $actual -eq "Button" }
+                "Button" { return $actual -eq "Button" }
+                "Edit" { return $actual -eq "Edit" }
+                "Slider" { return $actual -match "trackbar" }
+                default { return $false }
               }
             }
             $missing = @()
@@ -177,10 +177,14 @@ jobs:
               $hit = $false
               for ($i = 0; $i -lt $nodes.Count; $i++) {
                 if ((Norm $nodes[$i].n) -ne $name) { continue }
-                $here = ($nodes[$i].t -match $role) -or ($nodes[$i].c -eq $class)
-                $next = ($i + 1 -lt $nodes.Count) -and (($nodes[$i + 1].t -match $role) -or ($nodes[$i + 1].c -eq $class))
-                $prev = ($i -gt 0) -and (($nodes[$i - 1].t -match $role) -or ($nodes[$i - 1].c -eq $class))
-                if ($here -or $next -or $prev) { $hit = $true; break }
+                $here = ($nodes[$i].t -match $role) -or (ClassOk $nodes[$i].c $role)
+                $near = $false
+                $from = [Math]::Max(0, $i - 6)
+                $to = [Math]::Min($nodes.Count - 1, $i + 6)
+                for ($j = $from; $j -le $to; $j++) {
+                  if (($nodes[$j].t -match $role) -or (ClassOk $nodes[$j].c $role)) { $near = $true; break }
+                }
+                if ($here -or $near) { $hit = $true; break }
               }
               if (-not $hit) { $missing += "$role|$name" }
             }

@@ -253,6 +253,10 @@ unsafe fn create_child(parent: HWND, instance: windows_sys::Win32::Foundation::H
         return hwnd;
     }
     let _ = SendMessageW(hwnd, WM_SETFONT, font as usize, 1);
+    if spec.kind == Kind::Slider {
+        set_text(hwnd, &name);
+    }
+    subclass_for_accessibility(hwnd);
     match spec.kind {
         Kind::Combo => fill_combo(hwnd, spec.id, cfg),
         Kind::Check => {
@@ -649,6 +653,69 @@ unsafe fn set_text(hwnd: HWND, text: &str) {
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+unsafe fn subclass_for_accessibility(hwnd: HWND) {
+    #[link(name = "comctl32")]
+    extern "system" {
+        fn SetWindowSubclass(
+            hwnd: HWND,
+            proc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM, usize, usize) -> LRESULT,
+            id: usize,
+            data: usize,
+        ) -> i32;
+    }
+    let _ = SetWindowSubclass(hwnd, child_accessible, 1, 0);
+}
+
+unsafe extern "system" fn child_accessible(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    #[link(name = "comctl32")]
+    extern "system" {
+        fn DefSubclassProc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT;
+        fn RemoveWindowSubclass(
+            hwnd: HWND,
+            proc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM, usize, usize) -> LRESULT,
+            id: usize,
+        ) -> i32;
+    }
+    if msg == 0x0082 {
+        let _ = RemoveWindowSubclass(hwnd, child_accessible, 1);
+        return DefSubclassProc(hwnd, msg, wparam, lparam);
+    }
+    // OBJID_CLIENT. The standard proxy is what turns a Button into a CheckBox
+    // or Button pattern and a trackbar into a Slider. Without it, UI Automation
+    // reports every native control as a Pane.
+    if msg == 0x003D && lparam as u32 == 0xFFFF_FFFC {
+        if let Some(result) = standard_accessible(hwnd, wparam) {
+            return result;
+        }
+    }
+    DefSubclassProc(hwnd, msg, wparam, lparam)
+}
+
+unsafe fn standard_accessible(hwnd: HWND, wparam: WPARAM) -> Option<LRESULT> {
+    #[repr(C)]
+    struct Guid {
+        d1: u32,
+        d2: u16,
+        d3: u16,
+        d4: [u8; 8],
+    }
+    #[link(name = "oleacc")]
+    extern "system" {
+        fn CreateStdAccessibleObject(hwnd: HWND, object_id: u32, iid: *const Guid, out: *mut *mut c_void) -> i32;
+        fn LresultFromObject(iid: *const Guid, wparam: WPARAM, object: *mut c_void) -> LRESULT;
+    }
+    let iid = Guid { d1: 0x6187_36e0, d2: 0x3c3d, d3: 0x11cf, d4: [0x81, 0x0c, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71] };
+    let mut object = std::ptr::null_mut();
+    let hr = CreateStdAccessibleObject(hwnd, 0xFFFF_FFFC, &iid, &mut object);
+    if hr < 0 || object.is_null() {
+        return None;
+    }
+    let result = LresultFromObject(&iid, wparam, object);
+    let release: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(*(*(object as *mut *const usize)).add(2));
+    release(object);
+    Some(result)
 }
 
 pub unsafe fn prime_common_controls() {
