@@ -175,15 +175,7 @@ impl Analyzer {
             v = compress(v).min(1.0);
             let sm = cfg.smoothing;
             self.smoothed[b] = self.smoothed[b] * sm + v * (1.0 - sm);
-            if cfg.peak_hold {
-                if self.smoothed[b] > self.peaks[b] {
-                    self.peaks[b] = self.smoothed[b];
-                } else {
-                    self.peaks[b] = (self.peaks[b] - cfg.peak_decay).max(0.0);
-                }
-            } else {
-                self.peaks[b] = self.smoothed[b];
-            }
+            self.peaks[b] = ease_peak(self.peaks[b], self.smoothed[b], cfg.peak_decay, cfg.peak_hold);
         }
         let energy = compress(rms * gain * 2.2).min(1.0);
         self.energy = envelope(&mut self.energy_env, energy, cfg.color_attack, cfg.color_release);
@@ -205,6 +197,19 @@ impl Analyzer {
             sum += self.mags[i];
         }
         sum / (i1 - i0).max(1) as f32
+    }
+}
+
+/// Peak caps rise part of the way toward a louder bar instead of snapping, and
+/// fall by `decay` without dropping through the bar.
+pub fn ease_peak(peak: f32, bar: f32, decay: f32, hold: bool) -> f32 {
+    if !hold {
+        return bar;
+    }
+    if bar >= peak {
+        peak + (bar - peak) * 0.55
+    } else {
+        (peak - decay).max(bar).max(0.0)
     }
 }
 
@@ -292,5 +297,20 @@ pub fn bar_color_at(cfg: &AppConfig, index: usize, count: usize, height: f32) ->
         lerp_color(cfg.rgba_low, cfg.rgba_mid, t * 2.0)
     } else {
         lerp_color(cfg.rgba_mid, cfg.rgba_high, (t - 0.5) * 2.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ease_peak;
+
+    #[test]
+    fn peak_caps_ease_up_and_do_not_fall_through_the_bar() {
+        let up = ease_peak(0.2, 1.0, 0.025, true);
+        assert!(up > 0.2 && up < 1.0, "{up}");
+        assert!((up - 0.64).abs() < 0.001);
+        let down = ease_peak(0.8, 0.2, 0.025, true);
+        assert!((down - 0.775).abs() < 0.001);
+        assert_eq!(ease_peak(0.4, 0.9, 0.025, false), 0.9);
     }
 }

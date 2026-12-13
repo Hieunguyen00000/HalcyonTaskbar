@@ -178,7 +178,7 @@ fn paint_far_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood:
     let (scale, lw, lh) = logical(width, height);
     g.scale(scale);
     if mood.stars_k > 0.01 && (cfg.show_weather_effects || cfg.show_ambient_details) {
-        draw_stars(&g, mood, lw, lh, time);
+        draw_stars(&g, mood, lw, lh, time, live_glow);
     }
     if cfg.show_weather_effects || mood.is_cloudy {
         draw_clouds(&g, motion, mood, lw, true, steps);
@@ -188,6 +188,9 @@ fn paint_far_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood:
         let a = (28.0 * mood.day_k.max(mood.lights_k)).clamp(0.0, 36.0) as u8;
         if a > 0 {
             g.fill_ellipse(Brush::solid(argb(a, mood.horizon_glow.r, mood.horizon_glow.g, mood.horizon_glow.b)), lw * 0.15, ground - 10.0, lw * 0.7, 16.0);
+        }
+        if mood.is_fog {
+            g.fill_ellipse(Brush::solid(argb(36, 210, 216, 222)), lw * 0.05, ground - 18.0, lw * 0.9, 22.0);
         }
     }
     if cfg.show_weather_effects && mood.is_rainy {
@@ -943,7 +946,7 @@ fn draw_rain(g: &Graphics, motion: &mut WeatherMotion, mood: &SceneMood, lw: f32
     }
 }
 
-fn draw_stars(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, time: f64) {
+fn draw_stars(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, time: f64, live_glow: bool) {
     if mood.stars_k <= 0.01 {
         return;
     }
@@ -964,6 +967,9 @@ fn draw_stars(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, time: f64) {
         let own = smooth((i % 3) as f32 * 0.18, 0.55 + (i % 3) as f32 * 0.18, mood.stars_k);
         let a = (tw * 210.0 * own * (1.0 - mood.cloudiness * 0.7)).clamp(0.0, 230.0) as u8;
         if a >= 8 {
+            if live_glow && a > 150 {
+                g.fill_ellipse(Brush::solid(argb(a / 5, 220, 230, 255)), x - size, y - size, size * 3.0, size * 3.0);
+            }
             g.fill_ellipse(Brush::solid(argb(a, 230, 236, 255)), x, y, size, size);
         }
     }
