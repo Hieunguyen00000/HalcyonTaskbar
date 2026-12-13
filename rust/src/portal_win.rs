@@ -1238,6 +1238,7 @@ unsafe fn release_working_set() {
         fn SetProcessWorkingSetSize(process: isize, min: usize, max: usize) -> i32;
     }
     let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    crate::host_log::line("portal: working set released");
 }
 
 fn chrome_colors(light: bool) -> (u32, u32, u32) {
