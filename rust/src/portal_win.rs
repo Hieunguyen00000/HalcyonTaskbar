@@ -437,8 +437,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                         let _ = SetWindowPos(kid.hwnd, std::ptr::null_mut(), 0, 0, 480, 28, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
                     }
                 }
-                if code == 3 || code == 6 || code == 0x0100 {
-                    // CBN_SETFOCUS, BN_SETFOCUS, EN_SETFOCUS. Repaint so the row label picks up the focus color.
+                if code == 3 || code == 4 || code == 6 || code == 7 || code == 0x0100 || code == 0x0200 {
+                    // Focus in or out. Repaint so the label color and the focus ring follow the key.
                     invalidate_window(hwnd);
                 }
                 if code == CBN_SELCHANGE || code == BN_CLICKED || code == 0x0200 {
@@ -590,7 +590,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             let hover = HOVER.load(Ordering::Relaxed) == child as isize;
             let paired = state.kids.iter().find(|k| k.label == child).map(|k| k.hwnd).unwrap_or(std::ptr::null_mut());
             let paired_hot = !paired.is_null() && (focus == paired || HOVER.load(Ordering::Relaxed) == paired as isize);
-            SetTextColor(hdc, if title || focused || hover || paired_hot { state.title_color } else { state.text_color });
+            let unsaved = child == state.status && !state.clean;
+            SetTextColor(hdc, if unsaved || title || focused || hover || paired_hot { state.title_color } else { state.text_color });
             SetBkColor(hdc, state.bg_color);
             state.bg_brush as LRESULT
         }
@@ -946,7 +947,7 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
                     ShowWindow(head.hwnd, 5);
                     let _ = SetWindowPos(head.hwnd, std::ptr::null_mut(), 16, y, (client.right - 32).max(120), 24, SWP_NOZORDER | SWP_NOACTIVATE);
                 }
-                y += 28;
+                y += 32;
             }
             last = section;
         }
@@ -1006,19 +1007,33 @@ unsafe fn scroll_by(state: &mut PortalState, hwnd: HWND, dy: i32) {
     }
 }
 
+fn ease_scroll_step(gap: i32) -> i32 {
+    let mag = gap.abs();
+    let step = if mag <= 18 { mag } else { (mag / 2).max(18) };
+    step * gap.signum()
+}
+
 unsafe fn flush_scroll(state: &mut PortalState, hwnd: HWND) {
-    state.scroll_queued = false;
-    let dy = state.applied_scroll - state.scroll;
-    if dy == 0 {
+    let gap = state.scroll - state.applied_scroll;
+    if gap == 0 {
+        state.scroll_queued = false;
         return;
     }
+    let step = ease_scroll_step(gap);
     #[link(name = "user32")]
     extern "system" {
         fn ScrollWindowEx(hwnd: HWND, dx: i32, dy: i32, scroll: *const RECT, clip: *const RECT, rgn: *mut c_void, update: *mut RECT, flags: u32) -> i32;
     }
-    // SW_SCROLLCHILDREN | SW_INVALIDATE | SW_ERASE. No smooth-scroll timer.
-    let _ = ScrollWindowEx(hwnd, 0, dy, std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), 0x0001 | 0x0002 | 0x0004);
-    state.applied_scroll = state.scroll;
+    // One move per flush. A long wheel burst eases over a few of these instead
+    // of jumping, and still never lays the rows out again.
+    let _ = ScrollWindowEx(hwnd, 0, -step, std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), 0x0001 | 0x0002 | 0x0004);
+    state.applied_scroll += step;
+    if state.applied_scroll != state.scroll {
+        state.scroll_queued = true;
+        let _ = PostMessageW(hwnd, WM_APP_SCROLL, 0, 0);
+    } else {
+        state.scroll_queued = false;
+    }
 }
 
 unsafe fn paint_back(hwnd: HWND, brush: HBRUSH) {
@@ -1031,7 +1046,32 @@ unsafe fn paint_back(hwnd: HWND, brush: HBRUSH) {
     if !owned.is_null() {
         DeleteObject(owned);
     }
+    paint_focus_ring(hwnd, hdc);
     EndPaint(hwnd, &ps);
+}
+
+unsafe fn paint_focus_ring(hwnd: HWND, hdc: HDC) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetFocus() -> HWND;
+        fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> i32;
+        fn ScreenToClient(hwnd: HWND, pt: *mut windows_sys::Win32::Foundation::POINT) -> i32;
+        fn DrawFocusRect(hdc: HDC, rect: *const RECT) -> i32;
+    }
+    let focus = GetFocus();
+    if focus.is_null() || GetParent(focus) != hwnd {
+        return;
+    }
+    let mut child = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    if GetWindowRect(focus, &mut child) == 0 {
+        return;
+    }
+    let mut a = windows_sys::Win32::Foundation::POINT { x: child.left, y: child.top };
+    let mut b = windows_sys::Win32::Foundation::POINT { x: child.right, y: child.bottom };
+    let _ = ScreenToClient(hwnd, &mut a);
+    let _ = ScreenToClient(hwnd, &mut b);
+    let rect = RECT { left: a.x - 3, top: a.y - 2, right: b.x + 3, bottom: b.y + 2 };
+    let _ = DrawFocusRect(hdc, &rect);
 }
 
 fn chrome_colors(light: bool) -> (u32, u32, u32) {
