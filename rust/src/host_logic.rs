@@ -13,10 +13,10 @@ pub fn needs_show(shown: bool, place_changed: bool) -> bool {
     !shown || place_changed
 }
 
-/// Re-assert z-order on a place change and about four times a second, not only
-/// when the pixels change. The taskbar can climb above the overlay on its own.
+/// Re-assert z-order on a place change and every other tick, not only when the
+/// pixels change. The taskbar and Task View can climb above the overlay.
 pub fn needs_z_order(place_changed: bool, frame: u32) -> bool {
-    place_changed || frame % 8 == 0
+    place_changed || frame % 2 == 0
 }
 
 /// A 0×0 hwnd is not a bar. A strip of 4 px or less is auto-hide (Win11 often
@@ -46,6 +46,17 @@ pub fn covers_monitor(fg_x: i32, fg_y: i32, fg_w: i32, fg_h: i32, mon_x: i32, mo
 /// Full-screen app: covers the monitor, and is not us and not Explorer.
 pub fn is_fullscreen_app(covers: bool, fg_pid: u32, self_pid: u32, explorer_pid: u32) -> bool {
     covers && fg_pid != 0 && fg_pid != self_pid && (explorer_pid == 0 || fg_pid != explorer_pid)
+}
+
+/// Task View, Start, and Search are full-screen shell windows. They must not
+/// count as "hide when fullscreen" — the scene stays up, as in the C# host.
+pub fn is_shell_process(name: &str) -> bool {
+    let file = name.rsplit(['\\', '/']).next().unwrap_or(name);
+    let stem = file.split('.').next().unwrap_or(file);
+    matches!(
+        stem.to_ascii_lowercase().as_str(),
+        "explorer" | "searchhost" | "shellexperiencehost" | "startmenuexperiencehost"
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +121,10 @@ mod tests {
         assert!(!is_fullscreen_app(true, 10, 10, 4));
         assert!(!is_fullscreen_app(true, 4, 10, 4));
         assert!(!is_fullscreen_app(false, 40, 10, 4));
+        assert!(is_shell_process(r"C:\Windows\explorer.exe"));
+        assert!(is_shell_process("ShellExperienceHost.exe"));
+        assert!(is_shell_process("StartMenuExperienceHost"));
+        assert!(!is_shell_process("msedge.exe"));
     }
 
     #[test]

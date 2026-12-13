@@ -643,6 +643,10 @@ impl PortalView {
                     "vehicles" => i18n::text("RowVehicles"),
                     "ambient" => i18n::text("RowBackground"),
                     "padding" => i18n::text("RowPadding"),
+                    "automix" => i18n::text("CheckAutoMix"),
+                    "autostart" => i18n::text("CheckAutostart"),
+                    "autoupdate" => i18n::text("CheckAutoUpdate"),
+                    "minimized" => i18n::text("CheckStartMinimized"),
                     other => other.to_string(),
                 };
                 let state = if *on { i18n::text("StatusOn") } else { i18n::text("StatusOff") };
@@ -784,6 +788,12 @@ mod tests {
         assert!(view.combos.iter().find(|c| c.id == "weather").unwrap().selected == 1);
         assert!(view.combos.iter().find(|c| c.id == "season").unwrap().selected == 1);
         assert!(text.contains("Khu vực"), "{text}");
+        assert!(text.contains("Tự phối theo cảnh"), "{text}");
+        assert!(text.contains("Khởi động cùng Windows"), "{text}");
         assert!(!text.contains("region:"), "{text}");
+        assert!(!text.contains("automix"), "{text}");
+        assert!(!text.contains("autostart"), "{text}");
+        assert!(!text.contains("autoupdate"), "{text}");
+        assert!(!text.contains("minimized"), "{text}");
     }
 }

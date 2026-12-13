@@ -55,6 +55,25 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
         }
         let dpi = GetDpiForWindow(hwnd).max(96) as i32;
         let view = PortalView::open(Portal::open(cfg.clone()), 600, dpi);
+        // One disabled-looking static per row so UI Automation can read the
+        // same labels a WinForms card would expose. WS_EX_TRANSPARENT lets
+        // clicks fall through to the owner-drawn parent.
+        for row in view.rows() {
+            let _child = CreateWindowExW(
+                0x20,
+                wide("STATIC").as_ptr(),
+                wide(&row.text).as_ptr(),
+                0x4000_0000 | 0x1000_0000,
+                12,
+                row.y,
+                480,
+                row.h.max(1),
+                hwnd,
+                std::ptr::null_mut(),
+                instance,
+                std::ptr::null(),
+            );
+        }
         let boxed = Box::new(view);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(boxed) as isize);
         ShowWindow(hwnd, SW_SHOW);
@@ -64,13 +83,13 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if msg == WM_DESTROY {
+        if msg == WM_DESTROY {
         let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
         if p != 0 {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             drop(Box::from_raw(p as *mut PortalView));
         }
-        return 0;
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
     let view = view_of(hwnd);
     match msg {

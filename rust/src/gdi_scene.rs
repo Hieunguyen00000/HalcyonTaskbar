@@ -5,7 +5,7 @@
 use super::{static_key, Diorama};
 use crate::color::Rgba;
 use crate::config::AppConfig;
-use crate::gdi_plus::{self, argb, from_rgba, Brush, Graphics, Path, Pen};
+use crate::gdi_plus::{argb, from_rgba, Brush, Graphics, Path, Pen};
 use crate::layout::{self, Rect};
 use crate::net_random::NetRandom;
 use crate::regions::{self, WaterKind};
@@ -540,8 +540,10 @@ fn draw_train(g: &Graphics, cfg: &AppConfig, mood: &SceneMood, lw: f32, lh: f32,
     let train_w = 176.0 * 0.8;
     let stop_left = (lw - train_w) * 0.5;
     let st = transit::train_evaluate(p, lw, train_w, stop_left.max(0.0));
-    let rail_y = lh - 48.0_f32.max(48.0 * 0.20).max(7.0);
-    let y = rail_y - 1.2;
+    // The logical bar is 48 px and the ground sits at 72% of that. Feet belong
+    // on the platform, not at y=0 (which is above the bitmap when lh is 48).
+    let y = ground - 1.2;
+    let _ = lh;
     let plat_l = (lw * 0.5 - 84.0).max(0.0);
     let plat_r = (plat_l + 168.0).min(lw);
     let concrete = mix_u32(argb(255, 54, 58, 74), argb(255, 150, 150, 148), mood.day_k);

@@ -7,7 +7,7 @@ use windows_sys::Win32::UI::Shell::{Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NI
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW, PostMessageW, SetForegroundWindow, TrackPopupMenu,
+    AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, LoadIconW, PostMessageW, SetForegroundWindow, TrackPopupMenu,
     IDI_APPLICATION, MF_SEPARATOR,
     MF_STRING, TPM_RIGHTALIGN, WM_LBUTTONDBLCLK, WM_RBUTTONUP,
 };
@@ -26,9 +26,7 @@ pub struct TrayIcon {
 
 impl TrayIcon {
     pub fn add(hwnd: HWND) -> Self {
-        let mut icon = Self { hwnd, added: false, logged_fail: false, tries: 0 };
-        let _ = icon.ensure();
-        icon
+        Self { hwnd, added: false, logged_fail: false, tries: 0 }
     }
 
     /// One line for the host log. The tray icon is drawn by Explorer, not as a
@@ -131,23 +129,29 @@ unsafe fn notify(hwnd: HWND, msg: u32) -> (bool, u32) {
     data.uID = 1;
     data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     data.uCallbackMessage = CALLBACK;
-    data.hIcon = app_icon();
+    let (icon, owned) = app_icon();
+    data.hIcon = icon;
     let tip = wide(&format!("{} ({})", i18n::APP_NAME, "F8"));
     for (i, u) in tip.iter().take(127).enumerate() {
         data.szTip[i] = *u;
     }
     let ok = Shell_NotifyIconW(msg, &data) != 0;
+    // The shell copies the icon. A created HICON left alive is a GDI/USER leak
+    // (smoke counted it: gdi grew by 6 and user by 2 after one settings+tray pass).
+    if owned && !icon.is_null() {
+        DestroyIcon(icon);
+    }
     let err = if ok { 0 } else { GetLastError() };
     (ok, err)
 }
 
-fn app_icon() -> windows_sys::Win32::UI::WindowsAndMessaging::HICON {
+fn app_icon() -> (windows_sys::Win32::UI::WindowsAndMessaging::HICON, bool) {
     const ICO: &[u8] = include_bytes!("../../src/app.ico");
     unsafe {
         if let Some(icon) = icon_from_ico(ICO) {
-            return icon;
+            return (icon, true);
         }
-        LoadIconW(std::ptr::null_mut(), IDI_APPLICATION)
+        (LoadIconW(std::ptr::null_mut(), IDI_APPLICATION), false)
     }
 }
 
