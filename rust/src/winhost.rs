@@ -233,7 +233,7 @@ unsafe fn message_loop(cfg: &mut AppConfig, session: &mut ShellSession, overlays
     if !primary.is_null() {
         windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(primary, &mut pid);
     }
-    let tap = if smoke.is_some() {
+    let mut tap = if smoke.is_some() {
         crate::host_log::line("smoke: skipping TAP attach");
         TapSession::detached()
     } else {
