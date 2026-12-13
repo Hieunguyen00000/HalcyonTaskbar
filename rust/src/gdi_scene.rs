@@ -80,7 +80,7 @@ pub fn render_gdi(d: &mut Diorama, cfg: &AppConfig, mood: &SceneMood, region_id:
     // Far weather sits under the skyline. The building layer is cached with a clear background.
     paint_far_gdi(&mut d.pixels, width, height, cfg, mood, time_secs, &mut d.weather_motion, motion_steps, live_glow);
     src_over(&d.work, &mut d.pixels);
-    step_traffic(&mut d.bikes, &mut d.cars, cfg, motion_steps);
+    step_traffic(&mut d.bikes, &mut d.cars, cfg, motion_steps, live_glow, time_secs);
     paint_near_gdi(
         &mut d.pixels,
         width,
@@ -192,25 +192,31 @@ fn paint_far_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood:
         if mood.is_fog {
             g.fill_ellipse(Brush::solid(argb(36, 210, 216, 222)), lw * 0.05, ground - 18.0, lw * 0.9, 22.0);
         }
+        if mood.moon_t > 0.02 && mood.moon_t < 0.98 && mood.day_k < 0.5 {
+            let mr = 48.0 * 0.115;
+            let (mx, my, _) = arc(mood.moon_t, mr, lw, ground);
+            g.fill_ellipse(Brush::solid(argb(28, 186, 204, 245)), mx - mr * 2.4, my - mr * 2.4, mr * 4.8, mr * 4.8);
+        }
     }
     if cfg.show_weather_effects && mood.is_rainy {
         draw_rain(&g, motion, mood, lw, lh, false, steps);
     }
     if cfg.show_weather_effects && mood.is_snow {
-        draw_snow_layer(&g, mood, lw, lh, time, 0);
+        draw_snow_layer(&g, mood, lw, lh, time, 0, live_glow);
     }
 }
 
-fn step_traffic(bikes: &mut [super::Mover], cars: &mut [super::Mover], cfg: &AppConfig, steps: f32) {
+fn step_traffic(bikes: &mut [super::Mover], cars: &mut [super::Mover], cfg: &AppConfig, steps: f32, live: bool, time: f64) {
     if !cfg.show_cyclist {
         return;
     }
+    let glide = crate::pace::motion_glide(live, time as f32);
     for b in bikes.iter_mut() {
-        b.x = (b.x + b.v * 0.015 * steps).fract();
+        b.x = (b.x + b.v * 0.015 * steps * glide).fract();
     }
     for (i, car) in cars.iter_mut().enumerate() {
         let dir = if i % 2 == 0 { 1.0 } else { -1.0 };
-        car.x = (car.x + dir * car.v * 0.012 * steps).rem_euclid(1.0);
+        car.x = (car.x + dir * car.v * 0.012 * steps * glide).rem_euclid(1.0);
     }
 }
 
@@ -247,7 +253,7 @@ fn paint_near_gdi(
         draw_train(&g, cfg, mood, lw, ground, time, train_phase0, full, debug_train, cutouts, bar, width, height, span_a, span_b, span_l);
     }
     if cfg.show_cyclist {
-        draw_road(&g, mood, region_id, lw, lh, time);
+        draw_road(&g, motion, mood, region_id, lw, lh, time, live_glow);
     }
     if cfg.show_airplane {
         draw_plane(&g, cfg, mood, lw, ground, time, plane_phase0, debug_plane, full);
@@ -259,14 +265,15 @@ fn paint_near_gdi(
         draw_rain(&g, motion, mood, lw, lh, true, steps);
     }
     if cfg.show_weather_effects && mood.is_snow {
-        draw_snow_layer(&g, mood, lw, lh, time, 1);
-        draw_snow_layer(&g, mood, lw, lh, time, 2);
+        draw_snow_layer(&g, mood, lw, lh, time, 1, live_glow);
+        draw_snow_layer(&g, mood, lw, lh, time, 2, live_glow);
     }
     if cfg.show_ambient_details {
         draw_grass(&g, mood, lw, lh, time);
     }
 }
 
+#[derive(Clone)]
 struct Veh {
     kind: VehicleKind,
     dir: f32,
@@ -466,20 +473,35 @@ fn draw_vehicle(g: &Graphics, v: &Veh, lit: bool, sil: (u8, u8, u8)) {
     }
 }
 
-fn draw_road(g: &Graphics, mood: &SceneMood, region_id: &str, lw: f32, lh: f32, time: f64) {
+fn draw_road(g: &Graphics, motion: &mut WeatherMotion, mood: &SceneMood, region_id: &str, lw: f32, lh: f32, time: f64, live: bool) {
     let region = regions::get(region_id);
     if region.road.is_empty() {
         return;
     }
     let lit = mood.lights_k > 0.3;
     let sil = (mood.silhouette.r, mood.silhouette.g, mood.silhouette.b);
-    let mut fleet = seed_road(lw, lh, region.road);
-    // Far lane first, then the near lane, matching DrawRoadTraffic.
-    fleet.sort_by_key(|v| if v.lane == 1 { 0 } else { 1 });
-    for v in &fleet {
+    if !live || motion.road_lw != lw as i32 || motion.road.is_empty() {
+        // Seed frame draws the same fleet as a one-shot render. Later frames
+        // keep those vehicles and ease them along the road.
+        motion.road = seed_road(lw, lh, region.road);
+        motion.road_lw = lw as i32;
+    } else {
+        let glide = crate::pace::motion_glide(true, time as f32);
+        for v in &mut motion.road {
+            let (lo, hi) = veh_speed(v.kind);
+            let speed = (lo + hi) * 0.5 * 0.045 * glide;
+            v.x += v.dir * speed;
+            if v.x > lw + 40.0 {
+                v.x = -36.0;
+            } else if v.x < -40.0 {
+                v.x = lw + 36.0;
+            }
+        }
+    }
+    motion.road.sort_by_key(|v| if v.lane == 1 { 0 } else { 1 });
+    for v in &motion.road {
         draw_vehicle(g, v, lit, sil);
     }
-    let _ = time;
 }
 
 /// Grass x positions follow BuildHorizon's discarded hills, city and trees, which only exist to advance Random(1000+width).
@@ -749,6 +771,8 @@ pub struct WeatherMotion {
     /// True after this frame created the rain seed. Both layers of that frame
     /// stay on the original step so a one-frame render does not gain wind.
     seeded_this_frame: bool,
+    road: Vec<Veh>,
+    road_lw: i32,
 }
 
 impl WeatherMotion {
@@ -765,6 +789,8 @@ impl WeatherMotion {
             far_clouds: Vec::new(),
             near_clouds: Vec::new(),
             seeded_this_frame: false,
+            road: Vec::new(),
+            road_lw: -1,
         }
     }
 
@@ -1041,7 +1067,7 @@ fn draw_lamps_and_windows(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, grou
     }
 }
 
-fn draw_snow_layer(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, time: f64, only: i32) {
+fn draw_snow_layer(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, time: f64, only: i32, live: bool) {
     let mut rnd = NetRandom::new(11);
     let wind = 2.2 + 3.2 * (time * 0.11).sin() + 1.2 * (time * 0.37 + 1.3).sin();
     let dt = 1.0 / 30.0;
@@ -1109,6 +1135,9 @@ fn draw_snow_layer(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, time: f64, 
                 g.fill_rect(Brush::solid(argb(a, br, bg, bb)), x, y, s, s);
             } else {
                 g.fill_ellipse(Brush::solid(argb(a, br, bg, bb)), x, y, s, s);
+            }
+            if live && layer == 2 && i % 5 == 0 {
+                g.fill_ellipse(Brush::solid(argb(a / 3, 255, 255, 255)), x - 0.6, y - 0.6, s + 1.4, s + 1.4);
             }
         }
     }

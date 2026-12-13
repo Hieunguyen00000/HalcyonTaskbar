@@ -87,6 +87,16 @@ pub fn frame_steps(previous: Option<f64>, now: f64) -> f32 {
 
 /// Far clouds drift slower than near ones. The seed frame uses 1 so a single
 /// still matches the picture without parallax.
+/// Cyclists and road traffic use 1 on the seed frame. Later frames breathe
+/// between 0.7 and 1 so the motion eases instead of holding a fixed step.
+pub fn motion_glide(live: bool, phase: f32) -> f32 {
+    if !live {
+        return 1.0;
+    }
+    let s = (phase.sin() * 0.5 + 0.5).clamp(0.0, 1.0);
+    0.7 + 0.3 * s
+}
+
 pub fn cloud_parallax(seed_frame: bool, far: bool) -> f32 {
     if seed_frame {
         1.0
@@ -215,7 +225,8 @@ impl ResourceLedger {
 #[cfg(test)]
 mod tests {
     use super::{
-        cloud_parallax, frame_steps, next_deadline_100ns, present_due, probe_due, qpc_to_100ns, relative_wait_100ns, saturating_i64_qpc_to_100ns, wait_after_frame_ms,
+        cloud_parallax, frame_steps, motion_glide, next_deadline_100ns, present_due, probe_due, qpc_to_100ns, relative_wait_100ns, saturating_i64_qpc_to_100ns,
+        wait_after_frame_ms,
         PROBE_INTERVAL_MS,
     };
 
@@ -252,6 +263,9 @@ mod tests {
         assert_eq!(cloud_parallax(true, true), 1.0);
         assert_eq!(cloud_parallax(true, false), 1.0);
         assert!(cloud_parallax(false, true) < cloud_parallax(false, false));
+        assert_eq!(motion_glide(false, 1.2), 1.0);
+        let g = motion_glide(true, 0.4);
+        assert!((0.7..=1.0).contains(&g), "{g}");
     }
 
     #[test]

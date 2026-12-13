@@ -535,7 +535,7 @@ pub fn compose(input: ComposeInput<'_>) -> SceneMood {
 }
 
 /// How long a weather, season, or day-part change takes to ease in.
-pub const MOOD_FADE_SECS: f64 = 0.55;
+pub const MOOD_FADE_SECS: f64 = 0.90;
 
 /// Smoothstep blend between two settled moods. `e == 0` is `from`, `e >= 1` is `to`
 /// with no leftover rounding, so a finished fade matches a scene that never faded.
@@ -621,7 +621,10 @@ impl MoodFade {
         if t >= 1.0 {
             1.0
         } else {
-            crate::transit::smooth(t)
+            // Quintic smootherstep: flat at both ends, exact 0 and 1, so the
+            // settled frame matches a scene that never faded.
+            let v = crate::transit::clamp01(t);
+            v * v * v * (v * (v * 6.0 - 15.0) + 10.0)
         }
     }
 
