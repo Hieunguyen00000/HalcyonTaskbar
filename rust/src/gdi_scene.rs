@@ -187,7 +187,11 @@ fn paint_far_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood:
         let ground = lh * 0.72;
         let a = (28.0 * mood.day_k.max(mood.lights_k)).clamp(0.0, 36.0) as u8;
         if a > 0 {
-            g.fill_ellipse(Brush::solid(argb(a, mood.horizon_glow.r, mood.horizon_glow.g, mood.horizon_glow.b)), lw * 0.15, ground - 10.0, lw * 0.7, 16.0);
+            let w = mood.warm_k.clamp(0.0, 1.0);
+            let r = (mood.horizon_glow.r as f32 + (255.0 - mood.horizon_glow.r as f32) * 0.35 * w) as u8;
+            let gc = (mood.horizon_glow.g as f32 * (1.0 - 0.12 * w)) as u8;
+            let b = (mood.horizon_glow.b as f32 * (1.0 - 0.38 * w)) as u8;
+            g.fill_ellipse(Brush::solid(argb(a, r, gc, b)), lw * 0.15, ground - 10.0, lw * 0.7, 16.0);
         }
         if mood.is_fog {
             g.fill_ellipse(Brush::solid(argb(36, 210, 216, 222)), lw * 0.05, ground - 18.0, lw * 0.9, 22.0);
@@ -966,9 +970,19 @@ fn draw_rain(g: &Graphics, motion: &mut WeatherMotion, mood: &SceneMood, lw: f32
     motion.rain_rng = Some(rng);
     let drops = if near { &motion.near_rain } else { &motion.far_rain };
     let cap = if near { 200.0 } else { 130.0 };
+    // Depth (thinner far streaks) only after the seed frame, so the still matches.
+    let settled = !fresh && !motion.seeded_this_frame;
     for d in drops {
-        let a = (d.alpha * if near { 200.0 } else { 110.0 } * (0.7 + mood.rain_amt * 0.4)).clamp(0.0, cap) as u8;
-        let pen = Pen::flat(argb(a, if near { 210 } else { 180 }, if near { 228 } else { 206 }, 245), if near { 1.35 } else { 1.0 });
+        let depth = if settled && !near { 0.72 } else { 1.0 };
+        let a = (d.alpha * if near { 200.0 } else { 110.0 } * (0.7 + mood.rain_amt * 0.4) * depth).clamp(0.0, cap) as u8;
+        let width = if !settled {
+            if near { 1.35 } else { 1.0 }
+        } else if near {
+            1.2
+        } else {
+            0.75
+        };
+        let pen = Pen::flat(argb(a, if near { 210 } else { 180 }, if near { 228 } else { 206 }, 245), width);
         g.draw_line(pen, d.x, d.y, d.x + d.vx * 0.9, d.y + d.len);
     }
 }
@@ -1036,9 +1050,9 @@ fn draw_lamps_and_windows(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, grou
         g.fill_rect(Brush::solid(argb((200.0 * lk) as u8, 255, 206, 120)), x, y, 1.6, 1.8);
         if live_glow {
             let spread = crate::wasapi::audio_bar(i as usize);
-            let ga = (64.0 * lk * (pulse + 0.28 * spread)).min(255.0) as u8;
+            let ga = (36.0 * lk * (pulse + 0.28 * spread)).min(255.0) as u8;
             if ga > 0 {
-                g.fill_ellipse(Brush::solid(argb(ga, 255, 196, 110)), x - 1.4, y - 1.1, 4.4, 4.0);
+                g.fill_ellipse(Brush::solid(argb(ga, 255, 196, 110)), x - 2.4, y - 1.8, 6.4, 5.4);
             }
         }
     }
@@ -1057,9 +1071,9 @@ fn draw_lamps_and_windows(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, grou
         let y1 = ground + 2.0;
         g.draw_line(Pen::new(argb(180, 20, 18, 16), 1.2), x, y1, x, y1 - h);
         if live_glow {
-            let ha = (48.0 * lk * pulse).min(255.0) as u8;
+            let ha = (26.0 * lk * pulse).min(255.0) as u8;
             if ha > 0 {
-                g.fill_ellipse(Brush::solid(argb(ha, 255, 196, 120)), x - 7.0, y1 - h - 8.0, 14.0, 12.0);
+                g.fill_ellipse(Brush::solid(argb(ha, 255, 196, 120)), x - 10.0, y1 - h - 11.0, 20.0, 16.0);
             }
         }
         g.fill_ellipse(Brush::solid(head), x - 1.5, y1 - h - 2.2, 3.2, 2.6);
@@ -1131,7 +1145,14 @@ fn draw_snow_layer(g: &Graphics, mood: &SceneMood, lw: f32, lh: f32, time: f64, 
             let mut x = x + (wind * wind_k * dt) as f32;
             let y = y0 + vy * dt as f32;
             x += (time as f32 * freq + phase).sin() * sway;
-            let s = if layer == 2 { size * (0.9 + 0.1 * (time as f32 * 4.0 + phase).sin()) } else { size };
+            let mut s = if layer == 2 { size * (0.9 + 0.1 * (time as f32 * 4.0 + phase).sin()) } else { size };
+            if live {
+                s *= match layer {
+                    0 => 0.8,
+                    2 => 1.12,
+                    _ => 1.0,
+                };
+            }
             let a = (255.0 * alpha * layer_a).clamp(0.0, 255.0) as u8;
             if layer == 0 {
                 g.fill_rect(Brush::solid(argb(a, br, bg, bb)), x, y, s, s);
