@@ -426,8 +426,16 @@ unsafe fn message_loop(cfg: &mut AppConfig, mut session: &mut ShellSession, mut 
     let mut msg = MSG { hwnd: std::ptr::null_mut(), message: 0, wParam: 0, lParam: 0, time: 0, pt: POINT { x: 0, y: 0 } };
     while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
         if smoke_deadline.is_some_and(|deadline| unix_now() >= deadline) {
-            crate::host_log::line("smoke: deadline, quitting");
+            note_quit("smoke deadline");
             PostQuitMessage(0);
+        }
+        // Display, lock, and power are handled in host_proc. Logging them here as
+        // well doubled every event, because the broadcast also reaches the overlay.
+        // Dispatch first so a timer that hides the overlay is applied before the
+        // smoke check below reads IsWindowVisible.
+        if !(msg.message == WM_DPICHANGED && msg.lParam == 0) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
         }
         if smoke.is_some() {
             let elapsed = unix_now() - started;
@@ -439,13 +447,16 @@ unsafe fn message_loop(cfg: &mut AppConfig, mut session: &mut ShellSession, mut 
                 smoke_phase = 2;
             } else if smoke_phase == 2 && elapsed > 1.3 {
                 probe = create_fullscreen_probe(instance);
+                SMOKE_PROBE.store(probe as *mut c_void, Ordering::SeqCst);
                 if !probe.is_null() {
                     SetForegroundWindow(probe);
                 }
+                PostMessageW(host, 0x0113, 1, 0);
                 smoke_phase = 3;
             } else if smoke_phase == 3 && elapsed > 1.7 {
                 let visible = host_ctx.overlays.iter().any(|o| !o.hwnd.is_null() && IsWindowVisible(o.hwnd) != 0);
                 if visible {
+                    note_quit("smoke: fullscreen probe did not hide the overlay");
                     crate::host_log::line("smoke: fullscreen probe did not hide the overlay");
                     return Err("smoke: hideWhenFullscreen ignored a covering window".into());
                 }
@@ -454,21 +465,18 @@ unsafe fn message_loop(cfg: &mut AppConfig, mut session: &mut ShellSession, mut 
                     DestroyWindow(probe);
                     probe = std::ptr::null_mut();
                 }
+                SMOKE_PROBE.store(std::ptr::null_mut(), Ordering::SeqCst);
                 smoke_phase = 4;
             } else if smoke_phase == 4 && elapsed > 2.1 {
                 let visible = host_ctx.overlays.iter().any(|o| !o.hwnd.is_null() && IsWindowVisible(o.hwnd) != 0);
                 if !visible {
+                    note_quit("smoke: overlay stayed hidden after the fullscreen window closed");
                     return Err("smoke: overlay stayed hidden after the fullscreen window closed".into());
                 }
+                note_quit("smoke: WM_CLOSE after probe");
                 PostMessageW(host, WM_CLOSE, 0, 0);
                 smoke_phase = 5;
             }
-        }
-        // Display, lock, and power are handled in host_proc. Logging them here as
-        // well doubled every event, because the broadcast also reaches the overlay.
-        if !(msg.message == WM_DPICHANGED && msg.lParam == 0) {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
         }
     }
     if winevent != 0 {
@@ -487,7 +495,9 @@ unsafe fn message_loop(cfg: &mut AppConfig, mut session: &mut ShellSession, mut 
     }
     }
     let _ = WTSUnRegisterSessionNotification(host);
-    crate::host_log::line("message loop ended");
+    let reason = quit_reason();
+    let reason = if reason.is_empty() { "WM_QUIT with no local reason".to_string() } else { reason };
+    crate::host_log::line(&format!("message loop ended: {reason}"));
     session.exit();
     tap.signal_restore();
     drop(tray);
@@ -572,6 +582,21 @@ struct HostCtx<'a> {
 static HOST: AtomicPtr<HostCtx<'static>> = AtomicPtr::new(std::ptr::null_mut());
 static HOST_HWND: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static TASK_VIEW_HOLD: AtomicBool = AtomicBool::new(false);
+static QUIT_REASON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+fn note_quit(reason: &str) {
+    let mut slot = QUIT_REASON.lock().unwrap_or_else(|p| p.into_inner());
+    if !slot.is_empty() {
+        return;
+    }
+    *slot = reason.to_string();
+    drop(slot);
+    crate::host_log::line(&format!("quit: {reason}"));
+}
+
+fn quit_reason() -> String {
+    QUIT_REASON.lock().unwrap_or_else(|p| p.into_inner()).clone()
+}
 
 const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
 const WINEVENT_SKIPOWNPROCESS: u32 = 0x0002;
@@ -600,6 +625,21 @@ unsafe extern "system" fn on_foreground(hook: isize, event: u32, hwnd: HWND, id_
 
 unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == WM_DESTROY {
+        note_quit("WM_DESTROY on the host window");
+        PostQuitMessage(0);
+        return 0;
+    }
+    if msg == 0x0011 {
+        // WM_QUERYENDSESSION: allow logoff and shut down.
+        return 1;
+    }
+    if msg == 0x0016 {
+        note_quit(&format!("WM_ENDSESSION wparam={wparam}"));
+        let ctx = HOST.load(Ordering::SeqCst);
+        if !ctx.is_null() {
+            (*ctx).tap.signal_restore();
+            (*ctx).session.exit();
+        }
         PostQuitMessage(0);
         return 0;
     }
@@ -608,6 +648,8 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
     if msg == WM_CLOSE {
+        let sender = foreground_label();
+        note_quit(&format!("WM_CLOSE foreground={sender}"));
         crate::host_log::line("tap restore on close");
         (*ctx).tap.signal_restore();
         (*ctx).session.exit();
@@ -713,6 +755,7 @@ unsafe fn on_tray(ctx: &mut HostCtx<'_>, lparam: LPARAM) {
         }
         "update" => try_self_update(&*ctx.cfg),
         "exit" => {
+            note_quit("tray menu exit");
             ctx.session.exit();
             ctx.tap.signal_restore();
             PostQuitMessage(0);
@@ -830,8 +873,17 @@ fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, c
     let ids: Vec<u64> = bars.iter().map(|h| *h as u64).collect();
     overlays.retain(|o| ids.contains(&o.id));
     let snap = unsafe { foreground_snap(&bars) };
+    let primary = bars.first().copied().unwrap_or(std::ptr::null_mut());
+    let taskbar_visible = !primary.is_null() && unsafe { IsWindowVisible(primary) } != 0;
+    let taskbar_cloaked = unsafe { window_cloaked(primary) };
+    let raise = crate::host_logic::raise_scene_over_task_view(snap.hold_band, taskbar_visible, taskbar_cloaked, snap.frame_covers);
     if snap.hold_band && !TASK_VIEW_HOLD.swap(true, Ordering::Relaxed) {
-        crate::host_log::line("task view: keep the scene under the taskbar");
+        crate::host_log::line(&format!(
+            "task view: taskbar visible={} cloaked={}; {}",
+            taskbar_visible as u8,
+            taskbar_cloaked as u8,
+            if raise { "raising the scene over the frame" } else { "keeping the scene under the taskbar" }
+        ));
     } else if !snap.hold_band && TASK_VIEW_HOLD.swap(false, Ordering::Relaxed) {
         crate::host_log::line("task view: released the z-order hold");
     }
@@ -965,7 +1017,7 @@ fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, c
             unsafe { ensure_backdrop(slot, instance, overlay_class, rect) };
         }
         if reassert {
-            unsafe { place_under_taskbar(slot.hwnd, slot.back, hwnd, snap.hold_band) };
+            unsafe { place_under_taskbar(slot.hwnd, slot.back, hwnd, snap.hold_band, raise) };
             slot.shown = true;
             slot.last_place = rect;
         }
@@ -1053,22 +1105,22 @@ fn ensure_topmost_style(hwnd: HWND) {
     }
 }
 
-/// Sit directly under `Shell_TrayWnd` inside the topmost band. While Task View
-/// has pulled the taskbar out of that band, inserting after it would demote the
-/// scene; lift the taskbar back first so the blur cannot cover the strip.
-unsafe fn place_under_taskbar(overlay: HWND, back: HWND, taskbar: HWND, hold_band: bool) {
+/// Sit directly under `Shell_TrayWnd` inside the topmost band, unless that
+/// window is cloaked. Task View hides the real taskbar and paints the blur
+/// itself; a scene tucked under the cloaked hwnd is not in the picture.
+/// `raise` puts the scene at the top of the topmost band, on the taskbar
+/// rectangle, and does not move `Shell_TrayWnd`.
+unsafe fn place_under_taskbar(overlay: HWND, back: HWND, taskbar: HWND, hold_band: bool, raise: bool) {
     let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW;
     let quiet = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
     ensure_topmost_style(overlay);
-    if hold_band && !taskbar.is_null() {
-        // Task View stays in the topmost band and covers the strip even when
-        // the taskbar's own topmost bit is still set. Lift the scene, then the
-        // taskbar, so the taskbar (and the scene directly under it) sit above
-        // that frame. Corner flyouts never take this path.
+    if raise {
+        SetWindowPos(overlay, hwnd_topmost(), 0, 0, 0, 0, flags);
+    } else if hold_band && !taskbar.is_null() {
         SetWindowPos(overlay, hwnd_topmost(), 0, 0, 0, 0, flags);
         SetWindowPos(taskbar, hwnd_topmost(), 0, 0, 0, 0, quiet);
-    }
-    if !taskbar.is_null() {
+        SetWindowPos(overlay, taskbar, 0, 0, 0, 0, flags);
+    } else if !taskbar.is_null() {
         SetWindowPos(overlay, taskbar, 0, 0, 0, 0, flags);
     }
     if !back.is_null() {
@@ -1080,10 +1132,86 @@ unsafe fn place_under_taskbar(overlay: HWND, back: HWND, taskbar: HWND, hold_ban
 struct ForegroundSnap {
     hide: bool,
     hold_band: bool,
+    frame_covers: bool,
+}
+
+static SMOKE_PROBE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+#[link(name = "dwmapi")]
+extern "system" {
+    fn DwmGetWindowAttribute(hwnd: HWND, attribute: u32, value: *mut c_void, size: u32) -> i32;
+}
+
+fn window_cloaked(hwnd: HWND) -> bool {
+    if hwnd.is_null() {
+        return false;
+    }
+    let mut cloaked = 0u32;
+    let hr = unsafe { DwmGetWindowAttribute(hwnd, 14, &mut cloaked as *mut u32 as *mut c_void, 4) };
+    hr == 0 && cloaked != 0
+}
+
+fn probe_covers_screen(probe: HWND) -> bool {
+    if probe.is_null() || unsafe { IsWindowVisible(probe) } == 0 {
+        return false;
+    }
+    let rect = window_rect(probe);
+    let cx = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1);
+    let cy = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(1);
+    crate::host_logic::covers_monitor(rect.x, rect.y, rect.w, rect.h, 0, 0, cx, cy)
+}
+
+struct TaskViewSearch {
+    mon_w: i32,
+    mon_h: i32,
+    found: bool,
+    covers: bool,
+}
+
+unsafe extern "system" fn enum_task_view(hwnd: HWND, param: isize) -> i32 {
+    let search = &mut *(param as *mut TaskViewSearch);
+    if IsWindowVisible(hwnd) == 0 || window_cloaked(hwnd) {
+        return 1;
+    }
+    let class = window_class(hwnd);
+    let rect = window_rect(hwnd);
+    if crate::host_logic::hold_taskbar_band(&class, rect.w, rect.h, search.mon_w, search.mon_h) {
+        search.found = true;
+        if crate::host_logic::covers_monitor(rect.x, rect.y, rect.w, rect.h, 0, 0, search.mon_w, search.mon_h)
+            || rect.w >= search.mon_w.saturating_sub(64) && rect.h >= (search.mon_h.saturating_mul(3)) / 4
+        {
+            search.covers = true;
+        }
+        return 1;
+    }
+    1
+}
+
+fn with_task_view(mut snap: ForegroundSnap) -> ForegroundSnap {
+    let (open, covers) = task_view_state();
+    snap.hold_band = snap.hold_band || open;
+    snap.frame_covers = snap.frame_covers || covers;
+    snap
+}
+
+fn task_view_state() -> (bool, bool) {
+    let mut search = TaskViewSearch {
+        mon_w: unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1),
+        mon_h: unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(1),
+        found: false,
+        covers: false,
+    };
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::EnumWindows(Some(enum_task_view), &mut search as *mut TaskViewSearch as isize);
+    }
+    (search.found, search.covers)
 }
 
 unsafe fn foreground_snap(bars: &[HWND]) -> ForegroundSnap {
-    let none = ForegroundSnap { hide: false, hold_band: false };
+    let none = ForegroundSnap { hide: false, hold_band: false, frame_covers: false };
+    if crate::host_logic::hide_for_covering_probe(true, probe_covers_screen(SMOKE_PROBE.load(Ordering::SeqCst) as HWND)) {
+        return ForegroundSnap { hide: true, hold_band: false, frame_covers: false };
+    }
     #[link(name = "user32")]
     extern "system" {
         fn GetForegroundWindow() -> HWND;
@@ -1099,17 +1227,17 @@ unsafe fn foreground_snap(bars: &[HWND]) -> ForegroundSnap {
     }
     let fg = GetForegroundWindow();
     if fg.is_null() {
-        return none;
+        return with_task_view(none);
     }
     let fg_rect = window_rect(fg);
     let class = window_class(fg);
-    let Some(bar) = bars.first().copied() else { return none };
+    let Some(bar) = bars.first().copied() else { return with_task_view(none) };
     let bar_rect = window_rect(bar);
     let rc = RECT { left: bar_rect.x, top: bar_rect.y, right: bar_rect.x + bar_rect.w, bottom: bar_rect.y + bar_rect.h };
     let monitor = MonitorFromRect(&rc, 2);
     let mut info = MonitorInfo { cb_size: std::mem::size_of::<MonitorInfo>() as u32, monitor: RECT { left: 0, top: 0, right: 0, bottom: 0 }, work: RECT { left: 0, top: 0, right: 0, bottom: 0 }, flags: 0 };
     if monitor == 0 || GetMonitorInfoW(monitor, &mut info) == 0 {
-        return none;
+        return with_task_view(none);
     }
     let mon = info.monitor;
     let mon_w = mon.right - mon.left;
@@ -1123,9 +1251,25 @@ unsafe fn foreground_snap(bars: &[HWND]) -> ForegroundSnap {
     // The smoke probe is our process, but it stands in for Edge F11.
     let probe = class == "HalcyonFullscreenProbe";
     let shell = crate::host_logic::is_shell_process(&process_exe(fg_pid)) || (!probe && (fg_pid == self_pid || (bar_pid != 0 && fg_pid == bar_pid)));
+    let (open, frame_covers) = task_view_state();
     ForegroundSnap {
         hide: crate::host_logic::hide_for_fullscreen(covers, shell, &class),
-        hold_band: crate::host_logic::hold_taskbar_band(&class, fg_rect.w, fg_rect.h, mon_w, mon_h),
+        hold_band: crate::host_logic::hold_taskbar_band(&class, fg_rect.w, fg_rect.h, mon_w, mon_h) || open,
+        frame_covers,
+    }
+}
+
+fn foreground_label() -> String {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetForegroundWindow() -> HWND;
+    }
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_null() {
+        "none".into()
+    } else {
+        let class = window_class(fg);
+        if class.is_empty() { format!("{fg:?}") } else { class }
     }
 }
 

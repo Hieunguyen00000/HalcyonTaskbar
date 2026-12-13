@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use windows_sys::Win32::Foundation::{CloseHandle, BOOL, HANDLE};
 use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW};
-use windows_sys::Win32::System::Threading::{CreateEventW, CreateMutexW, ResetEvent, SetEvent, WaitForSingleObject};
+use windows_sys::Win32::System::Threading::{CreateEventW, CreateMutexW, OpenEventW, ResetEvent, SetEvent, WaitForSingleObject};
 
 const COINIT_APARTMENTTHREADED: u32 = 0x2;
 const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x00000800;
@@ -156,11 +156,29 @@ impl TapSession {
 
 impl Drop for TapSession {
     fn drop(&mut self) {
-        self.signal_restore();
+        if self.attached {
+            self.signal_restore();
+            // Let the in-Explorer worker see the restore event before the host
+            // lease mutex is closed. Closing the lease first makes the watcher
+            // log that the host left without handing the taskbar back.
+            wait_restored();
+        }
         self.stop.store(true, Ordering::SeqCst);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+    }
+}
+
+fn wait_restored() {
+    let name = wide(crate::safety::tap_events::RESTORED);
+    unsafe {
+        let handle = OpenEventW(0x00100000, 0, name.as_ptr());
+        if handle.is_null() {
+            return;
+        }
+        WaitForSingleObject(handle, 1500);
+        CloseHandle(handle);
     }
 }
 

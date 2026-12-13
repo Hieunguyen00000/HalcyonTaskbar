@@ -44,6 +44,24 @@ pub fn hold_taskbar_band(class: &str, fg_w: i32, fg_h: i32, mon_w: i32, mon_h: i
     }
 }
 
+/// A cloaked or hidden taskbar is not painted. Sitting under it leaves the
+/// strip as Task View's blur. The scene then has to be its own topmost window
+/// on that rectangle. Alt+Tab leaves the taskbar visible, so it stays tucked
+/// underneath.
+pub fn raise_scene_over_task_view(hold: bool, taskbar_visible: bool, taskbar_cloaked: bool, frame_covers: bool) -> bool {
+    // A full-screen Task View frame paints its own strip. Alt+Tab's frame does
+    // not cover the monitor, and the real taskbar stays visible, so the scene
+    // stays tucked under it.
+    hold && (frame_covers || taskbar_cloaked || !taskbar_visible)
+}
+
+/// The smoke probe is a window this process sized to the screen. It must hide
+/// the overlay even when it never becomes the foreground, and even when a
+/// shell flyout is also up.
+pub fn hide_for_covering_probe(probe_visible: bool, covers: bool) -> bool {
+    probe_visible && covers
+}
+
 /// Task View wants a short tick so a shell reorder cannot leave the scene under
 /// the blur. Every other state keeps the calm-scene delay.
 pub fn z_order_delay_ms(calm_delay: u32, hold_band: bool) -> u32 {
@@ -225,6 +243,14 @@ mod tests {
         assert!(!hold_taskbar_band("Windows.UI.Core.CoreWindow", 1920, 1080, 1920, 1080));
         assert_eq!(z_order_delay_ms(250, true), 32);
         assert_eq!(z_order_delay_ms(33, false), 33);
+        assert!(raise_scene_over_task_view(true, false, false, false));
+        assert!(raise_scene_over_task_view(true, true, true, false));
+        assert!(raise_scene_over_task_view(true, true, false, true));
+        assert!(!raise_scene_over_task_view(true, true, false, false));
+        assert!(!raise_scene_over_task_view(false, false, true, true));
+        assert!(hide_for_covering_probe(true, true));
+        assert!(!hide_for_covering_probe(true, false));
+        assert!(!hide_for_covering_probe(false, true));
     }
 
     #[test]
