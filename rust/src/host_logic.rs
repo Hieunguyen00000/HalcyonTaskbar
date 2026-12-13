@@ -14,9 +14,44 @@ pub fn needs_show(shown: bool, place_changed: bool) -> bool {
 }
 
 /// Re-assert z-order on a place change and every other tick, not only when the
-/// pixels change. The taskbar and Task View can climb above the overlay.
-pub fn needs_z_order(place_changed: bool, frame: u32) -> bool {
-    place_changed || frame % 2 == 0
+/// pixels change. While Task View is covering the screen, re-assert every tick:
+/// the shell keeps inserting its frame between the taskbar and the scene.
+pub fn needs_z_order(place_changed: bool, frame: u32, hold_band: bool) -> bool {
+    hold_band || place_changed || frame % 2 == 0
+}
+
+/// Win+Tab (and the older multitasking frame). Quick Settings and the
+/// notification center reuse the island class, but they are small corner
+/// windows, not a covering frame.
+pub fn is_task_view_class(class: &str) -> bool {
+    matches!(class, "MultitaskingViewFrame" | "XamlExplorerHostIslandWindow")
+}
+
+/// Hide only for a real full-screen app. Task View covers the monitor and must
+/// leave the scene up, even when its process is not one of the named shells.
+pub fn hide_for_fullscreen(covers: bool, shell_process: bool, class: &str) -> bool {
+    covers && !shell_process && !is_task_view_class(class)
+}
+
+/// Keep the scene in the taskbar's topmost band. A covering Task View window
+/// qualifies. A corner flyout that shares the island class (Win+A, Win+N) does
+/// not: pulling the taskbar to the top of the band would put it over that flyout.
+pub fn hold_taskbar_band(class: &str, fg_w: i32, fg_h: i32, mon_w: i32, mon_h: i32) -> bool {
+    match class {
+        "MultitaskingViewFrame" => true,
+        "XamlExplorerHostIslandWindow" => mon_w > 0 && mon_h > 0 && fg_w >= mon_w.saturating_sub(64) && fg_h >= (mon_h.saturating_mul(3)) / 4,
+        _ => false,
+    }
+}
+
+/// Task View wants a short tick so a shell reorder cannot leave the scene under
+/// the blur. Every other state keeps the calm-scene delay.
+pub fn z_order_delay_ms(calm_delay: u32, hold_band: bool) -> u32 {
+    if hold_band {
+        calm_delay.min(32)
+    } else {
+        calm_delay
+    }
 }
 
 /// A 0×0 hwnd is not a bar. A strip of 4 px or less is auto-hide (Win11 often
@@ -165,8 +200,31 @@ mod tests {
         assert!(!reuse_cached_frame(true, bucket, bucket - 1, true, false, true));
         assert!(!reuse_cached_frame(true, bucket, bucket, true, true, true));
         assert!(!reuse_cached_frame(false, bucket, bucket, true, false, true));
-        assert!(needs_z_order(false, 2));
-        assert!(!needs_z_order(false, 1));
+        assert!(needs_z_order(false, 2, false));
+        assert!(!needs_z_order(false, 1, false));
+        assert!(needs_z_order(false, 1, true));
+    }
+
+    #[test]
+    fn task_view_stays_up_and_holds_the_taskbar_band() {
+        assert!(is_task_view_class("MultitaskingViewFrame"));
+        assert!(is_task_view_class("XamlExplorerHostIslandWindow"));
+        assert!(!is_task_view_class("Chrome_WidgetWin_1"));
+        assert!(!is_task_view_class("HalcyonFullscreenProbe"));
+        // Edge F11 still hides. Task View does not, even if it is not Explorer.
+        assert!(hide_for_fullscreen(true, false, "Chrome_WidgetWin_1"));
+        assert!(!hide_for_fullscreen(true, true, "Chrome_WidgetWin_1"));
+        assert!(!hide_for_fullscreen(true, false, "MultitaskingViewFrame"));
+        assert!(!hide_for_fullscreen(true, false, "XamlExplorerHostIslandWindow"));
+        assert!(!hide_for_fullscreen(false, false, "XamlExplorerHostIslandWindow"));
+        // Win+Tab fills the screen. Win+A is the same class and a small panel.
+        assert!(hold_taskbar_band("MultitaskingViewFrame", 400, 300, 1920, 1080));
+        assert!(hold_taskbar_band("XamlExplorerHostIslandWindow", 1920, 1080, 1920, 1080));
+        assert!(hold_taskbar_band("XamlExplorerHostIslandWindow", 1920, 1032, 1920, 1080));
+        assert!(!hold_taskbar_band("XamlExplorerHostIslandWindow", 400, 640, 1920, 1080));
+        assert!(!hold_taskbar_band("Windows.UI.Core.CoreWindow", 1920, 1080, 1920, 1080));
+        assert_eq!(z_order_delay_ms(250, true), 32);
+        assert_eq!(z_order_delay_ms(33, false), 33);
     }
 
     #[test]
