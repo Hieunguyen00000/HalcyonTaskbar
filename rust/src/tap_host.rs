@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use windows_sys::Win32::Foundation::{CloseHandle, BOOL, HANDLE};
 use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW};
-use windows_sys::Win32::System::Threading::{CreateEventW, CreateMutexW, SetEvent};
+use windows_sys::Win32::System::Threading::{CreateEventW, CreateMutexW, ResetEvent, SetEvent};
 
 const COINIT_APARTMENTTHREADED: u32 = 0x2;
 const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x00000800;
@@ -40,8 +40,12 @@ impl Drop for OwnedHandle {
 
 pub struct TapSession {
     lease: OwnedHandle,
+    ready: OwnedHandle,
     restore: OwnedHandle,
     apply: OwnedHandle,
+    stop_event: OwnedHandle,
+    stopped: OwnedHandle,
+    applied: OwnedHandle,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     pub attached: bool,
@@ -49,10 +53,38 @@ pub struct TapSession {
 }
 
 impl TapSession {
+    /// No thread and no events. Used by `--smoke` so CI does not inject into Explorer.
+    pub fn detached() -> Self {
+        Self {
+            lease: OwnedHandle::new(std::ptr::null_mut()),
+            ready: OwnedHandle::new(std::ptr::null_mut()),
+            restore: OwnedHandle::new(std::ptr::null_mut()),
+            apply: OwnedHandle::new(std::ptr::null_mut()),
+            stop_event: OwnedHandle::new(std::ptr::null_mut()),
+            stopped: OwnedHandle::new(std::ptr::null_mut()),
+            applied: OwnedHandle::new(std::ptr::null_mut()),
+            stop: Arc::new(AtomicBool::new(true)),
+            thread: None,
+            attached: false,
+            status: "smoke-detached".into(),
+        }
+    }
+
     pub fn attach(explorer_pid: u32, dll_path: &str) -> Self {
+        // The DLL OpenEvent's Ready after Advise. The name must already exist
+        // or OpenEvent returns ERROR_FILE_NOT_FOUND (2). C# creates it first.
+        let ready = event(tap_events::READY);
         let lease = OwnedHandle::new(unsafe { CreateMutexW(std::ptr::null(), 1, wide(tap_events::HOST_LEASE).as_ptr()) });
         let restore = event(tap_events::RESTORE);
         let apply = event(tap_events::APPLY);
+        let stop_event = event(tap_events::STOP);
+        let stopped = event(tap_events::STOPPED);
+        let applied = event(tap_events::APPLIED);
+        crate::host_log::line(&format!(
+            "tap events ready_null={} lease_null={}",
+            ready.is_null(),
+            lease.is_null()
+        ));
         let stop = Arc::new(AtomicBool::new(false));
         let stop_thread = stop.clone();
         let dll = dll_path.to_string();
@@ -61,7 +93,7 @@ impl TapSession {
             .spawn(move || diag_thread(explorer_pid, dll, stop_thread))
             .ok();
         let attached = thread.is_some();
-        Self { lease, restore, apply, stop, thread, attached, status: "starting".into() }
+        Self { lease, ready, restore, apply, stop_event, stopped, applied, stop, thread, attached, status: "starting".into() }
     }
 
     pub fn signal_restore(&self) {
@@ -92,7 +124,12 @@ impl Drop for TapSession {
 }
 
 fn event(name: &str) -> OwnedHandle {
+    // Manual-reset, nonsignaled. If a previous run left the name, reset it
+    // the way TaskbarTapHost.CreateOrOpen + Reset does.
     let h = unsafe { CreateEventW(std::ptr::null(), 1, 0, wide(name).as_ptr()) };
+    if !h.is_null() {
+        unsafe { ResetEvent(h) };
+    }
     OwnedHandle::new(h)
 }
 

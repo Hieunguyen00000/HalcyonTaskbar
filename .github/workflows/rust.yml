@@ -90,6 +90,14 @@ jobs:
       - name: Behaviour tests
         working-directory: rust
         run: cargo test --release --locked
+      - name: Smoke the live window loop
+        working-directory: rust
+        run: |
+          .\target\release\halcyon-taskbar.exe --smoke 3
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-FileHash .\target\release\halcyon-taskbar.exe -Algorithm SHA256 | Format-List
+          $log = Join-Path $env:LOCALAPPDATA "AudioTaskbar\halcyon-taskbar.log"
+          if (Test-Path $log) { Get-Content $log -Tail 20 }
       - uses: actions/upload-artifact@v7
         with:
           name: halcyon-taskbar-windows

@@ -106,17 +106,27 @@ impl Dib {
         true
     }
 
+    /// Release GDI objects without assigning `*self`.
+    ///
+    /// `*self = Self::empty()` would drop the value currently in `self`. `Drop`
+    /// calls `destroy`, so that assignment calls `Drop` again until the stack
+    /// overflows (STATUS_STACK_OVERFLOW, thousands of identical frames).
     unsafe fn destroy(&mut self) {
-        if !self.mem.is_null() && !self.old.is_null() {
-            SelectObject(self.mem, self.old);
+        let mem = std::mem::replace(&mut self.mem, std::ptr::null_mut());
+        let bmp = std::mem::replace(&mut self.bmp, std::ptr::null_mut());
+        let old = std::mem::replace(&mut self.old, std::ptr::null_mut());
+        self.bits = std::ptr::null_mut();
+        self.w = 0;
+        self.h = 0;
+        if !mem.is_null() && !old.is_null() {
+            SelectObject(mem, old);
         }
-        if !self.bmp.is_null() {
-            DeleteObject(self.bmp);
+        if !bmp.is_null() {
+            DeleteObject(bmp);
         }
-        if !self.mem.is_null() {
-            DeleteDC(self.mem);
+        if !mem.is_null() {
+            DeleteDC(mem);
         }
-        *self = Self::empty();
     }
 }
 
@@ -134,7 +144,12 @@ struct Overlay {
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
-    let _ = args;
+    install_panic_log();
+    crate::host_log::line("startup");
+    let smoke = smoke_seconds(args);
+    if smoke.is_some() {
+        crate::host_log::line("smoke: message loop without TAP");
+    }
     let singleton = match acquire_singleton() {
         Some(h) => h,
         None => return Ok(()),
@@ -145,7 +160,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut session = ShellSession::new();
     let mut overlays: Vec<Overlay> = Vec::new();
     let mut cycler = SeasonCycler::new();
-    let result = unsafe { message_loop(&mut cfg, &mut session, &mut overlays, &mut cycler) };
+    let result = unsafe { message_loop(&mut cfg, &mut session, &mut overlays, &mut cycler, smoke) };
     unsafe { CloseHandle(singleton) };
     result
 }
@@ -165,12 +180,27 @@ fn acquire_singleton() -> Option<windows_sys::Win32::Foundation::HANDLE> {
     }
 }
 
-unsafe fn message_loop(cfg: &mut AppConfig, session: &mut ShellSession, overlays: &mut Vec<Overlay>, cycler: &mut SeasonCycler) -> Result<(), String> {
+fn smoke_seconds(args: &[String]) -> Option<u64> {
+    let i = args.iter().position(|a| a == "--smoke")?;
+    args.get(i + 1).and_then(|s| s.parse().ok()).or(Some(3))
+}
+
+unsafe fn message_loop(cfg: &mut AppConfig, session: &mut ShellSession, overlays: &mut Vec<Overlay>, cycler: &mut SeasonCycler, smoke: Option<u64>) -> Result<(), String> {
     let class_host = wide("HalcyonRustHost");
     let class_overlay = wide("HalcyonRustOverlay");
     let instance = GetModuleHandleW(std::ptr::null());
     register(&class_host, instance, Some(host_proc))?;
-    register(&class_overlay, instance, Some(host_proc))?;
+    register(&class_overlay, instance, Some(overlay_proc))?;
+    // The crashing path is Dib::ensure. Exercise it even when no taskbar exists.
+    {
+        let mut probe = Dib::empty();
+        if probe.ensure(32, 16) {
+            crate::host_log::line("dib: 32x16 created");
+        } else {
+            crate::host_log::line("dib: create failed");
+            return Err("dib create failed".into());
+        }
+    }
     let host = CreateWindowExW(
         WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         class_host.as_ptr(),
@@ -186,8 +216,10 @@ unsafe fn message_loop(cfg: &mut AppConfig, session: &mut ShellSession, overlays
         std::ptr::null(),
     );
     if host.is_null() {
+        crate::host_log::line("host window failed");
         return Err("host window failed".into());
     }
+    crate::host_log::line("host window created");
     if let Some(hk) = crate::hotkey::try_parse(&cfg.hotkey) {
         RegisterHotKey(host, 1, hk.modifiers, hk.vk);
     }
@@ -197,7 +229,16 @@ unsafe fn message_loop(cfg: &mut AppConfig, session: &mut ShellSession, overlays
     if !primary.is_null() {
         windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(primary, &mut pid);
     }
-    let tap = TapSession::attach(pid, &tap_dll_path());
+    let tap = if smoke.is_some() {
+        crate::host_log::line("smoke: skipping TAP attach");
+        TapSession::detached()
+    } else {
+        let path = tap_dll_path();
+        crate::host_log::line(&format!("tap attach pid={pid} dll={path}"));
+        let tap = TapSession::attach(pid, &path);
+        crate::host_log::line(&format!("tap {}", tap.status));
+        tap
+    };
     if tap.attached {
         session.note_attached(pid);
     } else {
@@ -207,8 +248,13 @@ unsafe fn message_loop(cfg: &mut AppConfig, session: &mut ShellSession, overlays
     let mut audio: Option<AudioIo> = None;
     let mut layouts: std::collections::HashMap<u64, crate::layout::LayoutSnapshot> = std::collections::HashMap::new();
     let started = unix_now();
+    let smoke_deadline = smoke.map(|secs| started + secs as f64);
     let mut msg = MSG { hwnd: std::ptr::null_mut(), message: 0, wParam: 0, lParam: 0, time: 0, pt: POINT { x: 0, y: 0 } };
     while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+        if smoke_deadline.is_some_and(|deadline| unix_now() >= deadline) {
+            crate::host_log::line("smoke: deadline, quitting");
+            PostQuitMessage(0);
+        }
         if msg.message == WM_HOTKEY {
             match session.toggle_hotkey() {
                 HotkeyEffect::HiddenRestore => tap.signal_restore(),
@@ -251,6 +297,7 @@ unsafe fn message_loop(cfg: &mut AppConfig, session: &mut ShellSession, overlays
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    crate::host_log::line("message loop ended");
     session.exit();
     tap.signal_restore();
     drop(tray);
@@ -319,6 +366,37 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
         return 0;
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+/// Overlay windows share no quit. Destroying one monitor must not re-enter the
+/// host proc or post quit, and must not run Drop on the window itself.
+unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+fn install_panic_log() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        crate::host_log::line(&format!("panic: {info}"));
+        previous(info);
+    }));
+}
+
+#[cfg(test)]
+mod dib_tests {
+    use super::Dib;
+
+    #[test]
+    fn ensure_and_drop_do_not_recurse() {
+        unsafe {
+            let mut dib = Dib::empty();
+            dib.destroy();
+            assert!(dib.ensure(64, 32), "CreateDIBSection");
+            assert!(dib.ensure(64, 32));
+            assert!(dib.ensure(80, 32));
+            dib.destroy();
+        }
+    }
 }
 
 fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, cycler: &mut SeasonCycler, instance: windows_sys::Win32::Foundation::HINSTANCE, overlay_class: *const u16, started: f64, layouts: &mut std::collections::HashMap<u64, crate::layout::LayoutSnapshot>) -> u32 {
