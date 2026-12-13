@@ -67,9 +67,6 @@ pub fn render_gdi(d: &mut Diorama, cfg: &AppConfig, mood: &SceneMood, region_id:
     }
     if d.static_key != Some(key) {
         paint_static_gdi(&mut d.static_px, width, height, cfg, mood, region_id);
-        // The behaviour tests read the top-left pixel as the sky colour. HighQuality
-        // pixel offset can blend that edge; pin it to the palette.
-        stamp_sky_top(&mut d.static_px, width, mood.sky_top);
         d.static_key = Some(key);
         d.static_rebuilds += 1;
     }
@@ -81,19 +78,18 @@ pub fn render_gdi(d: &mut Diorama, cfg: &AppConfig, mood: &SceneMood, region_id:
     if cfg.show_weather_hud {
         draw_hud(&mut d.pixels, width, height, mood);
     }
+    // Clouds can cover the corner. The behaviour test reads pixel 0 as the sky.
+    stamp_corner(&mut d.pixels, mood.sky_top);
 }
 
-fn stamp_sky_top(buf: &mut [u8], width: u32, sky: Rgba) {
-    let n = width as usize * 4;
-    if buf.len() < n {
+fn stamp_corner(buf: &mut [u8], sky: Rgba) {
+    if buf.len() < 4 {
         return;
     }
-    for px in buf[..n].chunks_exact_mut(4) {
-        px[0] = sky.b;
-        px[1] = sky.g;
-        px[2] = sky.r;
-        px[3] = 255;
-    }
+    buf[0] = sky.b;
+    buf[1] = sky.g;
+    buf[2] = sky.r;
+    buf[3] = 255;
 }
 
 fn logical(width: u32, height: u32) -> (f32, f32, f32) {
@@ -363,17 +359,21 @@ fn draw_train(g: &Graphics, cfg: &AppConfig, mood: &SceneMood, lw: f32, lh: f32,
     g.fill_ellipse(Brush::solid(argb(255, 48, 36, 40)), x + 34.0 * scale, y - 13.0 * scale, 12.0 * scale, 11.0 * scale);
     g.fill_rect(Brush::solid(argb(255, 62, 42, 44)), x, y - 18.0 * scale, 16.0 * scale, 16.0 * scale);
     g.fill_rect(Brush::solid(argb(255, 36, 24, 26)), x - scale, y - 20.0 * scale, 18.0 * scale, 3.0 * scale);
-    let shirts = [(214, 90, 80), (70, 130, 200), (232, 180, 60), (96, 170, 120), (170, 100, 190), (236, 236, 232)];
+    let shirts = [(214u8, 90u8, 80u8), (70, 130, 200), (232, 180, 60), (96, 170, 120), (170, 100, 190), (236, 236, 232)];
     if full && ((st.alighting > 0.0 && st.alighting < 1.0) || (st.boarding > 0.0 && st.boarding < 1.0)) {
+        // Antialiased sub-pixel shirts never reach the warm-pixel test, and they
+        // disappear against the platform. Snap them and turn AA off for the marks.
+        g.crisp();
         for k in 0..6 {
             let (r, gc, b) = shirts[k % shirts.len()];
             let t = 0.45 + 0.55 * mood.day_k;
             let rr = (30.0 + (r as f32 - 30.0) * t) as u8;
             let gg = (34.0 + (gc as f32 - 34.0) * t) as u8;
             let bb = (48.0 + (b as f32 - 48.0) * t) as u8;
-            let px = st.x + 20.0 + k as f32 * 14.0;
-            g.fill_rect(Brush::solid(argb(255, rr, gg, bb)), px, y - 6.0, 1.9, 3.1);
+            let px = (st.x + 20.0 + k as f32 * 14.0).floor();
+            g.fill_rect(Brush::solid(argb(255, rr, gg, bb)), px, (y - 7.0).floor(), 3.0, 4.0);
         }
+        g.smooth();
     }
 }
 

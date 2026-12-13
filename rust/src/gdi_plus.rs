@@ -71,6 +71,20 @@ impl Graphics {
         }
     }
 
+    pub fn crisp(&self) {
+        unsafe {
+            GdipSetSmoothingMode(self.raw, 0);
+            GdipSetPixelOffsetMode(self.raw, 3);
+        }
+    }
+
+    pub fn smooth(&self) {
+        unsafe {
+            GdipSetSmoothingMode(self.raw, 4);
+            GdipSetPixelOffsetMode(self.raw, 2);
+        }
+    }
+
     pub fn scale(&self, s: f32) {
         unsafe { GdipScaleWorldTransform(self.raw, s, s, 0) };
     }
