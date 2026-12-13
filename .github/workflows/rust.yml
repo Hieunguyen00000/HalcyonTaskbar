@@ -94,16 +94,19 @@ jobs:
         working-directory: rust
         shell: pwsh
         run: |
-          & .\target\release\halcyon-taskbar.exe --smoke 3
-          if ($LASTEXITCODE -ne 0) { throw "smoke exited $LASTEXITCODE" }
+          # The host is a Windows-subsystem binary. Start-Process -Wait is what
+          # actually blocks until it exits and reports its code.
+          $proc = Start-Process -FilePath .\target\release\halcyon-taskbar.exe -ArgumentList '--smoke','3' -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "smoke exited $($proc.ExitCode)" }
           $log = Join-Path $env:LOCALAPPDATA "AudioTaskbar\halcyon-taskbar.log"
           if (-not (Test-Path $log)) { throw "smoke wrote no log" }
           $tail = Get-Content $log -Tail 40
           $tail | Write-Host
-          if ($tail -notcontains "smoke: fullscreen probe hid the overlay" -and ($tail -join "`n") -notmatch "fullscreen probe hid the overlay") {
+          $text = $tail -join "`n"
+          if ($text -notmatch "fullscreen probe hid the overlay") {
             throw "smoke log never recorded that the fullscreen probe hid the overlay"
           }
-          if (($tail -join "`n") -match "fullscreen probe did not hide the overlay") {
+          if ($text -match "fullscreen probe did not hide the overlay") {
             throw "smoke log says the fullscreen probe left the overlay visible"
           }
           Get-FileHash .\target\release\halcyon-taskbar.exe -Algorithm SHA256 | Format-List
