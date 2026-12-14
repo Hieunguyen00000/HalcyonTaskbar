@@ -263,7 +263,16 @@ fn paint_far_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood:
     g.scale(scale);
     let ground = lh * 0.72;
     let mut shown = mood.clone();
-    let (sun_force, moon_force) = celestial_handoff(motion, &mut shown, time, live_glow);
+    let (sun_force, mut moon_force) = celestial_handoff(motion, &mut shown, time, live_glow);
+    // The seed frame leaves the moon on its geometric arc so the stills stay
+    // put. Live cycle mode fades a visible moon in before the sun has left.
+    if live_glow && moon_force.is_none() {
+        let (pos, moon_a) = crate::scene::cycle_dusk_moon(shown.sun_t, shown.moon_t);
+        if moon_a > 0.02 {
+            shown.moon_t = pos;
+            moon_force = Some(moon_a);
+        }
+    }
     draw_celestial(&g, &shown, lw, ground, sun_force, moon_force);
     if mood.stars_k > 0.01 && (cfg.show_weather_effects || cfg.show_ambient_details) {
         draw_stars(&g, mood, lw, lh, time, live_glow);
@@ -289,7 +298,7 @@ fn paint_far_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood:
         } else {
             crate::scene::cycle_moon_slot(shown.sun_t, shown.moon_t)
         };
-        if moon_draw > 0.02 && moon_draw < 0.98 && (mood.day_k < 0.5 || sunset_boost > 0.2) {
+        if moon_draw > 0.02 && moon_draw < 0.98 && (moon_force.is_some() || mood.day_k < 0.5 || sunset_boost > 0.2) {
             let mr = 48.0 * 0.115;
             let (mx, my, _) = arc(moon_draw, mr, lw, ground);
             g.fill_ellipse(Brush::solid(argb(28, 186, 204, 245)), mx - mr * 2.4, my - mr * 2.4, mr * 4.8, mr * 4.8);

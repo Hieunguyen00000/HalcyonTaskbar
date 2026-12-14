@@ -155,6 +155,31 @@ pub fn cycle_moon_slot(sun_t: f32, moon_t: f32) -> (f32, f32) {
     (pos, set)
 }
 
+/// How bright the sun disc is. It is full through the afternoon and gone just
+/// past the right horizon (`sun_t` 1.02, about 18.8 h).
+pub fn sun_disc_alpha(sun_t: f32) -> f32 {
+    smoothstep(-0.02, 0.05, sun_t) * (1.0 - smoothstep(0.95, 1.02, sun_t))
+}
+
+/// Cycle-mode moon during sunset. The geometric moon sits on the horizon
+/// (`t` near 0) until well after the sun has left, so a taskbar never shows
+/// it and the crescent then pops in fully lit. This holds the moon at the
+/// first point that clears the skyline and fades that copy in across the
+/// sun's last stretch of arc, which is about three seconds of a one-minute day.
+pub fn cycle_dusk_moon(sun_t: f32, moon_t: f32) -> (f32, f32) {
+    let rise = smoothstep(0.88, 1.02, sun_t);
+    let holding = moon_t < 0.10 && rise > 0.02;
+    let pos = if holding { 0.10 } else { moon_t };
+    if pos <= -0.02 || pos >= 1.02 {
+        return (pos, 0.0);
+    }
+    if holding {
+        return (pos, rise);
+    }
+    let geom = smoothstep(-0.02, 0.08, pos) * (1.0 - smoothstep(0.94, 1.02, pos));
+    (pos, geom.max(rise))
+}
+
 pub fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -880,6 +905,41 @@ mod fade_tests {
         assert!(set > 0.4, "visible before the sun is gone, {set}");
         let (pos, _) = cycle_moon_slot(1.1, 0.2);
         assert!((pos - 0.2).abs() < 0.001, "once risen it follows the arc, {pos}");
+    }
+
+    #[test]
+    fn a_one_minute_cycle_overlaps_the_sun_and_the_moon_at_dusk() {
+        // One sample every 0.01 h is 0.025 s of a 60 s day.
+        let mut both = 0;
+        let mut prev_pos = None;
+        for i in 0..=2400 {
+            let hour = i as f32 * 0.01;
+            let sun_t = sun_arc_t(hour);
+            let moon_t = moon_arc_t(hour);
+            let sun_a = sun_disc_alpha(sun_t);
+            let (pos, moon_a) = cycle_dusk_moon(sun_t, moon_t);
+            if (12.0..23.0).contains(&hour) {
+                assert!(
+                    sun_a > 0.05 || moon_a > 0.05,
+                    "empty sky at hour {hour:.2}: sun {sun_a:.3} moon {moon_a:.3}"
+                );
+            }
+            if (16.0..21.0).contains(&hour) && sun_a > 0.15 && moon_a > 0.15 {
+                both += 1;
+            }
+            if (16.0..23.0).contains(&hour) && moon_a > 0.1 {
+                if let Some(prev) = prev_pos {
+                    assert!(pos + 0.0001 >= prev, "moon jumped backward at {hour:.2}: {prev} -> {pos}");
+                    assert!(pos - prev < 0.03, "moon jumped forward at {hour:.2}: {prev} -> {pos}");
+                }
+                prev_pos = Some(pos);
+            }
+        }
+        let secs = both as f64 * 0.01 / 24.0 * 60.0;
+        assert!(
+            (2.5..=6.0).contains(&secs),
+            "dusk overlap should be about 3 s of a one-minute day, got {secs:.2} s"
+        );
     }
 
     #[test]
