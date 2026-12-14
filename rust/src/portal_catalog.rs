@@ -99,7 +99,9 @@ pub fn section_key(id: &str) -> &'static str {
 /// Client height of the settings window. Tall enough for `content`, at least
 /// 560 when the work area allows it, and never taller than the work area.
 pub fn portal_client_height(content: i32, work_client: i32) -> i32 {
-    let limit = work_client.max(1);
+    // Leave about 60 px so a 1020 px work area opens near 960, and the
+    // window cannot extend under the taskbar.
+    let limit = (work_client - 60).max(1);
     let floor = 560.min(limit);
     content.clamp(floor, limit)
 }
@@ -619,10 +621,10 @@ fn assert_short_floats(pretty: &str) {
 
     #[test]
     fn the_portal_opens_tall_enough_for_the_footer_and_not_past_the_work_area() {
-        assert_eq!(portal_client_height(1020, 980), 980);
-        assert_eq!(portal_client_height(1020, 1200), 1020);
-        assert_eq!(portal_client_height(400, 1200), 560);
-        assert_eq!(portal_client_height(900, 400), 400);
+        assert_eq!(portal_client_height(1100, 1020), 960);
+        assert_eq!(portal_client_height(800, 1020), 800);
+        assert_eq!(portal_client_height(400, 1020), 560);
+        assert_eq!(portal_client_height(900, 400), 340);
     }
 
     #[test]

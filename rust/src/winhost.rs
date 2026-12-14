@@ -1021,6 +1021,9 @@ unsafe fn on_tray(ctx: &mut HostCtx<'_>, lparam: LPARAM) {
 }
 
 unsafe fn on_timer(ctx: &mut HostCtx<'_>) {
+    if crate::portal_win::take_deferred_trim() {
+        crate::portal_win::release_working_set();
+    }
     let started = unix_now();
     ctx.tap.poll_signals();
     if !tray_win::MENU_OPEN.load(Ordering::SeqCst) {
@@ -1260,10 +1263,15 @@ fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, c
         let bounds_changed = layouts.get(&id).map(|p| bounds_shifted(p.bounds, rect)).unwrap_or(true);
         // UIA FindAll walks Explorer. The C# probe does this about every 400 ms,
         // on a background thread, not on every paint.
-        if pace::probe_due(now_ms, slot.last_probe_ms, bounds_changed) {
-            let previous = layouts.get(&id);
-            let snap = crate::uia_win::probe(hwnd, previous);
+        if let Some(snap) = take_probe(hwnd) {
             layouts.insert(id, snap);
+        }
+        // The icon walk takes 60–100 ms. Running it on this thread made one
+        // frame a second exceed 50 ms (slow50 ≈ 60). The paint only collects
+        // a result the background thread already finished.
+        if pace::probe_due(now_ms, slot.last_probe_ms, bounds_changed) {
+            let previous = layouts.get(&id).cloned();
+            kick_probe(hwnd, previous);
             slot.last_probe_ms = Some(now_ms);
         }
         let mut cutouts = std::mem::take(&mut slot.cutouts);
@@ -1864,6 +1872,41 @@ fn pace_slot() -> std::sync::MutexGuard<'static, Pace> {
     use std::sync::Mutex;
     static PACE: Mutex<Pace> = Mutex::new(Pace { last: 0.0, origin: 0.0, gaps: Vec::new(), render: Vec::new() });
     PACE.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn probe_slot() -> std::sync::MutexGuard<'static, ProbeSlot> {
+    use std::sync::Mutex;
+    static SLOT: Mutex<ProbeSlot> = Mutex::new(ProbeSlot { inflight: Vec::new(), ready: Vec::new() });
+    SLOT.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+struct ProbeSlot {
+    inflight: Vec<isize>,
+    ready: Vec<(isize, crate::layout::LayoutSnapshot)>,
+}
+
+fn kick_probe(hwnd: windows_sys::Win32::Foundation::HWND, previous: Option<crate::layout::LayoutSnapshot>) {
+    let key = hwnd as isize;
+    {
+        let mut slot = probe_slot();
+        if slot.inflight.contains(&key) {
+            return;
+        }
+        slot.inflight.push(key);
+    }
+    std::thread::spawn(move || {
+        let snap = unsafe { crate::uia_win::probe(key as windows_sys::Win32::Foundation::HWND, previous.as_ref()) };
+        let mut slot = probe_slot();
+        slot.inflight.retain(|h| *h != key);
+        slot.ready.push((key, snap));
+    });
+}
+
+fn take_probe(hwnd: windows_sys::Win32::Foundation::HWND) -> Option<crate::layout::LayoutSnapshot> {
+    let key = hwnd as isize;
+    let mut slot = probe_slot();
+    let index = slot.ready.iter().position(|(h, _)| *h == key)?;
+    Some(slot.ready.remove(index).1)
 }
 
 fn bounds_shifted(previous: crate::layout::Rect, next: crate::layout::Rect) -> bool {

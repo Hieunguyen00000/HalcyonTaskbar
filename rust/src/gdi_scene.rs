@@ -184,15 +184,46 @@ fn paint_built_gdi(buf: &mut [u8], width: u32, height: u32, mood: &SceneMood, re
     }
 }
 
-fn follow_body(slot: &mut Option<f32>, target: f32, live: bool, dt: f32) -> f32 {
-    if !live {
-        *slot = Some(target);
-        return target;
+fn celestial_handoff(motion: &mut WeatherMotion, mood: &mut SceneMood, time: f64, live: bool) -> (Option<f32>, Option<f32>) {
+    let prev_day = motion.prev_day.unwrap_or(mood.day_k);
+    if live && motion.handoff_start.is_none() {
+        let to_night = prev_day > 0.65 && mood.day_k < 0.5;
+        let to_day = prev_day < 0.35 && mood.day_k > 0.5;
+        if to_night || to_day {
+            motion.handoff_start = Some(time);
+            motion.handoff_night = to_night;
+            motion.handoff_from = if to_night {
+                motion.sun_shown.unwrap_or(mood.sun_t).clamp(0.08, 0.92)
+            } else {
+                motion.moon_shown.unwrap_or(mood.moon_t).clamp(0.08, 0.92)
+            };
+        }
     }
-    let prev = slot.unwrap_or(target);
-    let next = transit::follow_arc(prev, target, dt);
-    *slot = Some(next);
-    next
+    motion.prev_day = Some(mood.day_k);
+    let Some(start) = motion.handoff_start else {
+        motion.sun_shown = Some(mood.sun_t);
+        motion.moon_shown = Some(mood.moon_t);
+        return (None, None);
+    };
+    let e = ((time - start) / 3.0).clamp(0.0, 1.0) as f32;
+    let s = e * e * (3.0 - 2.0 * e);
+    let (sun_a, moon_a) = if motion.handoff_night {
+        let dest = mood.moon_t.clamp(0.15, 0.9);
+        mood.sun_t = motion.handoff_from + (1.0 - motion.handoff_from) * s;
+        mood.moon_t = 0.08 + (dest - 0.08) * s;
+        (1.0 - s, 0.3 + 0.7 * s)
+    } else {
+        let dest = mood.sun_t.clamp(0.15, 0.9);
+        mood.moon_t = motion.handoff_from + (1.0 - motion.handoff_from) * s;
+        mood.sun_t = 0.08 + (dest - 0.08) * s;
+        (0.3 + 0.7 * s, 1.0 - s)
+    };
+    motion.sun_shown = Some(mood.sun_t);
+    motion.moon_shown = Some(mood.moon_t);
+    if e >= 1.0 {
+        motion.handoff_start = None;
+    }
+    (Some(sun_a), Some(moon_a))
 }
 
 fn span_fingerprint(spans: &[(f32, f32)]) -> u64 {
@@ -212,11 +243,8 @@ fn paint_far_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood:
     g.scale(scale);
     let ground = lh * 0.72;
     let mut shown = mood.clone();
-    let dt = motion.body_time.map(|t| (time - t) as f32).unwrap_or(0.0);
-    shown.sun_t = follow_body(&mut motion.sun_shown, mood.sun_t, live_glow, dt);
-    shown.moon_t = follow_body(&mut motion.moon_shown, mood.moon_t, live_glow, dt);
-    motion.body_time = Some(time);
-    draw_celestial(&g, &shown, lw, ground);
+    let (sun_force, moon_force) = celestial_handoff(motion, &mut shown, time, live_glow);
+    draw_celestial(&g, &shown, lw, ground, sun_force, moon_force);
     if mood.stars_k > 0.01 && (cfg.show_weather_effects || cfg.show_ambient_details) {
         draw_stars(&g, mood, lw, lh, time, live_glow);
     }
@@ -653,14 +681,14 @@ fn weather_veil(mood: &SceneMood) -> f32 {
     (1.0 - mood.cloudiness * 0.6 - if mood.is_rainy { 0.25 } else { 0.0 } - if mood.is_snow { 0.2 } else { 0.0 } - if mood.is_storm { 0.25 } else { 0.0 }).clamp(0.12, 1.0)
 }
 
-fn draw_celestial(g: &Graphics, mood: &SceneMood, lw: f32, ground: f32) {
+fn draw_celestial(g: &Graphics, mood: &SceneMood, lw: f32, ground: f32, sun_force: Option<f32>, moon_force: Option<f32>) {
     if mood.sun_t > -0.02 && mood.sun_t < 1.02 {
         let r0 = 48.0 * 0.13;
         let e0 = elev_of(mood.sun_t);
         let rad = r0 * (1.0 + 0.25 * (1.0 - e0));
         let (cx, cy, elev) = arc(mood.sun_t, rad, lw, ground);
         let edge = smooth(-0.02, 0.05, mood.sun_t) * (1.0 - smooth(0.95, 1.02, mood.sun_t));
-        let k = edge * weather_veil(mood);
+        let k = sun_force.unwrap_or(edge) * weather_veil(mood);
         if k > 0.01 {
             let hi = smooth(0.05, 0.6, elev);
             let core = mix_rgb(argb(255, 255, 148, 64), argb(255, 255, 246, 216), hi);
@@ -694,7 +722,7 @@ fn draw_celestial(g: &Graphics, mood: &SceneMood, lw: f32, ground: f32) {
         let mr = 48.0 * 0.115;
         let (mx, my, elev) = arc(mood.moon_t, mr, lw, ground);
         let edge = smooth(-0.02, 0.06, mood.moon_t) * (1.0 - smooth(0.94, 1.02, mood.moon_t));
-        let k = edge * (1.0 - 0.85 * mood.day_k) * weather_veil(mood);
+        let k = moon_force.unwrap_or(edge * (1.0 - 0.85 * mood.day_k)) * weather_veil(mood);
         if k > 0.01 {
             let halo = Path::new();
             halo.ellipse(mx - mr * 3.2, my - mr * 3.2, mr * 6.4, mr * 6.4);
@@ -861,6 +889,10 @@ pub struct WeatherMotion {
     sun_shown: Option<f32>,
     moon_shown: Option<f32>,
     body_time: Option<f64>,
+    prev_day: Option<f32>,
+    handoff_start: Option<f64>,
+    handoff_from: f32,
+    handoff_night: bool,
 }
 
 impl WeatherMotion {
@@ -882,6 +914,10 @@ impl WeatherMotion {
             sun_shown: None,
             moon_shown: None,
             body_time: None,
+            prev_day: None,
+            handoff_start: None,
+            handoff_from: 0.5,
+            handoff_night: false,
         }
     }
 

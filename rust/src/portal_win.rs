@@ -464,7 +464,7 @@ pub unsafe fn filter_dialog(msg: &MSG) -> bool {
 unsafe fn create_child(parent: HWND, instance: windows_sys::Win32::Foundation::HINSTANCE, font: windows_sys::Win32::Graphics::Gdi::HGDIOBJ, id: u16, spec: &Spec, cfg: &AppConfig) -> HWND {
     let name = portal_catalog::accessible_name(spec);
     let (class, style, text) = match spec.kind {
-        Kind::Combo => ("COMBOBOX", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | CBS_HASSTRINGS | 0x0010 | WS_VSCROLL_STYLE, String::new()),
+        Kind::Combo => ("COMBOBOX", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL_STYLE, String::new()),
         Kind::Check => ("BUTTON", check_button_style(), portal_catalog::button_caption(&name)),
         Kind::Button => ("BUTTON", WS_CHILD | WS_VISIBLE | WS_TABSTOP | 0x000B, portal_catalog::button_caption(&name)),
         Kind::Slider => ("msctls_trackbar32", WS_CHILD | WS_VISIBLE | WS_TABSTOP, String::new()),
@@ -495,8 +495,7 @@ unsafe fn create_child(parent: HWND, instance: windows_sys::Win32::Foundation::H
     match spec.kind {
         Kind::Combo => {
             fill_combo(hwnd, spec.id, cfg);
-            let _ = SendMessageW(hwnd, 0x0153, usize::MAX, 24);
-            let _ = SendMessageW(hwnd, 0x0153, 0, 24);
+            hide_combo_button(hwnd);
         }
         Kind::Check => {
             let on = if spec.id == "autostart" { autostart_enabled() } else { portal_catalog::checked(cfg, spec.id) };
@@ -672,12 +671,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             }
             let hdr = &*(lparam as *const NmHdr);
             if hdr.code == -12 {
-                // A dialog procedure's return value is only "handled". The
-                // custom-draw code has to go in DWLP_MSGRESULT or the trackbar
-                // keeps the gray default, and a later full redraw skips it.
-                let result = custom_track(lparam);
-                SetWindowLongPtrW(hwnd, 0, result);
-                return 1;
+                // Do not return CDRF_SKIPDEFAULT. The trackbar is painted from
+                // its own WM_PAINT. Skipping the default here with a missed
+                // message result leaves a blank row.
+                return 0;
             }
             if hdr.code == -521 {
                 let hover = HOVER.load(Ordering::Relaxed) as HWND;
@@ -1079,7 +1076,7 @@ fn publish(cfg: &AppConfig) {
 unsafe fn place(state: &mut PortalState, hwnd: HWND) {
     let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     GetClientRect(hwnd, &mut client);
-    let view = (client.bottom - client.top).max(1);
+    let view = content_view(client.bottom - client.top);
     let dpi = GetDpiForWindow(hwnd).max(96);
     let font_px = ((13 * dpi) / 96).max(12) as i32;
     let labels: Vec<String> = state
@@ -1161,9 +1158,7 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
         }
         if matches!(spec.id, "save" | "close" | "exit") {
             if !footer_placed {
-                place_footer(state, y, width);
-                y += 44;
-                content_bottom = y + state.scroll;
+                place_footer(state, client.bottom - 46, width);
                 footer_placed = true;
             }
             continue;
@@ -1201,6 +1196,9 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
         y += 42;
         content_bottom = y + state.scroll;
     }
+    if !footer_placed {
+        place_footer(state, client.bottom - 46, width);
+    }
     state.content = content_bottom + 16;
     state.applied_scroll = state.scroll;
     state.scroll_queued = false;
@@ -1219,7 +1217,7 @@ unsafe fn scroll_by(state: &mut PortalState, hwnd: HWND, dy: i32) {
     }
     let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     GetClientRect(hwnd, &mut client);
-    let max_scroll = (state.content - (client.bottom - client.top)).max(0);
+    let max_scroll = (state.content - content_view(client.bottom - client.top)).max(0);
     let next = (state.scroll + dy).clamp(0, max_scroll);
     if next == state.scroll {
         return;
@@ -1231,6 +1229,12 @@ unsafe fn scroll_by(state: &mut PortalState, hwnd: HWND, dy: i32) {
         state.scroll_queued = true;
         let _ = PostMessageW(hwnd, WM_APP_SCROLL, 0, 0);
     }
+}
+
+const FOOTER_BAND: i32 = 52;
+
+fn content_view(client_h: i32) -> i32 {
+    (client_h - FOOTER_BAND).max(1)
 }
 
 fn ease_scroll_step(gap: i32) -> i32 {
@@ -1252,7 +1256,11 @@ unsafe fn flush_scroll(state: &mut PortalState, hwnd: HWND) {
     }
     // One move per flush. A long wheel burst eases over a few of these instead
     // of jumping, and still never lays the rows out again.
-    let _ = ScrollWindowEx(hwnd, 0, -step, std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), 0x0001 | 0x0002 | 0x0004);
+    let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    GetClientRect(hwnd, &mut client);
+    let band = RECT { left: 0, top: 0, right: client.right, bottom: (client.bottom - FOOTER_BAND).max(0) };
+    let _ = ScrollWindowEx(hwnd, 0, -step, &band, &band, std::ptr::null_mut(), std::ptr::null_mut(), 0x0001 | 0x0002 | 0x0004);
+    redraw_portal(hwnd);
     state.applied_scroll += step;
     if state.applied_scroll != state.scroll {
         state.scroll_queued = true;
@@ -1505,7 +1513,7 @@ fn work_size(hwnd: HWND) -> (i32, i32) {
 }
 
 unsafe fn fit_portal(hwnd: HWND) {
-    let content = state_of(hwnd).map(|s| s.content).unwrap_or(780);
+    let content = state_of(hwnd).map(|s| s.content + 52).unwrap_or(780);
     let work = work_rect(hwnd);
     let work_w = work.right - work.left;
     let work_h = work.bottom - work.top;
@@ -1807,35 +1815,6 @@ unsafe fn draw_combo_row(state: &PortalState, hwnd: HWND, hdc: HDC, mut rc: RECT
     }
 }
 
-unsafe fn custom_track(lparam: LPARAM) -> LRESULT {
-    #[repr(C)]
-    struct NmHdr {
-        hwnd: HWND,
-        id: usize,
-        code: i32,
-    }
-    #[repr(C)]
-    struct Custom {
-        hdr: NmHdr,
-        stage: u32,
-        hdc: HDC,
-        rc: RECT,
-        item: usize,
-        state: u32,
-        param: isize,
-    }
-    if lparam == 0 {
-        return 4;
-    }
-    let draw = &*(lparam as *const Custom);
-    // CDDS_PREPAINT. Draw the whole control here and skip the gray default.
-    // Item codes are not used: a wrong x64 offset was skipping the thumb.
-    if draw.stage == 1 {
-        draw_slider(draw.hdr.hwnd, draw.hdc);
-    }
-    4
-}
-
 unsafe fn draw_slider(hwnd: HWND, hdc: HDC) {
     #[link(name = "user32")]
     extern "system" {
@@ -1943,6 +1922,30 @@ unsafe fn paint_header(hwnd: HWND, hdc: HDC) {
     let label = wide(&format!("v{}", crate::VERSION));
     let mut text = pill;
     let _ = DrawTextW(hdc, label.as_ptr(), (label.len() - 1) as i32, &mut text, 0x0025);
+}
+
+fn window_class_is(hwnd: HWND, name: &str) -> bool {
+    let mut raw = [0u16; 64];
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetClassNameW(hwnd: HWND, buf: *mut u16, max: i32) -> i32;
+    }
+    let n = unsafe { GetClassNameW(hwnd, raw.as_mut_ptr(), raw.len() as i32) };
+    n > 0 && String::from_utf16_lossy(&raw[..n as usize]).eq_ignore_ascii_case(name)
+}
+
+unsafe fn hide_combo_button(combo: HWND) {
+    unsafe extern "system" fn each(child: HWND, _param: isize) -> i32 {
+        if window_class_is(child, "Button") {
+            ShowWindow(child, 0);
+        }
+        1
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumChildWindows(parent: HWND, proc: unsafe extern "system" fn(HWND, isize) -> i32, param: isize) -> i32;
+    }
+    EnumChildWindows(combo, each, 0);
 }
 
 unsafe fn paint_closed_field(hwnd: HWND) {
@@ -2059,7 +2062,7 @@ unsafe fn park_control(hwnd: HWND) {
 unsafe fn scroll_edge(state: &mut PortalState, hwnd: HWND, top: bool) {
     let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     GetClientRect(hwnd, &mut client);
-    let max_scroll = (state.content - (client.bottom - client.top)).max(0);
+    let max_scroll = (state.content - content_view(client.bottom - client.top)).max(0);
     state.scroll = if top { 0 } else { max_scroll };
     state.scroll_queued = false;
     place(state, hwnd);
@@ -2071,9 +2074,20 @@ unsafe fn close_portal(hwnd: HWND) {
     // The portal's pages are free, but they stay in the working set until the
     // process asks Windows to take them back. One trim, after the fade.
     release_working_set();
+    request_deferred_trim();
 }
 
-unsafe fn release_working_set() {
+static DEFERRED_TRIM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn request_deferred_trim() {
+    DEFERRED_TRIM.store(true, Ordering::Relaxed);
+}
+
+pub(crate) fn take_deferred_trim() -> bool {
+    DEFERRED_TRIM.swap(false, Ordering::Relaxed)
+}
+
+pub(crate) unsafe fn release_working_set() {
     #[link(name = "kernel32")]
     extern "system" {
         fn GetCurrentProcess() -> isize;
@@ -2425,7 +2439,7 @@ unsafe fn jump_section(state: &mut PortalState, hwnd: HWND, index: usize) {
     let rel = child.top - parent.top;
     let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     GetClientRect(hwnd, &mut client);
-    let max_scroll = (state.content - (client.bottom - client.top)).max(0);
+    let max_scroll = (state.content - content_view(client.bottom - client.top)).max(0);
     state.scroll = (state.scroll + rel - 12).clamp(0, max_scroll);
     place(state, hwnd);
     crate::host_log::line(&format!("portal: jump section {key}"));
@@ -2524,7 +2538,19 @@ unsafe extern "system" fn child_accessible(hwnd: HWND, msg: u32, wparam: WPARAM,
         return DefSubclassProc(hwnd, msg, wparam, lparam);
     }
     if msg == 0x000F {
-        if (GetWindowLongPtrW(hwnd, -16) & 0xF) == BS_AUTOCHECKBOX as isize {
+        if window_class_is(hwnd, "msctls_trackbar32") {
+            #[link(name = "user32")]
+            extern "system" {
+                fn BeginPaint(hwnd: HWND, paint: *mut PAINTSTRUCT) -> HDC;
+                fn EndPaint(hwnd: HWND, paint: *const PAINTSTRUCT) -> i32;
+            }
+            let mut paint = std::mem::zeroed::<PAINTSTRUCT>();
+            let hdc = BeginPaint(hwnd, &mut paint);
+            draw_slider(hwnd, hdc);
+            EndPaint(hwnd, &paint);
+            return 0;
+        }
+        if window_class_is(hwnd, "Button") && (GetWindowLongPtrW(hwnd, -16) & 0xF) == BS_AUTOCHECKBOX as isize {
             #[link(name = "user32")]
             extern "system" {
                 fn BeginPaint(hwnd: HWND, paint: *mut PAINTSTRUCT) -> HDC;
