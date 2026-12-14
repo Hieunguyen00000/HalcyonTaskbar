@@ -1044,6 +1044,9 @@ private:
             else if (w == WAIT_OBJECT_0)
             {
                 ResetEvent(evRestore);
+                // The host asked for the stock bar back. A later lease drop is a
+                // clean exit, not a crash that skipped every handler.
+                hostSeen = false;
                 Log(L"Restore requested.");
                 if (g_msgWnd) PostMessageW(g_msgWnd, WM_TAP_RESTORE, 0, 0);
             }

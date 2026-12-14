@@ -35,6 +35,9 @@ Thumbs.db
 # Test results
 TestResults/
 
+# Rust port (parallel implementation; does not replace the C# build)
+rust/target/
+
 # Native resource / MSVC leftovers from TaskbarTap.dll builds
 src/TaskbarTap/*.res
 src/TaskbarTap/*.obj
