@@ -2092,17 +2092,8 @@ fn elev_of(t: f32) -> f32 {
 }
 
 fn arc(t: f32, r: f32, lw: f32, ground: f32) -> (f32, f32, f32) {
-    let t = t.clamp(-0.05, 1.05);
-    let elev = elev_of(t);
-    // Preview renders with sky-in-gaps and one span covering the bar, so the
-    // orb walks that span with the moon/sun radius as an inset (Diorama.ArcX).
-    let inset = r * 1.2;
-    let len = lw - inset * 2.0;
-    let x = if len > r * 2.0 { inset + t.clamp(0.0, 1.0) * len } else { lw * (0.03 + 0.94 * t.clamp(0.0, 1.0)) };
-    let horizon = ground + r * 0.35;
-    let top = r + 1.6;
-    let y = horizon - elev * (horizon - top);
-    (x, y, elev)
+    // The dusk test measures this same point, so a passing test is on screen.
+    crate::scene::arc_point(t, r, lw, ground)
 }
 
 fn smooth(e0: f32, e1: f32, x: f32) -> f32 {

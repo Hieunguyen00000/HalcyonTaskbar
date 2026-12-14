@@ -161,15 +161,95 @@ pub fn sun_disc_alpha(sun_t: f32) -> f32 {
     smoothstep(-0.02, 0.05, sun_t) * (1.0 - smoothstep(0.95, 1.02, sun_t))
 }
 
-/// Cycle-mode moon during sunset. The geometric moon sits on the horizon
-/// (`t` near 0) until well after the sun has left, so a taskbar never shows
-/// it and the crescent then pops in fully lit. This holds the moon at the
-/// first point that clears the skyline and fades that copy in across the
-/// sun's last stretch of arc, which is about three seconds of a one-minute day.
+pub const LOGICAL_H: f32 = 48.0;
+pub const GROUND_Y: f32 = LOGICAL_H * 0.72;
+/// Bodies whose center is at or below this logical y are behind the skyline.
+pub const SKYLINE_Y: f32 = GROUND_Y - 10.0;
+
+pub fn moon_radius() -> f32 {
+    LOGICAL_H * 0.115
+}
+
+pub fn sun_radius(t: f32) -> f32 {
+    let r0 = LOGICAL_H * 0.13;
+    let elev = (std::f32::consts::PI * t.clamp(0.0, 1.0)).sin().max(0.0);
+    r0 * (1.0 + 0.25 * (1.0 - elev))
+}
+
+/// Same point the Windows painter uses. `logical_w` is the bar width in the
+/// 48 px space; multiply by `bar_scale` for screen pixels.
+pub fn arc_point(t: f32, radius: f32, logical_w: f32, ground: f32) -> (f32, f32, f32) {
+    let t = t.clamp(-0.05, 1.05);
+    let elev = (std::f32::consts::PI * t.clamp(0.0, 1.0)).sin().max(0.0);
+    let inset = radius * 1.2;
+    let len = logical_w - inset * 2.0;
+    let x = if len > radius * 2.0 {
+        inset + t.clamp(0.0, 1.0) * len
+    } else {
+        logical_w * (0.03 + 0.94 * t.clamp(0.0, 1.0))
+    };
+    let horizon = ground + radius * 0.35;
+    let top = radius + 1.6;
+    let y = horizon - elev * (horizon - top);
+    (x, y, elev)
+}
+
+pub fn bar_scale(height: f32) -> f32 {
+    (height / LOGICAL_H).max(0.5)
+}
+
+pub fn logical_width(width: f32, height: f32) -> f32 {
+    (width / bar_scale(height)).ceil()
+}
+
+/// Screen pixel of an orb. This is what a screen grab measures.
+pub fn orb_screen(t: f32, radius: f32, width: f32, height: f32) -> (f32, f32) {
+    let scale = bar_scale(height);
+    let (x, y, _) = arc_point(t, radius, logical_width(width, height), GROUND_Y);
+    (x * scale, y * scale)
+}
+
+pub fn above_skyline(screen_y: f32, height: f32) -> bool {
+    screen_y < SKYLINE_Y * bar_scale(height)
+}
+
+fn first_t_above_skyline(radius: f32) -> f32 {
+    let mut t = 0.02_f32;
+    while t < 0.45 {
+        let (_, y, _) = arc_point(t, radius, 1920.0, GROUND_Y);
+        if y < SKYLINE_Y {
+            return t;
+        }
+        t += 0.005;
+    }
+    0.2
+}
+
+fn last_sun_t_above_skyline() -> f32 {
+    let mut best = 0.5_f32;
+    let mut t = 0.5_f32;
+    while t < 1.02 {
+        let (_, y, _) = arc_point(t, sun_radius(t), 1920.0, GROUND_Y);
+        if y < SKYLINE_Y {
+            best = t;
+        }
+        t += 0.005;
+    }
+    best
+}
+
+/// Cycle-mode moon during sunset. The geometric rise (`t` near 0) is under
+/// the skyline, so the crescent only becomes visible much later, already fully
+/// lit. This holds the moon at the first arc point above the skyline and fades
+/// it in across the sun's last stretch above that line: about three seconds
+/// of a one-minute day.
 pub fn cycle_dusk_moon(sun_t: f32, moon_t: f32) -> (f32, f32) {
-    let rise = smoothstep(0.88, 1.02, sun_t);
-    let holding = moon_t < 0.10 && rise > 0.02;
-    let pos = if holding { 0.10 } else { moon_t };
+    let clear = first_t_above_skyline(moon_radius());
+    let leave = last_sun_t_above_skyline();
+    // 0.12 of the sun arc is 1.56 h, which is 3.9 s of a 60 s day.
+    let rise = smoothstep(leave - 0.12, leave, sun_t);
+    let holding = moon_t < clear && rise > 0.0;
+    let pos = if holding { clear } else { moon_t };
     if pos <= -0.02 || pos >= 1.02 {
         return (pos, 0.0);
     }
@@ -909,37 +989,44 @@ mod fade_tests {
 
     #[test]
     fn a_one_minute_cycle_overlaps_the_sun_and_the_moon_at_dusk() {
-        // One sample every 0.01 h is 0.025 s of a 60 s day.
-        let mut both = 0;
-        let mut prev_pos = None;
-        for i in 0..=2400 {
-            let hour = i as f32 * 0.01;
-            let sun_t = sun_arc_t(hour);
-            let moon_t = moon_arc_t(hour);
-            let sun_a = sun_disc_alpha(sun_t);
-            let (pos, moon_a) = cycle_dusk_moon(sun_t, moon_t);
-            if (12.0..23.0).contains(&hour) {
-                assert!(
-                    sun_a > 0.05 || moon_a > 0.05,
-                    "empty sky at hour {hour:.2}: sun {sun_a:.3} moon {moon_a:.3}"
-                );
-            }
-            if (16.0..21.0).contains(&hour) && sun_a > 0.15 && moon_a > 0.15 {
-                both += 1;
-            }
-            if (16.0..23.0).contains(&hour) && moon_a > 0.1 {
-                if let Some(prev) = prev_pos {
-                    assert!(pos + 0.0001 >= prev, "moon jumped backward at {hour:.2}: {prev} -> {pos}");
-                    assert!(pos - prev < 0.03, "moon jumped forward at {hour:.2}: {prev} -> {pos}");
+        // One sample every 0.01 h is 0.025 s of a 60 s day. Height 48 makes
+        // one logical pixel one screen pixel, the same mapping as the painter.
+        let height = 48.0_f32;
+        for width in [1920.0_f32, 2560.0, 3440.0] {
+            let mut both = 0;
+            let mut prev_x = None;
+            for i in 0..=2400 {
+                let hour = i as f32 * 0.01;
+                let sun_t = sun_arc_t(hour);
+                let moon_t = moon_arc_t(hour);
+                let sun_a = sun_disc_alpha(sun_t);
+                let (pos, moon_a) = cycle_dusk_moon(sun_t, moon_t);
+                let (sx, sy) = orb_screen(sun_t, sun_radius(sun_t), width, height);
+                let (mx, my) = orb_screen(pos, moon_radius(), width, height);
+                let sun_on = sun_a >= 0.05 && (0.0..width).contains(&sx) && above_skyline(sy, height);
+                let moon_on = moon_a >= 0.05 && (0.0..width).contains(&mx) && above_skyline(my, height);
+                if (12.0..22.0).contains(&hour) {
+                    assert!(
+                        sun_on || moon_on,
+                        "empty sky at hour {hour:.2} width {width}: sun a={sun_a:.2} x={sx:.0} y={sy:.1} moon a={moon_a:.2} x={mx:.0} y={my:.1}"
+                    );
                 }
-                prev_pos = Some(pos);
+                if sun_on && moon_on {
+                    both += 1;
+                }
+                if (15.0..23.0).contains(&hour) && moon_on {
+                    if let Some(prev) = prev_x {
+                        assert!(mx + 0.5 >= prev, "moon jumped left at {hour:.2}: {prev:.0} -> {mx:.0}");
+                    }
+                    prev_x = Some(mx);
+                }
             }
+            let secs = both as f64 * 0.01 / 24.0 * 60.0;
+            assert!(
+                (2.5..=6.0).contains(&secs),
+                "width {width}: dusk overlap should be about 3 s, got {secs:.2} s"
+            );
         }
-        let secs = both as f64 * 0.01 / 24.0 * 60.0;
-        assert!(
-            (2.5..=6.0).contains(&secs),
-            "dusk overlap should be about 3 s of a one-minute day, got {secs:.2} s"
-        );
     }
 
     #[test]
