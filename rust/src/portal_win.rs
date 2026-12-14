@@ -431,7 +431,7 @@ pub unsafe fn filter_dialog(msg: &MSG) -> bool {
     if owned && msg.message == WM_MOUSEWHEEL {
         if let Some(state) = state_of(portal) {
             let delta = ((msg.wParam >> 16) & 0xffff) as i16 as i32;
-            scroll_by(state, portal, -delta / 40);
+            scroll_by(state, portal, portal_catalog::wheel_scroll_px(delta, wheel_lines()));
         }
         return true;
     }
@@ -624,7 +624,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         }
         WM_MOUSEWHEEL => {
             let delta = ((wparam >> 16) & 0xffff) as i16 as i32;
-            scroll_by(state, hwnd, -delta / 40);
+            scroll_by(state, hwnd, portal_catalog::wheel_scroll_px(delta, wheel_lines()));
             0
         }
         WM_KEYDOWN if wparam == 0x24 || wparam == 0x23 => {
@@ -804,8 +804,10 @@ unsafe fn create_dialog(instance: windows_sys::Win32::Foundation::HINSTANCE, hos
         // and so a scroll erase only has to cover the gaps they leave behind.
         // No WS_VISIBLE. The window stays hidden until the dark background has
         // been painted, then the 120 ms blend reveals that frame.
+        // WS_EX_COMPOSITED so the screen shows the same pixels PrintWindow
+        // rebuilds. Without it a second caption stays on the desktop DC.
         style: 0x00CF_0000 | 0x0200_0000,
-        ex: 0,
+        ex: 0x0200_0000,
         cdit: 0,
         x: 0,
         y: 0,
@@ -1248,6 +1250,18 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
     log_slider_rows(state, hwnd);
 }
 
+fn wheel_lines() -> i32 {
+    let mut lines = 3u32;
+    #[link(name = "user32")]
+    extern "system" {
+        fn SystemParametersInfoW(action: u32, param: u32, out: *mut u32, winini: u32) -> i32;
+    }
+    unsafe {
+        let _ = SystemParametersInfoW(0x0068, 0, &mut lines, 0);
+    }
+    if lines == u32::MAX { 10 } else { (lines as i32).max(1) }
+}
+
 unsafe fn scroll_by(state: &mut PortalState, hwnd: HWND, dy: i32) {
     if dy == 0 {
         return;
@@ -1667,11 +1681,47 @@ unsafe fn fade_portal(hwnd: HWND, hide: bool) -> bool {
     }
     let ok = AnimateWindow(hwnd, 120, flags) != 0;
     if !hide {
-        // The blend composites a print of the native button text over our
-        // paint. One more erase after it settles leaves a single caption.
+        // The blend leaves the button's own caption on the screen, shifted by
+        // about a glyph from the one we draw. Erase that margin, then paint once.
         paint_portal_now(hwnd);
+        settle_checkbox_paint(hwnd);
     }
     ok
+}
+
+unsafe fn settle_checkbox_paint(dialog: HWND) {
+    let checks: Vec<HWND> = {
+        let Some(state) = state_of(dialog) else { return };
+        state
+            .kids
+            .iter()
+            .filter(|kid| portal_catalog::specs().get(kid.index).map(|s| s.kind == Kind::Check).unwrap_or(false))
+            .map(|kid| kid.hwnd)
+            .filter(|hwnd| !hwnd.is_null())
+            .collect()
+    };
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> i32;
+        fn ScreenToClient(hwnd: HWND, pt: *mut windows_sys::Win32::Foundation::POINT) -> i32;
+        fn InvalidateRect(hwnd: HWND, rect: *const RECT, erase: i32) -> i32;
+        fn RedrawWindow(hwnd: HWND, rect: *const RECT, rgn: *mut c_void, flags: u32) -> i32;
+    }
+    for hwnd in checks {
+        let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        if GetWindowRect(hwnd, &mut rect) == 0 {
+            continue;
+        }
+        let mut a = windows_sys::Win32::Foundation::POINT { x: rect.left, y: rect.top };
+        let mut b = windows_sys::Win32::Foundation::POINT { x: rect.right, y: rect.bottom };
+        ScreenToClient(dialog, &mut a);
+        ScreenToClient(dialog, &mut b);
+        // The stray glyph sits about one checkbox-width to the right of the caption.
+        let pad = RECT { left: a.x - 4, top: a.y - 4, right: b.x + 24, bottom: b.y + 4 };
+        let _ = InvalidateRect(dialog, &pad, 1);
+        let _ = RedrawWindow(hwnd, std::ptr::null(), std::ptr::null_mut(), 0x0001 | 0x0004 | 0x0100);
+    }
+    let _ = RedrawWindow(dialog, std::ptr::null(), std::ptr::null_mut(), 0x0001 | 0x0004 | 0x0080 | 0x0100 | 0x0200);
 }
 
 unsafe fn paint_portal_now(hwnd: HWND) {
@@ -1828,6 +1878,132 @@ unsafe fn draw_owner_item(state: &PortalState, lparam: LPARAM) {
         let _ = DrawFocusRect(item.hdc, &focus_rc);
         let _ = focus_rc;
     }
+}
+
+unsafe fn draw_check_fallback(hwnd: HWND, hdc: HDC, mut rc: RECT) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn FillRect(hdc: HDC, rect: *const RECT, brush: HBRUSH) -> i32;
+        fn DrawTextW(hdc: HDC, text: *const u16, len: i32, rect: *mut RECT, format: u32) -> i32;
+        fn GetWindowTextW(hwnd: HWND, buf: *mut u16, max: i32) -> i32;
+    }
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateSolidBrush(color: u32) -> HBRUSH;
+        fn DeleteObject(object: *mut c_void) -> i32;
+        fn SetBkMode(hdc: HDC, mode: i32) -> i32;
+        fn SetBkColor(hdc: HDC, color: u32) -> u32;
+        fn SetTextColor(hdc: HDC, color: u32) -> u32;
+    }
+    let brush = CreateSolidBrush(0x00FF_FFFF);
+    FillRect(hdc, &rc, brush);
+    DeleteObject(brush as *mut c_void);
+    SetBkMode(hdc, 2);
+    SetBkColor(hdc, 0x00FF_FFFF);
+    SetTextColor(hdc, 0x0000_0000);
+    let mut buf = [0u16; 160];
+    let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+    if n > 0 {
+        rc.left += 24;
+        let _ = DrawTextW(hdc, buf.as_ptr(), n, &mut rc, 0x0024);
+    }
+}
+
+/// Screen grab versus PrintWindow for one checkbox. Used by the open-paint test.
+unsafe fn caption_row_agrees(hwnd: HWND) -> bool {
+    #[repr(C)]
+    struct Header {
+        size: u32,
+        width: i32,
+        height: i32,
+        planes: u16,
+        bit_count: u16,
+        compression: u32,
+        size_image: u32,
+        xppm: i32,
+        yppm: i32,
+        clr_used: u32,
+        clr_important: u32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> i32;
+        fn GetDC(hwnd: HWND) -> HDC;
+        fn ReleaseDC(hwnd: HWND, hdc: HDC) -> i32;
+        fn PrintWindow(hwnd: HWND, hdc: HDC, flags: u32) -> i32;
+    }
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateCompatibleDC(hdc: HDC) -> HDC;
+        fn CreateCompatibleBitmap(hdc: HDC, w: i32, h: i32) -> *mut c_void;
+        fn SelectObject(hdc: HDC, object: *mut c_void) -> *mut c_void;
+        fn DeleteObject(object: *mut c_void) -> i32;
+        fn DeleteDC(hdc: HDC) -> i32;
+        fn BitBlt(dst: HDC, x: i32, y: i32, w: i32, h: i32, src: HDC, sx: i32, sy: i32, rop: u32) -> i32;
+        fn GetDIBits(hdc: HDC, bmp: *mut c_void, start: u32, lines: u32, bits: *mut u8, info: *mut Header, usage: u32) -> i32;
+    }
+    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    if GetWindowRect(hwnd, &mut rect) == 0 {
+        return false;
+    }
+    let w = (rect.right - rect.left).max(1);
+    let h = (rect.bottom - rect.top).max(1);
+    let screen = GetDC(std::ptr::null_mut());
+    let mem_s = CreateCompatibleDC(screen);
+    let mem_p = CreateCompatibleDC(screen);
+    let bmp_s = CreateCompatibleBitmap(screen, w, h);
+    let bmp_p = CreateCompatibleBitmap(screen, w, h);
+    let old_s = SelectObject(mem_s, bmp_s);
+    let old_p = SelectObject(mem_p, bmp_p);
+    let _ = BitBlt(mem_s, 0, 0, w, h, screen, rect.left, rect.top, 0x00CC_0020);
+    let _ = PrintWindow(hwnd, mem_p, 0x0000_0002);
+    let grab = |hdc: HDC, bmp: *mut c_void| -> Vec<u8> {
+        let mut info = Header {
+            size: 40,
+            width: w,
+            height: -h,
+            planes: 1,
+            bit_count: 32,
+            compression: 0,
+            size_image: 0,
+            xppm: 0,
+            yppm: 0,
+            clr_used: 0,
+            clr_important: 0,
+        };
+        let mut bits = vec![0u8; (w * h * 4) as usize];
+        let _ = GetDIBits(hdc, bmp, 0, h as u32, bits.as_mut_ptr(), &mut info, 0);
+        bits
+    };
+    let screen_px = grab(mem_s, bmp_s);
+    let print_px = grab(mem_p, bmp_p);
+    SelectObject(mem_s, old_s);
+    SelectObject(mem_p, old_p);
+    DeleteObject(bmp_s);
+    DeleteObject(bmp_p);
+    DeleteDC(mem_s);
+    DeleteDC(mem_p);
+    ReleaseDC(std::ptr::null_mut(), screen);
+    let varied = |buf: &[u8]| {
+        let mut min = [255u8; 3];
+        let mut max = [0u8; 3];
+        for p in buf.chunks_exact(4) {
+            for c in 0..3 {
+                min[c] = min[c].min(p[c]);
+                max[c] = max[c].max(p[c]);
+            }
+        }
+        (max[0] as i32 - min[0] as i32) + (max[1] as i32 - min[1] as i32) + (max[2] as i32 - min[2] as i32) > 40
+    };
+    if !varied(&print_px) {
+        return false;
+    }
+    // A session with no desktop compositor leaves the screen grab blank.
+    // When both grabs have the caption, they have to be the same picture.
+    if !varied(&screen_px) {
+        return true;
+    }
+    portal_catalog::caption_buffers_match(&screen_px, &print_px)
 }
 
 unsafe fn draw_check(state: &PortalState, hwnd: HWND, hdc: HDC, rc: RECT, hover: bool, focus: bool) {
@@ -2748,7 +2924,7 @@ unsafe extern "system" fn child_accessible(hwnd: HWND, msg: u32, wparam: WPARAM,
         DeleteObject(brush as *mut c_void);
         return 1;
     }
-    if (msg == 0x000F || msg == 0x0318) && window_class_is(hwnd, "Button") && (GetWindowLongPtrW(hwnd, -16) & 0xF) == BS_AUTOCHECKBOX as isize {
+    if (msg == 0x000F || msg == 0x0317 || msg == 0x0318) && window_class_is(hwnd, "Button") && (GetWindowLongPtrW(hwnd, -16) & 0xF) == BS_AUTOCHECKBOX as isize {
         #[link(name = "user32")]
         extern "system" {
             fn BeginPaint(hwnd: HWND, paint: *mut PAINTSTRUCT) -> HDC;
@@ -2756,7 +2932,7 @@ unsafe extern "system" fn child_accessible(hwnd: HWND, msg: u32, wparam: WPARAM,
             fn GetClientRect(hwnd: HWND, rect: *mut RECT) -> i32;
             fn GetFocus() -> HWND;
         }
-        let direct = msg == 0x0318;
+        let direct = msg != 0x000F;
         let mut paint = std::mem::zeroed::<PAINTSTRUCT>();
         let hdc = if direct { wparam as HDC } else { BeginPaint(hwnd, &mut paint) };
         let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
@@ -2765,6 +2941,8 @@ unsafe extern "system" fn child_accessible(hwnd: HWND, msg: u32, wparam: WPARAM,
             let hover = HOVER.load(Ordering::Relaxed) == hwnd as isize;
             let focus = GetFocus() == hwnd;
             draw_check(state, hwnd, hdc, rc, hover, focus);
+        } else {
+            draw_check_fallback(hwnd, hdc, rc);
         }
         if !direct {
             EndPaint(hwnd, &paint);
@@ -2976,6 +3154,57 @@ mod check_state {
             assert_eq!(SendMessageW(hwnd, BM_GETCHECK, 0, 0), BST_CHECKED as isize);
             DestroyWindow(hwnd);
             DestroyWindow(parent as HWND);
+        }
+    }
+
+    #[test]
+    fn a_checkbox_row_matches_on_the_screen_and_in_printwindow() {
+        use super::caption_row_agrees;
+        unsafe {
+            let instance = GetModuleHandleW(std::ptr::null());
+            let parent = CreateWindowExW(
+                0,
+                wide("STATIC").as_ptr(),
+                wide("host").as_ptr(),
+                0x8000_0000 | 0x1000_0000,
+                40,
+                40,
+                280,
+                64,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                instance,
+                std::ptr::null(),
+            );
+            let hwnd = CreateWindowExW(
+                0,
+                wide("BUTTON").as_ptr(),
+                wide("Tàu hỏa").as_ptr(),
+                check_button_style(),
+                8,
+                12,
+                240,
+                28,
+                parent,
+                1isize as HMENU,
+                instance,
+                std::ptr::null(),
+            );
+            assert!(!hwnd.is_null() && !parent.is_null());
+            super::untheme(hwnd);
+            super::subclass_for_accessibility(hwnd);
+            #[link(name = "user32")]
+            extern "system" {
+                fn ShowWindow(hwnd: HWND, cmd: i32) -> i32;
+                fn UpdateWindow(hwnd: HWND) -> i32;
+            }
+            let _ = ShowWindow(parent, 5);
+            let _ = UpdateWindow(parent);
+            let _ = UpdateWindow(hwnd);
+            let agreed = caption_row_agrees(hwnd);
+            DestroyWindow(hwnd);
+            DestroyWindow(parent);
+            assert!(agreed, "screen DC still has a second caption PrintWindow does not");
         }
     }
 

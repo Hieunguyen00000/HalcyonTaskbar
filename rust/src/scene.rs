@@ -142,6 +142,19 @@ pub fn phase_at_hour(h: f32) -> DayPhase {
     }
 }
 
+fn on_sky_arc(t: f32) -> bool {
+    t > 0.02 && t < 0.98
+}
+
+/// Where the cycle-mode moon is drawn, and how strongly sunset should show it.
+/// Before moonrise the moon holds at the left horizon (the place it will rise
+/// from) while the sun is still up, so the sky is never empty.
+pub fn cycle_moon_slot(sun_t: f32, moon_t: f32) -> (f32, f32) {
+    let set = smoothstep(0.78, 1.05, sun_t);
+    let pos = if moon_t < 0.02 && set > 0.05 { 0.02 } else { moon_t };
+    (pos, set)
+}
+
 pub fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -597,10 +610,15 @@ pub fn blend_mood(from: &SceneMood, to: &SceneMood, e: f32) -> SceneMood {
     mood.lights_k = mix(from.lights_k, to.lights_k);
     mood.stars_k = mix(from.stars_k, to.stars_k);
     mood.warm_k = mix(from.warm_k, to.warm_k);
-    // The painter fades the old sun out and the new moon in over 3 s.
-    // Interpolating these here slides the sun off the right in under a second.
-    mood.sun_t = to.sun_t;
+    // A jump (manual day to night) keeps the sun where it already is. Following
+    // the hour walks it off the right edge in about two seconds. A cycle step
+    // is small, so the sun keeps setting along its arc.
+    let sun_jump = (to.sun_t - from.sun_t).abs() > 0.25 || (on_sky_arc(from.sun_t) && !on_sky_arc(to.sun_t));
+    mood.sun_t = if sun_jump { from.sun_t } else { to.sun_t };
     mood.moon_t = to.moon_t;
+    if sun_jump {
+        mood.sun_x = from.sun_x;
+    }
     mood.sky_top = from.sky_top.mix(to.sky_top, e);
     mood.sky_mid = from.sky_mid.mix(to.sky_mid, e);
     mood.sky_bot = from.sky_bot.mix(to.sky_bot, e);
@@ -839,6 +857,29 @@ mod fade_tests {
         let done = fade.present(10.0 + DAY_NIGHT_SECS, night.clone());
         assert_eq!(done.sky_top, night.sky_top);
         assert_eq!(done.sky_bot, night.sky_bot);
+    }
+
+    #[test]
+    fn a_manual_night_keeps_the_sun_still_and_puts_the_moon_at_its_destination() {
+        let day = mood("sunny", 12.0);
+        let night = mood("sunny", 23.0);
+        assert!((day.sun_t - night.sun_t).abs() > 0.25);
+        let mid = blend_mood(&day, &night, 0.5);
+        assert!((mid.sun_t - day.sun_t).abs() < 0.001, "sun slides when it should stay, {}", mid.sun_t);
+        assert!((mid.moon_t - night.moon_t).abs() < 0.001, "moon must appear where it will stay");
+        assert!((mid.sun_x - day.sun_x).abs() < 0.001);
+    }
+
+    #[test]
+    fn the_cycle_moon_is_already_up_while_the_sun_is_setting() {
+        let (pos, set) = cycle_moon_slot(0.5, -0.2);
+        assert_eq!(pos, -0.2);
+        assert_eq!(set, 0.0);
+        let (pos, set) = cycle_moon_slot(0.92, -0.08);
+        assert!((pos - 0.02).abs() < 0.001, "held at the horizon it will rise from, {pos}");
+        assert!(set > 0.4, "visible before the sun is gone, {set}");
+        let (pos, _) = cycle_moon_slot(1.1, 0.2);
+        assert!((pos - 0.2).abs() < 0.001, "once risen it follows the arc, {pos}");
     }
 
     #[test]

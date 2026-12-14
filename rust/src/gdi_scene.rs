@@ -189,49 +189,55 @@ fn on_arc(t: f32) -> bool {
 }
 
 fn celestial_handoff(motion: &mut WeatherMotion, mood: &mut SceneMood, time: f64, live: bool) -> (Option<f32>, Option<f32>) {
-    // The moon stays on its night arc. The sun stays where it already was and
-    // only sinks a little. Alphas cross over three seconds of elapsed time.
+    // A manual day/night change jumps the target. The sun then stays exactly
+    // where it was and only fades; the moon fades in at the place it will keep.
+    // A cycle step is a fraction of the arc, so it does not start this lock.
     let prev_sun = motion.sun_shown.unwrap_or(mood.sun_t);
     let prev_moon = motion.moon_shown.unwrap_or(mood.moon_t);
+    let live_sun = mood.sun_t;
+    let live_moon = mood.moon_t;
     let _ = (motion.prev_day, motion.body_time);
     motion.prev_day = Some(mood.day_k);
     motion.body_time = Some(time);
-    let night = on_arc(mood.moon_t) && !on_arc(mood.sun_t);
-    let day = on_arc(mood.sun_t) && !on_arc(mood.moon_t);
+    let moon_jump = (live_moon - prev_moon).abs() > 0.2;
+    let sun_jump = (live_sun - prev_sun).abs() > 0.2;
     if live && motion.handoff_start.is_none() {
-        if on_arc(prev_sun) && night {
+        if on_arc(prev_sun) && on_arc(live_moon) && moon_jump {
             motion.handoff_start = Some(time);
             motion.handoff_night = true;
             motion.handoff_from = prev_sun;
-        } else if on_arc(prev_moon) && day {
+            motion.moon_shown = Some(live_moon);
+        } else if on_arc(prev_moon) && on_arc(live_sun) && sun_jump {
             motion.handoff_start = Some(time);
             motion.handoff_night = false;
             motion.handoff_from = prev_moon;
+            motion.moon_shown = Some(live_sun);
         }
     }
     let Some(start) = motion.handoff_start else {
-        motion.sun_shown = Some(mood.sun_t);
-        motion.moon_shown = Some(mood.moon_t);
+        motion.sun_shown = Some(live_sun);
+        motion.moon_shown = Some(live_moon);
         return (None, None);
     };
     let e = ((time - start) / 3.0).clamp(0.0, 1.0) as f32;
-    // A slow ease, not a smoothstep. The leaving body stays bright past 2 s
-    // and only reaches zero at 3 s, so the overlap is the whole interval.
-    let hold = if e >= 1.0 { 0.0 } else { (1.0 - e).powf(0.35) };
-    let arrive = if e <= 0.0 { 0.4 } else { e.powf(0.45).max(0.4) };
+    let hold = if e >= 1.0 { 0.0 } else { (1.0 - e).powf(0.45) };
+    let arrive = if e <= 0.0 { 0.25 } else { e.powf(0.45).max(0.25) };
+    let arrived = motion.moon_shown.unwrap_or(live_moon);
     if motion.handoff_night {
-        let sink = (0.98 - motion.handoff_from).clamp(0.0, 0.04) * e;
-        mood.sun_t = motion.handoff_from + sink;
-        mood.moon_t = mood.moon_t.clamp(0.02, 0.98);
+        mood.sun_t = motion.handoff_from;
+        mood.moon_t = arrived;
+        motion.sun_shown = Some(motion.handoff_from);
+        motion.moon_shown = Some(arrived);
     } else {
-        let sink = (0.98 - motion.handoff_from).clamp(0.0, 0.04) * e;
-        mood.moon_t = motion.handoff_from + sink;
-        mood.sun_t = mood.sun_t.clamp(0.02, 0.98);
+        mood.moon_t = motion.handoff_from;
+        mood.sun_t = arrived;
+        motion.moon_shown = Some(motion.handoff_from);
+        motion.sun_shown = Some(arrived);
     }
-    motion.sun_shown = Some(mood.sun_t);
-    motion.moon_shown = Some(mood.moon_t);
     if e >= 1.0 {
         motion.handoff_start = None;
+        motion.sun_shown = Some(live_sun);
+        motion.moon_shown = Some(live_moon);
     }
     if motion.handoff_night {
         (Some(hold), Some(arrive))
@@ -278,9 +284,14 @@ fn paint_far_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood:
         if mood.is_fog {
             g.fill_ellipse(Brush::solid(argb(36, 210, 216, 222)), lw * 0.05, ground - 18.0, lw * 0.9, 22.0);
         }
-        if shown.moon_t > 0.02 && shown.moon_t < 0.98 && mood.day_k < 0.5 {
+        let (moon_draw, sunset_boost) = if moon_force.is_some() {
+            (shown.moon_t, 0.0)
+        } else {
+            crate::scene::cycle_moon_slot(shown.sun_t, shown.moon_t)
+        };
+        if moon_draw > 0.02 && moon_draw < 0.98 && (mood.day_k < 0.5 || sunset_boost > 0.2) {
             let mr = 48.0 * 0.115;
-            let (mx, my, _) = arc(shown.moon_t, mr, lw, ground);
+            let (mx, my, _) = arc(moon_draw, mr, lw, ground);
             g.fill_ellipse(Brush::solid(argb(28, 186, 204, 245)), mx - mr * 2.4, my - mr * 2.4, mr * 4.8, mr * 4.8);
             if mood.is_rainy || mood.rain_amt > 0.25 {
                 g.fill_ellipse(Brush::solid(argb(22, 186, 204, 230)), mx - 9.0, ground + 1.2, 18.0, 2.8);
@@ -732,11 +743,17 @@ fn draw_celestial(g: &Graphics, mood: &SceneMood, lw: f32, ground: f32, sun_forc
             g.fill_ellipse(Brush::solid(argb((245.0 * k) as u8, cr, cg, cb)), cx - rad, cy - rad, rad * 2.0, rad * 2.0);
         }
     }
-    if mood.moon_t > -0.02 && mood.moon_t < 1.02 {
+    let (moon_draw, sunset_boost) = if moon_force.is_some() {
+        (mood.moon_t, 0.0)
+    } else {
+        crate::scene::cycle_moon_slot(mood.sun_t, mood.moon_t)
+    };
+    if moon_draw > -0.02 && moon_draw < 1.02 {
         let mr = 48.0 * 0.115;
-        let (mx, my, elev) = arc(mood.moon_t, mr, lw, ground);
-        let edge = smooth(-0.02, 0.06, mood.moon_t) * (1.0 - smooth(0.94, 1.02, mood.moon_t));
-        let k = moon_force.unwrap_or(edge * (1.0 - 0.85 * mood.day_k)) * weather_veil(mood);
+        let (mx, my, elev) = arc(moon_draw, mr, lw, ground);
+        let edge = smooth(-0.02, 0.06, moon_draw) * (1.0 - smooth(0.94, 1.02, moon_draw));
+        let natural = edge * (1.0 - 0.85 * mood.day_k);
+        let k = moon_force.unwrap_or(natural.max(sunset_boost * 0.85)) * weather_veil(mood);
         if k > 0.01 {
             let halo = Path::new();
             halo.ellipse(mx - mr * 3.2, my - mr * 3.2, mr * 6.4, mr * 6.4);
@@ -2146,7 +2163,7 @@ mod handoff_tests {
         let (sun_a, moon_a) = celestial_handoff(&mut motion, &mut frame, 1_001.5, true).unwrap_pair();
         assert!(sun_a > 0.2 && moon_a > 0.2, "they overlap through the middle");
         assert!((frame.moon_t - dest).abs() < 0.001, "moon does not slide");
-        assert!((frame.sun_t - day.sun_t).abs() < 0.05, "sun only sinks");
+        assert!((frame.sun_t - day.sun_t).abs() < 0.001, "sun fades in place");
         frame = night.clone();
         let (sun_a, moon_a) = celestial_handoff(&mut motion, &mut frame, 1_003.0, true).unwrap_pair();
         assert!(sun_a < 0.05 && moon_a > 0.95);

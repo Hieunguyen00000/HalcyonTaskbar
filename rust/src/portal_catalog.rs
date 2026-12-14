@@ -114,6 +114,30 @@ pub fn max_scroll_px(content: i32, view: i32) -> i32 {
 
 /// Client y of a row after scrolling. Every row whose height fits in `view`
 /// can be placed fully inside it.
+/// Wheel notches become pixels. `delta` is the raw `WM_MOUSEWHEEL` distance
+/// (120 per notch, less for a high-resolution wheel). `lines` is
+/// `SPI_GETWHEELSCROLLLINES` (3 by default). Each line is one settings row.
+pub fn wheel_scroll_px(delta: i32, lines: i32) -> i32 {
+    let lines = if lines < 0 { 10 } else { lines.max(1) };
+    -delta * lines * 32 / 120
+}
+
+/// A caption row matches when the screen and a PrintWindow grab differ only
+/// by antialiasing. A second copy of the last glyph pushes this over the limit.
+pub fn caption_buffers_match(screen: &[u8], printed: &[u8]) -> bool {
+    if screen.len() != printed.len() || screen.len() < 4 || screen.len() % 4 != 0 {
+        return false;
+    }
+    let mut far = 0usize;
+    for (a, b) in screen.chunks_exact(4).zip(printed.chunks_exact(4)) {
+        let d = (a[0] as i32 - b[0] as i32).abs() + (a[1] as i32 - b[1] as i32).abs() + (a[2] as i32 - b[2] as i32).abs();
+        if d > 48 {
+            far += 1;
+        }
+    }
+    far * 100 < (screen.len() / 4) * 2
+}
+
 pub fn row_fits_in_view(content_y: i32, row_h: i32, content: i32, view: i32) -> bool {
     if row_h > view || view <= 0 {
         return false;
@@ -656,6 +680,16 @@ fn assert_short_floats(pretty: &str) {
         let content = y + 16;
         let scroll = max_scroll_px(content, view);
         assert!(scroll > 400, "opening the sound section has to grow the range, got {scroll}");
+        assert_eq!(wheel_scroll_px(120, 3), -96);
+        assert_eq!(wheel_scroll_px(-120, 3), 96);
+        assert_eq!(wheel_scroll_px(40, 3), -32, "a high-resolution notch is a fraction of a line");
+        let row = [0u8, 0, 0, 255].repeat(8);
+        assert!(caption_buffers_match(&row, &row));
+        let mut shifted = row.clone();
+        shifted[4] = 255;
+        shifted[5] = 255;
+        shifted[6] = 255;
+        assert!(!caption_buffers_match(&row, &shifted), "an extra glyph must not match");
         for top in rows {
             assert!(
                 row_fits_in_view(top, 26, content, view),
