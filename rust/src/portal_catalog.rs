@@ -96,6 +96,14 @@ pub fn section_key(id: &str) -> &'static str {
     }
 }
 
+/// Client height of the settings window. Tall enough for `content`, at least
+/// 560 when the work area allows it, and never taller than the work area.
+pub fn portal_client_height(content: i32, work_client: i32) -> i32 {
+    let limit = work_client.max(1);
+    let floor = 560.min(limit);
+    content.clamp(floor, limit)
+}
+
 pub const SECTION_KEYS: [&str; 7] = [
     "InfoTitle",
     "WeatherTitle",
@@ -607,6 +615,14 @@ fn assert_short_floats(pretty: &str) {
         assert_eq!(loaded.language, "vi");
         assert!(std::fs::read_dir(&dir).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("config.json.corrupt-")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_portal_opens_tall_enough_for_the_footer_and_not_past_the_work_area() {
+        assert_eq!(portal_client_height(1020, 980), 980);
+        assert_eq!(portal_client_height(1020, 1200), 1020);
+        assert_eq!(portal_client_height(400, 1200), 560);
+        assert_eq!(portal_client_height(900, 400), 400);
     }
 
     #[test]

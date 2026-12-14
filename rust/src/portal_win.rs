@@ -116,6 +116,8 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
     unsafe {
         let existing = PORTAL.load(Ordering::SeqCst) as HWND;
         if !existing.is_null() && IsWindow(existing) != 0 {
+            fit_portal(existing);
+            paint_portal_now(existing);
             ShowWindow(existing, 5);
             SetForegroundWindow(existing);
             return existing;
@@ -346,20 +348,22 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
             std::ptr::null(),
         );
         state.syncing = false;
-        let _ = SetWindowPos(hwnd, std::ptr::null_mut(), 80, 60, 720, 780, SWP_NOZORDER);
-        clamp_to_work_area(hwnd);
         set_text(hwnd, &i18n::text("SettingsTitle"));
         theme_child(hwnd, light || system_high_contrast());
         apply_chrome(&mut state, hwnd);
         rebuild_tips(&mut state, hwnd, instance);
-        place(&mut state, hwnd);
         let n = state.kids.len();
         let first = state.kids.first().map(|k| k.hwnd).unwrap_or(std::ptr::null_mut());
+        // Install the state before the first size or paint. Otherwise child
+        // paints run with no portal state and the custom controls stay blank.
         let boxed = Box::new(state);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(boxed) as isize);
         PORTAL.store(hwnd as *mut c_void, Ordering::SeqCst);
+        let _ = SetWindowPos(hwnd, std::ptr::null_mut(), 80, 60, 720, 780, SWP_NOZORDER);
+        fit_portal(hwnd);
         if !fade_portal(hwnd, false) {
             ShowWindow(hwnd, 5);
+            paint_portal_now(hwnd);
         }
         SetForegroundWindow(hwnd);
         if !first.is_null() {
@@ -668,7 +672,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             }
             let hdr = &*(lparam as *const NmHdr);
             if hdr.code == -12 {
-                return custom_track(lparam);
+                // A dialog procedure's return value is only "handled". The
+                // custom-draw code has to go in DWLP_MSGRESULT or the trackbar
+                // keeps the gray default, and a later full redraw skips it.
+                let result = custom_track(lparam);
+                SetWindowLongPtrW(hwnd, 0, result);
+                return 1;
             }
             if hdr.code == -521 {
                 let hover = HOVER.load(Ordering::Relaxed) as HWND;
@@ -1462,7 +1471,7 @@ fn close_dropped_combo(hwnd: HWND) -> bool {
     false
 }
 
-fn work_size(hwnd: HWND) -> (i32, i32) {
+fn work_rect(hwnd: HWND) -> RECT {
     #[repr(C)]
     struct Info {
         size: u32,
@@ -1484,39 +1493,44 @@ fn work_size(hwnd: HWND) -> (i32, i32) {
             flags: 0,
         };
         if monitor == 0 || GetMonitorInfoW(monitor, &mut info) == 0 {
-            return (0, 0);
+            return RECT { left: 0, top: 0, right: 0, bottom: 0 };
         }
-        (info.work.right - info.work.left, info.work.bottom - info.work.top)
+        info.work
     }
 }
 
-unsafe fn clamp_to_work_area(hwnd: HWND) {
-    let (max_w, max_h) = work_size(hwnd);
-    if max_w <= 0 || max_h <= 0 {
+fn work_size(hwnd: HWND) -> (i32, i32) {
+    let work = work_rect(hwnd);
+    (work.right - work.left, work.bottom - work.top)
+}
+
+unsafe fn fit_portal(hwnd: HWND) {
+    let content = state_of(hwnd).map(|s| s.content).unwrap_or(780);
+    let work = work_rect(hwnd);
+    let work_w = work.right - work.left;
+    let work_h = work.bottom - work.top;
+    if work_w <= 0 || work_h <= 0 {
         return;
     }
     #[link(name = "user32")]
     extern "system" {
         fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> i32;
+        fn GetClientRect(hwnd: HWND, rect: *mut RECT) -> i32;
     }
-    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-    if GetWindowRect(hwnd, &mut rect) == 0 {
+    let mut window = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    if GetWindowRect(hwnd, &mut window) == 0 || GetClientRect(hwnd, &mut client) == 0 {
         return;
     }
-    let mut w = rect.right - rect.left;
-    let mut h = rect.bottom - rect.top;
-    let mut x = rect.left;
-    let mut y = rect.top;
-    if w > max_w {
-        w = max_w;
-        x = rect.left.min(rect.left);
-    }
-    if h > max_h {
-        h = max_h;
-    }
-    if w != rect.right - rect.left || h != rect.bottom - rect.top {
-        let _ = SetWindowPos(hwnd, std::ptr::null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-    }
+    let frame_w = (window.right - window.left) - (client.right - client.left);
+    let frame_h = (window.bottom - window.top) - (client.bottom - client.top);
+    let client_h = portal_catalog::portal_client_height(content, work_h - frame_h);
+    let client_w = 720.min((work_w - frame_w).max(1));
+    let w = client_w + frame_w;
+    let h = client_h + frame_h;
+    let x = work.left + 40.min((work_w - w).max(0));
+    let y = work.top.max(work.bottom - h);
+    let _ = SetWindowPos(hwnd, std::ptr::null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 fn client_animation_on() -> bool {
@@ -1540,10 +1554,11 @@ unsafe fn fade_portal(hwnd: HWND, hide: bool) -> bool {
     // AW_BLEND, and AW_HIDE when closing. 120 ms, then the caller destroys or shows.
     let flags = if hide { 0x0001_0000 | 0x0008_0000 } else { 0x0008_0000 };
     if !hide {
-        // Paint the dark panel while the window is still hidden, then blend
-        // that frame in. Otherwise the first open flashes white.
+        // A hidden window does not paint its children, so a later open kept
+        // the stock combo, edit, and checkbox look. Show it without activating,
+        // paint every child, then blend that frame.
+        ShowWindow(hwnd, 8);
         paint_portal_now(hwnd);
-        ShowWindow(hwnd, 0);
     }
     AnimateWindow(hwnd, 120, flags) != 0
 }
@@ -1553,8 +1568,10 @@ unsafe fn paint_portal_now(hwnd: HWND) {
     extern "system" {
         fn RedrawWindow(hwnd: HWND, rect: *const RECT, rgn: *mut c_void, flags: u32) -> i32;
     }
-    // Invalidate, erase, children, and paint now. Used once at open, not while scrolling.
-    let _ = RedrawWindow(hwnd, std::ptr::null(), std::ptr::null_mut(), 0x0001 | 0x0004 | 0x0080 | 0x0100);
+    // Invalidate, erase, frame, every child, and paint now. Used once at open,
+    // not while scrolling. Hidden children stay blank unless ALLCHILDREN is
+    // combined with UPDATENOW after the portal state is installed.
+    let _ = RedrawWindow(hwnd, std::ptr::null(), std::ptr::null_mut(), 0x0001 | 0x0004 | 0x0080 | 0x0100 | 0x0400);
 }
 
 fn focus_is_editor(state: &PortalState) -> bool {
@@ -1807,6 +1824,24 @@ unsafe fn custom_track(lparam: LPARAM) -> LRESULT {
         state: u32,
         param: isize,
     }
+    if lparam == 0 {
+        return 4;
+    }
+    let draw = &*(lparam as *const Custom);
+    // CDDS_PREPAINT. Draw the whole control here and skip the gray default.
+    // Item codes are not used: a wrong x64 offset was skipping the thumb.
+    if draw.stage == 1 {
+        draw_slider(draw.hdr.hwnd, draw.hdc);
+    }
+    4
+}
+
+unsafe fn draw_slider(hwnd: HWND, hdc: HDC) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetClientRect(hwnd: HWND, rect: *mut RECT) -> i32;
+        fn FillRect(hdc: HDC, rect: *const RECT, brush: HBRUSH) -> i32;
+    }
     #[link(name = "gdi32")]
     extern "system" {
         fn CreatePen(style: i32, width: i32, color: u32) -> *mut c_void;
@@ -1814,79 +1849,46 @@ unsafe fn custom_track(lparam: LPARAM) -> LRESULT {
         fn SelectObject(hdc: HDC, object: *mut c_void) -> *mut c_void;
         fn DeleteObject(object: *mut c_void) -> i32;
         fn Ellipse(hdc: HDC, l: i32, t: i32, r: i32, b: i32) -> i32;
-        fn RoundRect(hdc: HDC, l: i32, t: i32, r: i32, b: i32, w: i32, h: i32) -> i32;
+        fn Rectangle(hdc: HDC, l: i32, t: i32, r: i32, b: i32) -> i32;
     }
-    if lparam == 0 {
-        return 0;
+    let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    if GetClientRect(hwnd, &mut client) == 0 || hdc.is_null() {
+        return;
     }
-    let draw = &*(lparam as *const Custom);
-    if draw.stage == 1 {
-        #[link(name = "user32")]
-        extern "system" {
-            fn GetClientRect(hwnd: HWND, rect: *mut RECT) -> i32;
-            fn FillRect(hdc: HDC, rect: *const RECT, brush: HBRUSH) -> i32;
-        }
-        let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-        GetClientRect(draw.hdr.hwnd, &mut client);
-        let parent = GetParent(draw.hdr.hwnd);
-        let color = state_of(parent).map(|s| s.card_color).unwrap_or(0x0034_2D2B);
-        let brush = CreateSolidBrush(color);
-        FillRect(draw.hdc, &client, brush);
-        DeleteObject(brush as *mut c_void);
-        return 0x20;
+    let parent = GetParent(hwnd);
+    let (card, accent, border) = state_of(parent)
+        .map(|s| (s.card_color, s.title_color, s.border_color))
+        .unwrap_or((0x0034_2D2B, 0x0085_A016, 0x0054_4A46));
+    let bg = CreateSolidBrush(card);
+    FillRect(hdc, &client, bg);
+    DeleteObject(bg as *mut c_void);
+    let value = SendMessageW(hwnd, TBM_GETPOS, 0, 0).clamp(0, 100) as i32;
+    let cy = (client.top + client.bottom) / 2;
+    let x0 = client.left + 10;
+    let x1 = (client.right - 10).max(x0 + 1);
+    let xv = x0 + (x1 - x0) * value / 100;
+    let track = CreateSolidBrush(border);
+    let old = SelectObject(hdc, track as *mut c_void);
+    let _ = Rectangle(hdc, x0, cy - 2, x1, cy + 3);
+    SelectObject(hdc, old);
+    DeleteObject(track as *mut c_void);
+    if value > 0 {
+        let fill = CreateSolidBrush(accent);
+        let old = SelectObject(hdc, fill as *mut c_void);
+        let _ = Rectangle(hdc, x0, cy - 2, xv.max(x0 + 1), cy + 3);
+        SelectObject(hdc, old);
+        DeleteObject(fill as *mut c_void);
     }
-    if draw.stage != 0x0001_0001 {
-        return 0;
-    }
-    let parent = GetParent(draw.hdr.hwnd);
-    let Some(state) = state_of(parent) else { return 0 };
-    let accent = state.title_color;
-    let border = state.border_color;
-    let card = state.card_color;
-    if draw.item == 1 {
-        return 4;
-    }
-    if draw.item == 3 {
-        let pen = CreatePen(0, 1, border);
-        let brush = CreateSolidBrush(border);
-        let old_p = SelectObject(draw.hdc, pen);
-        let old_b = SelectObject(draw.hdc, brush as *mut c_void);
-        let _ = RoundRect(draw.hdc, draw.rc.left, draw.rc.top, draw.rc.right, draw.rc.bottom, 8, 8);
-        let value = SendMessageW(draw.hdr.hwnd, TBM_GETPOS, 0, 0).clamp(0, 100) as i32;
-        if value > 0 {
-            SelectObject(draw.hdc, old_b);
-            DeleteObject(brush as *mut c_void);
-            let fill = CreateSolidBrush(accent);
-            let old_b = SelectObject(draw.hdc, fill as *mut c_void);
-            let span = (draw.rc.right - draw.rc.left).max(1);
-            let end = draw.rc.left + span * value / 100;
-            let _ = RoundRect(draw.hdc, draw.rc.left, draw.rc.top, end, draw.rc.bottom, 8, 8);
-            SelectObject(draw.hdc, old_b);
-            DeleteObject(fill as *mut c_void);
-        } else {
-            SelectObject(draw.hdc, old_b);
-            DeleteObject(brush as *mut c_void);
-        }
-        SelectObject(draw.hdc, old_p);
-        DeleteObject(pen);
-        return 4;
-    }
-    if draw.item == 2 {
-        let hot = draw.state & 1 != 0 || HOVER.load(Ordering::Relaxed) == draw.hdr.hwnd as isize;
-        let fill = if hot { accent } else { 0x00FF_FFFF };
-        let pen = CreatePen(0, 2, accent);
-        let brush = CreateSolidBrush(fill);
-        let old_p = SelectObject(draw.hdc, pen);
-        let old_b = SelectObject(draw.hdc, brush as *mut c_void);
-        let _ = Ellipse(draw.hdc, draw.rc.left, draw.rc.top, draw.rc.right, draw.rc.bottom);
-        SelectObject(draw.hdc, old_b);
-        SelectObject(draw.hdc, old_p);
-        DeleteObject(brush as *mut c_void);
-        DeleteObject(pen);
-        let _ = card;
-        return 4;
-    }
-    0
+    let hot = HOVER.load(Ordering::Relaxed) == hwnd as isize;
+    let thumb = CreateSolidBrush(if hot { accent } else { 0x00FF_FFFF });
+    let rim = CreatePen(0, 2, accent);
+    let old_b = SelectObject(hdc, thumb as *mut c_void);
+    let old_p = SelectObject(hdc, rim);
+    let _ = Ellipse(hdc, xv - 7, cy - 7, xv + 7, cy + 7);
+    SelectObject(hdc, old_b);
+    SelectObject(hdc, old_p);
+    DeleteObject(thumb as *mut c_void);
+    DeleteObject(rim);
 }
 
 unsafe fn paint_header(hwnd: HWND, hdc: HDC) {
@@ -2735,6 +2737,30 @@ mod check_state {
             DestroyWindow(hwnd);
             DestroyWindow(parent as HWND);
         }
+    }
+
+    #[test]
+    fn the_trackbar_notify_stage_is_at_the_x64_custom_draw_offset() {
+        #[repr(C)]
+        struct Hdr {
+            hwnd: *mut std::ffi::c_void,
+            id: usize,
+            code: i32,
+        }
+        #[repr(C)]
+        struct Draw {
+            hdr: Hdr,
+            stage: u32,
+            hdc: *mut std::ffi::c_void,
+            rc: [i32; 4],
+            item: usize,
+            state: u32,
+            param: isize,
+        }
+        assert_eq!(std::mem::offset_of!(Draw, stage), 24);
+        assert_eq!(std::mem::offset_of!(Draw, hdc), 32);
+        assert_eq!(std::mem::offset_of!(Draw, rc), 40);
+        assert_eq!(std::mem::offset_of!(Draw, item), 56);
     }
 }
 
