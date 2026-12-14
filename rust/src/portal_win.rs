@@ -122,6 +122,16 @@ struct PortalState {
     text_color: u32,
     title_color: u32,
     light: bool,
+    preview: Vec<u8>,
+    preview_w: i32,
+    preview_h: i32,
+    preview_y: i32,
+    fade_from: crate::portal_view::SceneChrome,
+    fade_to: crate::portal_view::SceneChrome,
+    fade_start: f64,
+    scene_key: u64,
+    toast_until: f64,
+    blurbs: Vec<(i32, i32, i32, &'static str)>,
 }
 
 pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
@@ -181,6 +191,16 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
             text_color: chrome.text,
             title_color: chrome.accent,
             light,
+            preview: Vec::new(),
+            preview_w: 0,
+            preview_h: 0,
+            preview_y: 0,
+            fade_from: crate::portal_view::scene_chrome(12.0, "sunny", light),
+            fade_to: crate::portal_view::scene_chrome(12.0, "sunny", light),
+            fade_start: 0.0,
+            scene_key: 0,
+            toast_until: 0.0,
+            blurbs: Vec::new(),
         };
         state.font = make_font(hwnd, &cfg.language, false);
         state.heading = make_heading_font(hwnd, &cfg.language);
@@ -384,6 +404,7 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
             ShowWindow(hwnd, 5);
             paint_portal_now(hwnd);
         }
+        start_portal_timer(hwnd);
         SetForegroundWindow(hwnd);
         let _ = first;
         // Do not focus the first combo. A focused dropdown paints a blue
@@ -556,6 +577,7 @@ unsafe fn fill_combo(hwnd: HWND, id: &str, cfg: &AppConfig) {
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == WM_DESTROY {
+        kill_portal_timer(hwnd);
         PORTAL.store(std::ptr::null_mut(), Ordering::SeqCst);
         let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
         if p != 0 {
@@ -579,6 +601,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                         state.settings_open = !state.settings_open;
                     }
                     place(state, hwnd);
+                    state.toast_until = 0.0;
                 }
                 return 1;
             }
@@ -762,6 +785,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             paint_back(hwnd, state.bg_brush);
             1
         }
+        0x0113 => {
+            // WM_TIMER. The header strip is the only thing that keeps moving
+            // while the panel sits idle. Colour fades, the unsaved pulse, and
+            // the save toast stop as soon as they finish.
+            on_portal_timer(state, hwnd);
+            1
+        }
         0x0133 | 0x0134 | 0x0135 | 0x0136 | 0x0138 => {
             let hdc = wparam as HDC;
             let child = lparam as HWND;
@@ -776,7 +806,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             let paired = state.kids.iter().find(|k| k.label == child).map(|k| k.hwnd).unwrap_or(std::ptr::null_mut());
             let paired_hot = !paired.is_null() && (focus == paired || HOVER.load(Ordering::Relaxed) == paired as isize);
             let unsaved = child == state.status && !state.clean;
-            SetTextColor(hdc, if unsaved || title || focused || hover || paired_hot { state.title_color } else { state.text_color });
+            let unsaved_color = if unsaved { pulse_color(state.title_color, state.text_color) } else { state.title_color };
+            SetTextColor(hdc, if unsaved { unsaved_color } else if title || focused || hover || paired_hot { state.title_color } else { state.text_color });
             SetBkColor(hdc, state.card_color);
             state.card_brush as LRESULT
         }
@@ -883,6 +914,7 @@ unsafe fn on_control(state: &mut PortalState, hwnd: HWND, index: usize) {
                     portal_catalog::remix(&mut state.draft);
                     crate::host_log::line("portal: remix kept soundManual");
                     state.clean = false;
+                    note_scene(state);
                     resync(state, false);
                     refresh_sound_labels(state);
                     retitle(state, hwnd);
@@ -916,6 +948,7 @@ unsafe fn on_control(state: &mut PortalState, hwnd: HWND, index: usize) {
         rebuild_tips(state, hwnd, instance);
     }
     state.clean = false;
+    note_scene(state);
     // Every edit, including a slider tick, rewrites row labels. That is what
     // drops " · tự phối" the moment the effect joins soundManual.
     retitle(state, hwnd);
@@ -1010,6 +1043,7 @@ unsafe fn persist(state: &mut PortalState, hwnd: HWND) -> bool {
         Ok(()) => {
             state.saved = state.draft.clone();
             state.clean = true;
+            state.toast_until = unix_now() + 1.6;
             publish(&state.draft);
             refresh_status(state);
             crate::host_log::line("portal: saved config.json");
@@ -1106,9 +1140,10 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
     state.applied_scroll = state.scroll;
     state.scroll_queued = false;
     state.slots.clear();
+    state.blurbs.clear();
     let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     GetClientRect(hwnd, &mut client);
-    let view = content_view(client.bottom - client.top);
+    let view = content_view(hwnd, client.bottom - client.top);
     let dpi = GetDpiForWindow(hwnd).max(96);
     let font_px = ((13 * dpi) / 96).max(12) as i32;
     let labels: Vec<String> = state
@@ -1138,7 +1173,12 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
         ShowWindow(state.sound_hint, 0);
     }
     let width = (client.right - 32).max(120);
-    let mut y = 12 - state.scroll;
+    let dpi = GetDpiForWindow(hwnd).max(96) as i32;
+    let mut y = 8 - state.scroll;
+    state.preview_h = crate::portal_view::px(56, dpi);
+    state.preview_y = y;
+    state.preview_w = (client.right - 24).max(32);
+    y += state.preview_h + 10;
     if !state.title.is_null() {
         ShowWindow(state.title, 5);
         remember(state, state.title, 56, y, width - 140, 36, false);
@@ -1182,7 +1222,13 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
                     let head_h = if section == "SoundTitle" { 34 } else { 22 };
                     ShowWindow(head, 5);
                     remember(state, head, 16, y, width, head_h, false);
-                    y += head_h + 8;
+                    y += head_h + 2;
+                    let blurb = crate::portal_view::section_blurb(section);
+                    if !blurb.is_empty() {
+                        state.blurbs.push((28, y, (width - 24).max(40), blurb));
+                        y += 18;
+                    }
+                    y += 6;
                 }
             }
             if section == "SoundTitle" && state.sound_open && !state.sound_hint.is_null() {
@@ -1195,7 +1241,7 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
         }
         if matches!(spec.id, "save" | "close" | "exit") {
             if !footer_placed {
-                place_footer(state, client.bottom - 46, width);
+                place_footer(state, hwnd, client.bottom, width);
                 footer_placed = true;
             }
             continue;
@@ -1233,7 +1279,7 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
         y += 42;
     }
     if !footer_placed {
-        place_footer(state, client.bottom - 46, width);
+        place_footer(state, hwnd, client.bottom, width);
     }
     // `y` is the client position of the next row. Adding the scroll back gives
     // the real content height, including rows that are currently below the window.
@@ -1268,7 +1314,7 @@ unsafe fn scroll_by(state: &mut PortalState, hwnd: HWND, dy: i32) {
     }
     let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     GetClientRect(hwnd, &mut client);
-    let max_scroll = (state.content - content_view(client.bottom - client.top)).max(0);
+    let max_scroll = (state.content - content_view(hwnd, client.bottom - client.top)).max(0);
     let next = (state.scroll + dy).clamp(0, max_scroll);
     if next == state.scroll {
         return;
@@ -1282,10 +1328,13 @@ unsafe fn scroll_by(state: &mut PortalState, hwnd: HWND, dy: i32) {
     }
 }
 
-const FOOTER_BAND: i32 = 52;
+fn footer_band(hwnd: HWND) -> i32 {
+    let dpi = unsafe { GetDpiForWindow(hwnd).max(96) } as i32;
+    crate::portal_view::px(52, dpi)
+}
 
-fn content_view(client_h: i32) -> i32 {
-    (client_h - FOOTER_BAND).max(1)
+fn content_view(hwnd: HWND, client_h: i32) -> i32 {
+    (client_h - footer_band(hwnd)).max(1)
 }
 
 fn ease_scroll_step(gap: i32) -> i32 {
@@ -1347,14 +1396,14 @@ unsafe fn apply_slots(state: &PortalState, hwnd: HWND) {
     clip_to_footer(state, hwnd);
     let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     GetClientRect(hwnd, &mut client);
-    let band = RECT { left: 0, top: 0, right: client.right, bottom: (client.bottom - FOOTER_BAND).max(0) };
+    let band = RECT { left: 0, top: 0, right: client.right, bottom: (client.bottom - footer_band(hwnd)).max(0) };
     let _ = RedrawWindow(hwnd, &band, std::ptr::null_mut(), 0x0001 | 0x0004 | 0x0080);
 }
 
 unsafe fn log_slider_rows(state: &PortalState, hwnd: HWND) {
     let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     GetClientRect(hwnd, &mut client);
-    let view = content_view(client.bottom - client.top);
+    let view = content_view(hwnd, client.bottom - client.top);
     let max_scroll = (state.content - view).max(0);
     if max_scroll == 0 || state.scroll != max_scroll {
         return;
@@ -1383,7 +1432,10 @@ unsafe fn paint_back(hwnd: HWND, brush: HBRUSH) {
         DeleteObject(owned);
     }
     paint_cards(hwnd, hdc);
+    paint_sky_header(hwnd, hdc);
+    paint_blurbs(hwnd, hdc);
     paint_header(hwnd, hdc);
+    paint_toast(hwnd, hdc);
     paint_focus_ring(hwnd, hdc);
     paint_button_hover(hwnd, hdc);
     EndPaint(hwnd, &ps);
@@ -1434,7 +1486,7 @@ unsafe fn paint_cards(hwnd: HWND, hdc: HDC) {
     let mut card: Option<RECT> = None;
     let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     GetClientRect(hwnd, &mut client);
-    let footer_top = client.bottom - FOOTER_BAND;
+    let footer_top = client.bottom - footer_band(hwnd);
     let flush = |card: &Option<RECT>| {
         let Some(r) = card else { return };
         let bottom = (r.bottom + 10).min(footer_top);
@@ -2125,7 +2177,7 @@ unsafe fn draw_slider(hwnd: HWND, hdc: HDC) {
     let value = SendMessageW(hwnd, TBM_GETPOS, 0, 0).clamp(0, 100) as i32;
     let cy = (client.top + client.bottom) / 2;
     let x0 = client.left + 10;
-    let x1 = (client.right - 10).max(x0 + 1);
+    let x1 = (client.right - 36).max(x0 + 1);
     let xv = x0 + (x1 - x0) * value / 100;
     let track = CreateSolidBrush(border);
     let old = SelectObject(hdc, track as *mut c_void);
@@ -2149,6 +2201,20 @@ unsafe fn draw_slider(hwnd: HWND, hdc: HDC) {
     SelectObject(hdc, old_p);
     DeleteObject(thumb as *mut c_void);
     DeleteObject(rim);
+    #[link(name = "user32")]
+    extern "system" {
+        fn DrawTextW(hdc: HDC, text: *const u16, len: i32, rect: *mut RECT, format: u32) -> i32;
+    }
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn SetBkMode(hdc: HDC, mode: i32) -> i32;
+        fn SetTextColor(hdc: HDC, color: u32) -> u32;
+    }
+    SetBkMode(hdc, 1);
+    SetTextColor(hdc, accent);
+    let label = wide(&format!("{value}"));
+    let mut text = RECT { left: x1 + 4, top: client.top, right: client.right - 2, bottom: client.bottom };
+    let _ = DrawTextW(hdc, label.as_ptr(), (label.len() - 1) as i32, &mut text, 0x0024);
 }
 
 unsafe fn paint_header(hwnd: HWND, hdc: HDC) {
@@ -2320,7 +2386,7 @@ unsafe fn paint_closed_field(hwnd: HWND) {
 unsafe fn clip_to_footer(state: &PortalState, hwnd: HWND) {
     let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     GetClientRect(hwnd, &mut client);
-    let footer_top = client.bottom - FOOTER_BAND;
+    let footer_top = client.bottom - footer_band(hwnd);
     #[link(name = "user32")]
     extern "system" {
         fn SetWindowRgn(hwnd: HWND, rgn: *mut c_void, redraw: i32) -> i32;
@@ -2375,20 +2441,22 @@ unsafe fn set_scroll_info(hwnd: HWND, pos: i32, content: i32, view: i32) {
     let _ = SetScrollInfo(hwnd, 1, &info, 1);
 }
 
-unsafe fn place_footer(state: &mut PortalState, y: i32, width: i32) {
-    let gap = 8;
-    let each = ((width - gap * 2) / 3).max(40);
+unsafe fn place_footer(state: &mut PortalState, hwnd: HWND, client_h: i32, width: i32) {
+    let dpi = GetDpiForWindow(hwnd).max(96) as i32;
+    let (_, y, button_h) = crate::portal_view::scaled_footer(client_h, dpi);
+    let gap = crate::portal_view::px(8, dpi);
+    let each = ((width - gap * 2) / 3).max(crate::portal_view::px(40, dpi));
     for (i, id) in ["close", "exit", "save"].into_iter().enumerate() {
         let Some(kid) = state.kids.iter().find(|k| portal_catalog::specs().get(k.index).map(|s| s.id) == Some(id)) else {
             continue;
         };
         let x = 16 + i as i32 * (each + gap);
-        let hwnd = kid.hwnd;
-        ShowWindow(hwnd, 5);
-        set_tab_style(hwnd, true, i == 0);
-        state.slots.push(Slot { hwnd, x, y, w: each, h: 36, fixed: true });
+        let button = kid.hwnd;
+        ShowWindow(button, 5);
+        set_tab_style(button, true, i == 0);
+        state.slots.push(Slot { hwnd: button, x, y, w: each, h: button_h, fixed: true });
         // HWND_TOP so the footer stays above any row that reached the bottom.
-        let _ = SetWindowPos(hwnd, std::ptr::null_mut(), x, y, each, 36, SWP_NOACTIVATE | 0x0100);
+        let _ = SetWindowPos(button, std::ptr::null_mut(), x, y, each, button_h, SWP_NOACTIVATE | 0x0100);
     }
 }
 
@@ -2404,7 +2472,7 @@ unsafe fn park_control(hwnd: HWND) {
 unsafe fn scroll_edge(state: &mut PortalState, hwnd: HWND, top: bool) {
     let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     GetClientRect(hwnd, &mut client);
-    let max_scroll = (state.content - content_view(client.bottom - client.top)).max(0);
+    let max_scroll = (state.content - content_view(hwnd, client.bottom - client.top)).max(0);
     state.scroll = if top { 0 } else { max_scroll };
     state.scroll_queued = false;
     place(state, hwnd);
@@ -2437,6 +2505,301 @@ pub(crate) unsafe fn release_working_set() {
     }
     let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
     crate::host_log::line("portal: working set released");
+}
+
+fn ui_face(lang: &str, bold: bool) -> (String, bool) {
+    i18n::ui_font("Segoe UI Variable", bold, lang, &["Segoe UI Variable", "Segoe UI", "Yu Gothic UI", "Microsoft YaHei UI"])
+}
+
+fn unix_now() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+fn portal_hour(cfg: &AppConfig) -> f32 {
+    crate::scene::virtual_hour(cfg, crate::time::CivilTime::from_unix_seconds(unix_now()), None)
+}
+
+fn theme_weather(cfg: &AppConfig) -> &'static str {
+    match cfg.weather_preview.as_str() {
+        "rain" => "rain",
+        "storm" => "storm",
+        "snow" => "snow",
+        "cloudy" => "cloudy",
+        "night" => "night",
+        "sunny" => "sunny",
+        _ => "sunny",
+    }
+}
+
+fn scene_stamp(cfg: &AppConfig) -> u64 {
+    let hour = crate::scene::phase_at_hour(portal_hour(cfg)) as u64;
+    let mode = match cfg.time_mode.as_str() {
+        "day" => 1u64,
+        "night" => 2,
+        "real" => 3,
+        _ => 4,
+    };
+    let weather = match theme_weather(cfg) {
+        "rain" => 1u64,
+        "storm" => 2,
+        "snow" => 3,
+        "cloudy" => 4,
+        "night" => 5,
+        _ => 0,
+    };
+    hour.wrapping_mul(131).wrapping_add(mode).wrapping_mul(17).wrapping_add(weather)
+}
+
+fn color_ref(c: crate::color::Rgba) -> u32 {
+    c.b as u32 | ((c.g as u32) << 8) | ((c.r as u32) << 16)
+}
+
+fn pulse_color(accent: u32, text: u32) -> u32 {
+    let wobble = ((unix_now() * 3.2).sin() * 0.5 + 0.5) as f32;
+    let from = crate::color::Rgba::rgb((text & 0xFF) as u8, ((text >> 8) & 0xFF) as u8, ((text >> 16) & 0xFF) as u8);
+    let to = crate::color::Rgba::rgb((accent & 0xFF) as u8, ((accent >> 8) & 0xFF) as u8, ((accent >> 16) & 0xFF) as u8);
+    color_ref(from.mix(to, 0.35 + 0.65 * wobble))
+}
+
+fn shown_chrome(state: &PortalState) -> crate::portal_view::SceneChrome {
+    if state.fade_start <= 0.0 {
+        return state.fade_to;
+    }
+    let t = crate::portal_view::chrome_fade_t((unix_now() - state.fade_start) as f32);
+    crate::portal_view::mix_chrome(state.fade_from, state.fade_to, t)
+}
+
+fn note_scene(state: &mut PortalState) {
+    if system_high_contrast() {
+        return;
+    }
+    let stamp = scene_stamp(&state.draft);
+    if stamp == state.scene_key {
+        return;
+    }
+    state.fade_from = shown_chrome(state);
+    state.fade_to = crate::portal_view::scene_chrome(portal_hour(&state.draft), theme_weather(&state.draft), state.light);
+    state.fade_start = unix_now();
+    state.scene_key = stamp;
+}
+
+unsafe fn apply_shown_chrome(state: &mut PortalState, hwnd: HWND) {
+    if system_high_contrast() {
+        return;
+    }
+    let c = shown_chrome(state);
+    let bg = color_ref(c.back);
+    let card = color_ref(c.card);
+    let border = color_ref(c.border);
+    let text = color_ref(c.text);
+    let accent = color_ref(c.accent);
+    if bg == state.bg_color && card == state.card_color && border == state.border_color && text == state.text_color && accent == state.title_color {
+        return;
+    }
+    state.bg_color = bg;
+    state.card_color = card;
+    state.border_color = border;
+    state.text_color = text;
+    state.title_color = accent;
+    if !state.bg_brush.is_null() {
+        DeleteObject(state.bg_brush);
+    }
+    state.bg_brush = CreateSolidBrush(bg);
+    if !state.card_brush.is_null() {
+        DeleteObject(state.card_brush);
+    }
+    state.card_brush = CreateSolidBrush(card);
+    invalidate_window(hwnd);
+}
+
+const PORTAL_TIMER: usize = 0x51;
+
+unsafe fn start_portal_timer(hwnd: HWND) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetTimer(hwnd: HWND, id: usize, ms: u32, proc: *const c_void) -> usize;
+    }
+    let _ = SetTimer(hwnd, PORTAL_TIMER, 33, std::ptr::null());
+}
+
+unsafe fn kill_portal_timer(hwnd: HWND) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn KillTimer(hwnd: HWND, id: usize) -> i32;
+    }
+    let _ = KillTimer(hwnd, PORTAL_TIMER);
+}
+
+unsafe fn on_portal_timer(state: &mut PortalState, hwnd: HWND) {
+    let stamp = scene_stamp(&state.draft);
+    if stamp != state.scene_key {
+        note_scene(state);
+    }
+    if state.fade_start > 0.0 {
+        apply_shown_chrome(state, hwnd);
+        if crate::portal_view::chrome_fade_t((unix_now() - state.fade_start) as f32) >= 1.0 {
+            state.fade_from = state.fade_to;
+            state.fade_start = 0.0;
+        }
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn InvalidateRect(hwnd: HWND, rect: *const RECT, erase: i32) -> i32;
+        fn IsWindowVisible(hwnd: HWND) -> i32;
+    }
+    if IsWindowVisible(hwnd) == 0 {
+        return;
+    }
+    let top = state.preview_y.max(0);
+    let band = RECT { left: 8, top, right: state.preview_w + 24, bottom: top + state.preview_h.max(1) };
+    let _ = InvalidateRect(hwnd, &band, 0);
+    if !state.clean && !state.status.is_null() {
+        let _ = InvalidateRect(state.status, std::ptr::null(), 0);
+    }
+    if state.toast_until > unix_now() {
+        let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        GetClientRect(hwnd, &mut client);
+        let toast = RECT {
+            left: client.right / 2 - 90,
+            top: client.bottom - footer_band(hwnd) - 36,
+            right: client.right / 2 + 90,
+            bottom: client.bottom - footer_band(hwnd) - 4,
+        };
+        let _ = InvalidateRect(hwnd, &toast, 0);
+    }
+}
+
+unsafe fn paint_sky_header(hwnd: HWND, hdc: HDC) {
+    let Some(state) = state_of(hwnd) else { return };
+    if state.preview_h < 8 || state.preview_w < 8 || state.preview_y + state.preview_h <= 0 {
+        return;
+    }
+    let w = state.preview_w;
+    let h = state.preview_h;
+    let need = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+    if state.preview.len() != need {
+        state.preview.resize(need, 0);
+        state.preview_w = w;
+    }
+    let hour = portal_hour(&state.draft);
+    let weather = theme_weather(&state.draft);
+    crate::portal_view::paint_sky_strip(&mut state.preview, w, h, hour, weather, unix_now() as f32);
+    #[repr(C)]
+    struct Info {
+        size: u32,
+        width: i32,
+        height: i32,
+        planes: u16,
+        bit: u16,
+        compress: u32,
+        size_image: u32,
+        xppm: i32,
+        yppm: i32,
+        clr_used: u32,
+        clr_imp: u32,
+    }
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn SetDIBitsToDevice(hdc: HDC, x: i32, y: i32, w: u32, h: u32, src_x: i32, src_y: i32, start: u32, lines: u32, bits: *const u8, info: *const Info, usage: u32) -> i32;
+    }
+    let info = Info {
+        size: std::mem::size_of::<Info>() as u32,
+        width: w,
+        height: -h,
+        planes: 1,
+        bit: 32,
+        compress: 0,
+        size_image: 0,
+        xppm: 0,
+        yppm: 0,
+        clr_used: 0,
+        clr_imp: 0,
+    };
+    let _ = SetDIBitsToDevice(hdc, 12, state.preview_y.max(0), w as u32, h as u32, 0, 0, 0, h as u32, state.preview.as_ptr(), &info, 0);
+}
+
+unsafe fn paint_blurbs(hwnd: HWND, hdc: HDC) {
+    let Some(state) = state_of(hwnd) else { return };
+    if state.blurbs.is_empty() {
+        return;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn DrawTextW(hdc: HDC, text: *const u16, len: i32, rect: *mut RECT, format: u32) -> i32;
+    }
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn SelectObject(hdc: HDC, object: *mut c_void) -> *mut c_void;
+        fn SetBkMode(hdc: HDC, mode: i32) -> i32;
+        fn SetTextColor(hdc: HDC, color: u32) -> u32;
+    }
+    let font = if state.font.is_null() { GetStockObject(DEFAULT_GUI_FONT) } else { state.font };
+    let old = SelectObject(hdc, font);
+    SetBkMode(hdc, 1);
+    SetTextColor(hdc, state.text_color);
+    let footer = {
+        let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        GetClientRect(hwnd, &mut client);
+        client.bottom - footer_band(hwnd)
+    };
+    for (x, y, w, text) in &state.blurbs {
+        if *y + 16 <= 0 || *y >= footer {
+            continue;
+        }
+        let wide_text = wide(text);
+        let mut rect = RECT { left: *x, top: *y, right: *x + *w, bottom: *y + 16 };
+        let _ = DrawTextW(hdc, wide_text.as_ptr(), (wide_text.len() - 1) as i32, &mut rect, 0x0020);
+    }
+    if !old.is_null() {
+        SelectObject(hdc, old);
+    }
+}
+
+unsafe fn paint_toast(hwnd: HWND, hdc: HDC) {
+    let Some(state) = state_of(hwnd) else { return };
+    let left = state.toast_until - unix_now();
+    if left <= 0.0 {
+        return;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn DrawTextW(hdc: HDC, text: *const u16, len: i32, rect: *mut RECT, format: u32) -> i32;
+        fn GetClientRect(hwnd: HWND, rect: *mut RECT) -> i32;
+    }
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreatePen(style: i32, width: i32, color: u32) -> *mut c_void;
+        fn CreateSolidBrush(color: u32) -> HBRUSH;
+        fn SelectObject(hdc: HDC, object: *mut c_void) -> *mut c_void;
+        fn DeleteObject(object: *mut c_void) -> i32;
+        fn RoundRect(hdc: HDC, l: i32, t: i32, r: i32, b: i32, w: i32, h: i32) -> i32;
+        fn SetBkMode(hdc: HDC, mode: i32) -> i32;
+        fn SetTextColor(hdc: HDC, color: u32) -> u32;
+    }
+    let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    GetClientRect(hwnd, &mut client);
+    let top = client.bottom - footer_band(hwnd) - 40;
+    let rect = RECT { left: client.right / 2 - 88, top, right: client.right / 2 + 88, bottom: top + 28 };
+    let pen = CreatePen(0, 1, state.title_color);
+    let brush = CreateSolidBrush(state.title_color);
+    let old_p = SelectObject(hdc, pen);
+    let old_b = SelectObject(hdc, brush as *mut c_void);
+    let _ = RoundRect(hdc, rect.left, rect.top, rect.right, rect.bottom, 14, 14);
+    SelectObject(hdc, old_b);
+    SelectObject(hdc, old_p);
+    DeleteObject(brush as *mut c_void);
+    DeleteObject(pen);
+    SetBkMode(hdc, 1);
+    SetTextColor(hdc, 0x00FF_FFFF);
+    let font = if state.font.is_null() { GetStockObject(DEFAULT_GUI_FONT) } else { state.font };
+    let old = SelectObject(hdc, font);
+    let label = wide(&i18n::text("Saved"));
+    let mut text = rect;
+    let _ = DrawTextW(hdc, label.as_ptr(), (label.len() - 1) as i32, &mut text, 0x0025);
+    if !old.is_null() {
+        SelectObject(hdc, old);
+    }
+    let _ = left;
 }
 
 struct Chrome {
@@ -2487,8 +2850,14 @@ unsafe fn apply_chrome(state: &mut PortalState, hwnd: HWND) {
         let bg = sys_color(5);
         (bg, bg, bg, sys_color(8), sys_color(13))
     } else {
-        let c = chrome_colors(light);
-        (c.bg, c.card, c.border, c.text, c.accent)
+        let hour = portal_hour(&state.draft);
+        let weather = theme_weather(&state.draft);
+        let c = crate::portal_view::scene_chrome(hour, weather, light);
+        state.fade_from = c;
+        state.fade_to = c;
+        state.fade_start = 0.0;
+        state.scene_key = scene_stamp(&state.draft);
+        (color_ref(c.back), color_ref(c.card), color_ref(c.border), color_ref(c.text), color_ref(c.accent))
     };
     state.light = light || contrast;
     state.bg_color = bg;
@@ -2526,21 +2895,21 @@ fn system_uses_light() -> bool {
 unsafe fn make_title_font(hwnd: HWND, lang: &str) -> HFONT {
     let dpi = if hwnd.is_null() { 96 } else { GetDpiForWindow(hwnd).max(96) };
     let px = -(((20 * dpi) / 96).max(16) as i32);
-    let (face, _) = i18n::ui_font("Segoe UI", true, lang, &["Segoe UI", "Yu Gothic UI", "Microsoft YaHei UI"]);
+    let (face, _) = ui_face(lang, true);
     CreateFontW(px, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, wide(&face).as_ptr())
 }
 
 unsafe fn make_heading_font(hwnd: HWND, lang: &str) -> HFONT {
     let dpi = if hwnd.is_null() { 96 } else { GetDpiForWindow(hwnd).max(96) };
     let px = -(((14 * dpi) / 96).max(13) as i32);
-    let (face, _) = i18n::ui_font("Segoe UI", true, lang, &["Segoe UI", "Yu Gothic UI", "Microsoft YaHei UI"]);
+    let (face, _) = ui_face(lang, true);
     CreateFontW(px, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, wide(&face).as_ptr())
 }
 
 unsafe fn make_font(hwnd: HWND, lang: &str, bold: bool) -> HFONT {
     let dpi = if hwnd.is_null() { 96 } else { GetDpiForWindow(hwnd).max(96) };
     let px = -(((13 * dpi) / 96).max(12) as i32);
-    let (face, semi) = i18n::ui_font("Segoe UI", bold, lang, &["Segoe UI", "Yu Gothic UI", "Microsoft YaHei UI"]);
+    let (face, semi) = ui_face(lang, bold);
     let weight = if semi || bold { 600 } else { 400 };
     CreateFontW(px, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, wide(&face).as_ptr())
 }
@@ -2807,7 +3176,7 @@ unsafe fn jump_section(state: &mut PortalState, hwnd: HWND, index: usize) {
     let rel = child.top - parent.top;
     let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     GetClientRect(hwnd, &mut client);
-    let max_scroll = (state.content - content_view(client.bottom - client.top)).max(0);
+    let max_scroll = (state.content - content_view(hwnd, client.bottom - client.top)).max(0);
     state.scroll = (state.scroll + rel - 12).clamp(0, max_scroll);
     place(state, hwnd);
     crate::host_log::line(&format!("portal: jump section {key}"));

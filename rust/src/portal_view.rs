@@ -680,6 +680,257 @@ impl PortalView {
     }
 }
 
+/// Colours for the settings window, taken from the live sky and nudged so text stays readable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SceneChrome {
+    pub back: Rgba,
+    pub card: Rgba,
+    pub border: Rgba,
+    pub text: Rgba,
+    pub sub: Rgba,
+    pub accent: Rgba,
+    pub slider: Rgba,
+}
+
+/// One short line under a section title. Vietnamese, and short enough for one row.
+pub fn section_blurb(key: &str) -> &'static str {
+    match key {
+        "InfoTitle" => "Nơi và bầu trời đang hiện",
+        "WeatherTitle" => "Mây, mưa và gió của khung cảnh",
+        "SeasonTitle" => "Sắc mùa trên đường phố",
+        "SceneryTitle" => "Ngày đêm, tàu và những chi tiết nhỏ",
+        "SoundTitle" => "Âm thanh hoà cùng cảnh",
+        "SystemTitle" => "Phím tắt, ngôn ngữ, lúc khởi động",
+        "UpdateTitle" => "Bản mới, khi bạn muốn",
+        _ => "",
+    }
+}
+
+fn weather_shift(sky: Rgba, glow: Rgba, weather: &str) -> (Rgba, Rgba) {
+    match weather {
+        "rain" => (sky.mix(Rgba::rgb(70, 96, 120), 0.45), glow.mix(Rgba::rgb(150, 180, 200), 0.55)),
+        "storm" => (sky.mix(Rgba::rgb(36, 32, 64), 0.55), glow.mix(Rgba::rgb(180, 160, 255), 0.4)),
+        "snow" => (sky.mix(Rgba::rgb(210, 224, 236), 0.5), glow.mix(Rgba::rgb(230, 240, 255), 0.45)),
+        "cloudy" => (sky.mix(Rgba::rgb(120, 128, 140), 0.35), glow.mix(Rgba::rgb(180, 186, 196), 0.4)),
+        "night" => (sky.mix(Rgba::rgb(12, 16, 36), 0.55), glow.mix(Rgba::rgb(210, 220, 255), 0.5)),
+        _ => (sky, glow),
+    }
+}
+
+/// Panel palette for this hour and weather. Light mode lifts the same hue toward paper.
+pub fn scene_chrome(hour: f32, weather: &str, light: bool) -> SceneChrome {
+    let pal = crate::scene::palette_at(hour.rem_euclid(24.0));
+    let (sky, glow) = weather_shift(pal[0], pal[3], weather);
+    let paper = if light { Rgba::rgb(255, 252, 248) } else { Rgba::rgb(16, 14, 20) };
+    let ink = if light { Rgba::rgb(32, 26, 28) } else { Rgba::rgb(246, 242, 236) };
+    let lift = if light { 0.84 } else { 0.58 };
+    let back = sky.mix(paper, lift);
+    let card = sky.mix(paper, if light { 0.92 } else { 0.42 });
+    let border = sky.mix(ink, if light { 0.16 } else { 0.28 });
+    let accent_base = if light { Rgba::rgb(12, 104, 96) } else { Rgba::rgb(255, 186, 96) };
+    let accent = glow.mix(accent_base, 0.42);
+    SceneChrome {
+        back,
+        card,
+        border,
+        text: ink,
+        sub: ink.mix(sky, 0.42),
+        accent,
+        slider: accent.mix(glow, 0.35),
+    }
+}
+
+pub fn mix_chrome(from: SceneChrome, to: SceneChrome, t: f32) -> SceneChrome {
+    let m = |a: Rgba, b: Rgba| a.mix(b, t);
+    SceneChrome {
+        back: m(from.back, to.back),
+        card: m(from.card, to.card),
+        border: m(from.border, to.border),
+        text: m(from.text, to.text),
+        sub: m(from.sub, to.sub),
+        accent: m(from.accent, to.accent),
+        slider: m(from.slider, to.slider),
+    }
+}
+
+/// Smooth 0→1 over half a second. The panel uses this when day, night, or weather changes.
+pub fn chrome_fade_t(elapsed_secs: f32) -> f32 {
+    let u = (elapsed_secs / 0.5).clamp(0.0, 1.0);
+    u * u * (3.0 - 2.0 * u)
+}
+
+/// Footer band, button top, and button height at `dpi`. The button stays inside the client.
+pub fn scaled_footer(client_h: i32, dpi: i32) -> (i32, i32, i32) {
+    let band = px(52, dpi);
+    let button = px(36, dpi);
+    let mut top = client_h - px(46, dpi);
+    if top + button > client_h {
+        top = (client_h - button).max(0);
+    }
+    if top < 0 {
+        top = 0;
+    }
+    let _ = band;
+    (band, top, button)
+}
+
+fn put_bgra(pixels: &mut [u8], width: i32, x: i32, y: i32, c: Rgba) {
+    if x < 0 || y < 0 || x >= width {
+        return;
+    }
+    let height = if width <= 0 { 0 } else { pixels.len() / (width as usize * 4) };
+    if (y as usize) >= height {
+        return;
+    }
+    let i = (y as usize * width as usize + x as usize) * 4;
+    if i + 3 >= pixels.len() {
+        return;
+    }
+    let a = c.a as u32;
+    if a == 0 {
+        return;
+    }
+    if a >= 255 {
+        pixels[i] = c.b;
+        pixels[i + 1] = c.g;
+        pixels[i + 2] = c.r;
+        pixels[i + 3] = 255;
+        return;
+    }
+    let inv = 255 - a;
+    pixels[i] = ((c.b as u32 * a + pixels[i] as u32 * inv) / 255) as u8;
+    pixels[i + 1] = ((c.g as u32 * a + pixels[i + 1] as u32 * inv) / 255) as u8;
+    pixels[i + 2] = ((c.r as u32 * a + pixels[i + 2] as u32 * inv) / 255) as u8;
+    pixels[i + 3] = 255;
+}
+
+fn fill_disc(pixels: &mut [u8], width: i32, cx: i32, cy: i32, r: i32, c: Rgba) {
+    let r2 = r * r;
+    for y in (cy - r)..=(cy + r) {
+        for x in (cx - r)..=(cx + r) {
+            let dx = x - cx;
+            let dy = y - cy;
+            if dx * dx + dy * dy <= r2 {
+                put_bgra(pixels, width, x, y, c);
+            }
+        }
+    }
+}
+
+/// Miniature of the taskbar sky: the same palette and arc, no icons and no place names.
+pub fn paint_sky_strip(pixels: &mut [u8], width: i32, height: i32, hour: f32, weather: &str, tick: f32) {
+    let width = width.max(0);
+    let height = height.max(0);
+    let need = (width as usize).saturating_mul(height as usize).saturating_mul(4);
+    if width < 8 || height < 8 || pixels.len() < need {
+        return;
+    }
+    let hour = hour.rem_euclid(24.0);
+    let pal = crate::scene::palette_at(hour);
+    let (top, glow) = weather_shift(pal[0], pal[3], weather);
+    let (mid, _) = weather_shift(pal[1], pal[3], weather);
+    let (bot, _) = weather_shift(pal[2], pal[3], weather);
+    for y in 0..height {
+        let f = y as f32 / height as f32;
+        let c = if f < 0.55 { top.mix(mid, f / 0.55) } else { mid.mix(bot, (f - 0.55) / 0.45) };
+        for x in 0..width {
+            put_bgra(pixels, width, x, y, c);
+        }
+    }
+    let night = hour < 5.0 || hour >= 19.5;
+    if night {
+        for i in 0..16 {
+            let x = ((i * 97 + 13) as i32) % width;
+            let y = ((i * 41) as i32) % (height / 2).max(1);
+            let tw = 0.45 + 0.55 * (tick * 1.6 + i as f32).sin();
+            let a = (180.0 * tw) as u8;
+            put_bgra(pixels, width, x, y, Rgba::new(255, 248, 230, a));
+        }
+    }
+    let day = (5.5..18.5).contains(&hour);
+    let t = if day { crate::scene::sun_arc_t(hour) } else { crate::scene::moon_arc_t(hour) };
+    let t = t.clamp(0.02, 0.98);
+    let r = (height as f32 * 0.16).clamp(3.0, 8.0);
+    let (ax, ay, _) = crate::scene::arc_point(t, r, width as f32, height as f32 * 0.78);
+    let disc = if day { glow.mix(Rgba::rgb(255, 220, 120), 0.35) } else { Rgba::rgb(236, 236, 228) };
+    fill_disc(pixels, width, ax.round() as i32, ay.round() as i32, r.round() as i32, disc);
+    let veil = match weather {
+        "rain" | "storm" => 90,
+        "snow" | "cloudy" => 50,
+        _ => 28,
+    };
+    for i in 0..4 {
+        let drift = (tick * 18.0 + i as f32 * (width as f32 * 0.28)) % (width as f32 + 40.0);
+        let cx = drift as i32 - 20;
+        let cy = height / 5 + (i as i32 % 2) * (height / 7);
+        fill_disc(pixels, width, cx, cy, height / 7, Rgba::new(255, 255, 255, veil));
+        fill_disc(pixels, width, cx + height / 6, cy + 1, height / 9, Rgba::new(255, 255, 255, veil));
+    }
+    let ground = Rgba::rgb(28, 32, 40).mix(bot, 0.35);
+    for x in 0..width {
+        let wave = ((x as f32) * 0.04).sin() * (height as f32 * 0.06);
+        let gy = (height as f32 * 0.78 + wave) as i32;
+        for y in gy..height {
+            put_bgra(pixels, width, x, y, ground);
+        }
+        if x % 37 < 8 {
+            let bh = 6 + (x % 5) * 2;
+            for y in (gy - bh)..gy {
+                put_bgra(pixels, width, x, y, ground.mix(Rgba::rgb(20, 18, 24), 0.4));
+            }
+        }
+    }
+    if weather == "rain" || weather == "storm" {
+        for i in 0..24 {
+            let x = ((i * 29 + (tick * 40.0) as i32) % width.max(1) + width) % width;
+            let y0 = (i * 17) % height;
+            for k in 0..6 {
+                put_bgra(pixels, width, x, y0 + k, Rgba::new(190, 210, 230, 140));
+            }
+        }
+    }
+    if weather == "snow" {
+        for i in 0..18 {
+            let x = ((i * 41 + (tick * 12.0) as i32) % width.max(1) + width) % width;
+            let y = ((i * 23 + (tick * 10.0) as i32) % height.max(1) + height) % height;
+            fill_disc(pixels, width, x, y, 1, Rgba::new(255, 255, 255, 220));
+        }
+    }
+}
+
+/// A settings card with the live sky strip on top. No taskbar icons and no personal data.
+pub fn render_panel_sample(width: i32, height: i32, hour: f32, weather: &str, tick: f32) -> Vec<u8> {
+    let width = width.max(1);
+    let height = height.max(1);
+    let mut pixels = vec![0u8; width as usize * height as usize * 4];
+    let chrome = scene_chrome(hour, weather, false);
+    for y in 0..height {
+        for x in 0..width {
+            put_bgra(&mut pixels, width, x, y, chrome.back);
+        }
+    }
+    let strip_h = (height / 5).clamp(36, 72);
+    paint_sky_strip(&mut pixels, width, strip_h, hour, weather, tick);
+    let card_top = strip_h + 12;
+    let card_bot = (height - 16).max(card_top + 8);
+    for y in card_top..card_bot {
+        for x in 12..(width - 12).max(13) {
+            put_bgra(&mut pixels, width, x, y, chrome.card);
+        }
+    }
+    let track_y = card_top + (card_bot - card_top) / 2;
+    for x in 28..(width - 28).max(29) {
+        put_bgra(&mut pixels, width, x, track_y, chrome.border);
+        put_bgra(&mut pixels, width, x, track_y + 1, chrome.border);
+        if x < width / 2 {
+            put_bgra(&mut pixels, width, x, track_y, chrome.slider);
+            put_bgra(&mut pixels, width, x, track_y + 1, chrome.slider);
+        }
+    }
+    fill_disc(&mut pixels, width, width / 2, track_y, 6, chrome.accent);
+    pixels
+}
+
 /// Paint the same rows the Win32 portal lists, into a BGRA buffer.
 /// Unix settings windows use this. It is not the WinForms card layout.
 pub fn paint_portal(view: &PortalView, pixels: &mut [u8], width: i32, height: i32) {
@@ -803,5 +1054,149 @@ mod tests {
         assert!(!text.contains("autostart"), "{text}");
         assert!(!text.contains("autoupdate"), "{text}");
         assert!(!text.contains("minimized"), "{text}");
+    }
+
+    #[test]
+    fn the_panel_palette_follows_the_hour_and_the_weather() {
+        let dawn = scene_chrome(6.0, "sunny", false);
+        let day = scene_chrome(12.0, "sunny", false);
+        let dusk = scene_chrome(18.6, "sunny", false);
+        let night = scene_chrome(22.0, "sunny", false);
+        assert_ne!(dawn.back, day.back);
+        assert_ne!(day.back, dusk.back);
+        assert_ne!(dusk.back, night.back);
+        assert_ne!(day.accent, night.accent);
+        let rain = scene_chrome(12.0, "rain", false);
+        assert_ne!(rain.back, day.back);
+        assert!(rain.back.b as i32 + rain.back.g as i32 >= day.back.b as i32);
+        assert_eq!(mix_chrome(day, night, 0.0), day);
+        assert_eq!(mix_chrome(day, night, 1.0), night);
+        let mid = mix_chrome(day, night, 0.5);
+        assert_ne!(mid.back, day.back);
+        assert_ne!(mid.back, night.back);
+        assert!((chrome_fade_t(0.0) - 0.0).abs() < 0.001);
+        assert!((chrome_fade_t(0.5) - 1.0).abs() < 0.001);
+        let early = chrome_fade_t(0.1);
+        assert!(early > 0.0 && early < 0.5, "the first moment of a phase change should still be mostly the old colour, got {early}");
+        for key in ["InfoTitle", "WeatherTitle", "SeasonTitle", "SceneryTitle", "SoundTitle", "SystemTitle", "UpdateTitle"] {
+            let line = section_blurb(key);
+            assert!(!line.is_empty(), "{key}");
+            assert!(line.chars().count() <= 42, "{key} is too long: {line}");
+        }
+    }
+
+    #[test]
+    fn the_footer_stays_inside_the_window_at_100_125_and_150_percent() {
+        for dpi in [96, 120, 144] {
+            for client_h in [560, 720, 900] {
+                let scaled_h = px(client_h, dpi);
+                let (band, top, button) = scaled_footer(scaled_h, dpi);
+                assert!(band > 0 && button > 0, "dpi {dpi}");
+                assert!(top >= 0, "dpi {dpi} top {top}");
+                assert!(top + button <= scaled_h, "dpi {dpi}: button ends at {} past {scaled_h}", top + button);
+                assert!(scaled_h - band <= top + px(16, dpi), "the button should sit in the footer band at {dpi}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_header_strip_shows_a_day_sun_and_a_night_sky() {
+        let w = 320;
+        let h = 56;
+        let mut day = vec![0u8; (w * h * 4) as usize];
+        let mut night = vec![0u8; (w * h * 4) as usize];
+        paint_sky_strip(&mut day, w, h, 12.0, "sunny", 0.4);
+        paint_sky_strip(&mut night, w, h, 23.0, "sunny", 0.4);
+        let sample = |buf: &[u8], x: i32, y: i32| -> i32 {
+            let i = ((y * w + x) * 4) as usize;
+            buf[i + 2] as i32 + buf[i + 1] as i32 + buf[i] as i32
+        };
+        let day_sky = sample(&day, 8, 6);
+        let night_sky = sample(&night, 8, 6);
+        assert!(day_sky > night_sky + 40, "noon sky {day_sky} should be brighter than night {night_sky}");
+        let mut brightest = 0;
+        for y in 0..h / 2 {
+            for x in w / 4..3 * w / 4 {
+                brightest = brightest.max(sample(&day, x, y));
+            }
+        }
+        assert!(brightest > day_sky + 30, "the sun disc should read brighter than the sky, {brightest} vs {day_sky}");
+        let card = render_panel_sample(480, 220, 18.6, "rain", 1.2);
+        assert_eq!(card.len(), 480 * 220 * 4);
+        if let Some(dir) = std::env::var_os("PORTAL_SHOTS") {
+            let dir = std::path::PathBuf::from(dir);
+            let _ = std::fs::create_dir_all(&dir);
+            for (name, hour, weather) in [
+                ("panel-dawn", 6.2, "sunny"),
+                ("panel-day", 12.0, "sunny"),
+                ("panel-dusk", 18.6, "sunny"),
+                ("panel-night", 22.5, "night"),
+                ("panel-rain", 15.0, "rain"),
+            ] {
+                let px = render_panel_sample(640, 280, hour, weather, 0.8);
+                let path = dir.join(format!("{name}.png"));
+                let _ = write_png(&path, 640, 280, &px);
+            }
+        }
+    }
+
+    fn write_png(path: &std::path::Path, w: u32, h: u32, bgra: &[u8]) -> std::io::Result<()> {
+        fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+            let mut out = Vec::new();
+            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            out.extend_from_slice(kind);
+            out.extend_from_slice(data);
+            let mut crc = 0xFFFF_FFFFu32;
+            for b in kind.iter().chain(data.iter()) {
+                crc ^= *b as u32;
+                for _ in 0..8 {
+                    let bit = crc & 1;
+                    crc >>= 1;
+                    if bit == 1 {
+                        crc ^= 0xEDB8_8320;
+                    }
+                }
+            }
+            out.extend_from_slice(&(!crc).to_be_bytes());
+            out
+        }
+        let mut raw = Vec::with_capacity((w as usize + 1) * h as usize * 4);
+        for y in 0..h as usize {
+            raw.push(0);
+            for x in 0..w as usize {
+                let i = (y * w as usize + x) * 4;
+                raw.push(bgra[i + 2]);
+                raw.push(bgra[i + 1]);
+                raw.push(bgra[i]);
+                raw.push(255);
+            }
+        }
+        let mut zlib = vec![0x78, 0x01];
+        let mut i = 0;
+        while i < raw.len() {
+            let n = (raw.len() - i).min(65535);
+            let last = i + n == raw.len();
+            zlib.push(if last { 1 } else { 0 });
+            zlib.extend_from_slice(&(n as u16).to_le_bytes());
+            zlib.extend_from_slice(&(!(n as u16)).to_le_bytes());
+            zlib.extend_from_slice(&raw[i..i + n]);
+            i += n;
+        }
+        let mut s1 = 1u32;
+        let mut s2 = 0u32;
+        for b in &raw {
+            s1 = (s1 + *b as u32) % 65521;
+            s2 = (s2 + s1) % 65521;
+        }
+        zlib.extend_from_slice(&((s2 << 16) | s1).to_be_bytes());
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(&w.to_be_bytes());
+        ihdr.extend_from_slice(&h.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend(chunk(b"IHDR", &ihdr));
+        png.extend(chunk(b"IDAT", &zlib));
+        png.extend(chunk(b"IEND", &[]));
+        std::fs::write(path, png)
     }
 }
