@@ -116,7 +116,10 @@ pub fn follow_arc(prev: f32, target: f32, dt: f32) -> f32 {
         return target;
     }
     let dt = if dt.is_finite() { dt.clamp(1.0 / 120.0, 0.1) } else { 1.0 / 30.0 };
-    let k = 1.0 - (-dt / 0.45).exp();
+    // A day-to-night jump is only a few hundredths of the arc, which is still
+    // tens of pixels. Tau of a few seconds glides that instead of arriving in
+    // under two seconds. A normal frame stays under the 0.02 threshold above.
+    let k = 1.0 - (-dt / 2.8).exp();
     let next = prev + d * k;
     if wrapped && next < 0.0 {
         next + 1.0
@@ -332,7 +335,12 @@ mod motion_tests {
     #[test]
     fn a_moon_jump_eases_and_a_normal_step_is_exact() {
         let eased = follow_arc(0.10, 0.50, 1.0 / 30.0);
-        assert!(eased > 0.10 && eased < 0.25, "{eased}");
+        assert!(eased > 0.10 && eased < 0.13, "one frame should barely move, got {eased}");
+        let mut t = 0.10;
+        for _ in 0..90 {
+            t = follow_arc(t, 0.50, 1.0 / 30.0);
+        }
+        assert!(t > 0.28 && t < 0.50, "three seconds of easing, got {t}");
         assert!((follow_arc(0.40, 0.401, 1.0 / 30.0) - 0.401).abs() < 0.0001);
         let across = follow_arc(0.96, 0.04, 1.0 / 30.0);
         assert!(across > 0.96 || across < 0.08, "{across}");

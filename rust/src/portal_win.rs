@@ -347,6 +347,7 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
         );
         state.syncing = false;
         let _ = SetWindowPos(hwnd, std::ptr::null_mut(), 80, 60, 720, 780, SWP_NOZORDER);
+        clamp_to_work_area(hwnd);
         set_text(hwnd, &i18n::text("SettingsTitle"));
         theme_child(hwnd, light || system_high_contrast());
         apply_chrome(&mut state, hwnd);
@@ -427,6 +428,9 @@ pub unsafe fn filter_dialog(msg: &MSG) -> bool {
         }
     }
     if owned && msg.message == WM_KEYDOWN && msg.wParam == 0x1B {
+        if close_dropped_combo(msg.hwnd) {
+            return true;
+        }
         let _ = SendMessageW(portal, WM_CLOSE, 0, 0);
         return true;
     }
@@ -457,7 +461,7 @@ unsafe fn create_child(parent: HWND, instance: windows_sys::Win32::Foundation::H
     let name = portal_catalog::accessible_name(spec);
     let (class, style, text) = match spec.kind {
         Kind::Combo => ("COMBOBOX", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | CBS_HASSTRINGS | 0x0010 | WS_VSCROLL_STYLE, String::new()),
-        Kind::Check => ("BUTTON", WS_CHILD | WS_VISIBLE | WS_TABSTOP | 0x000B, portal_catalog::button_caption(&name)),
+        Kind::Check => ("BUTTON", check_button_style(), portal_catalog::button_caption(&name)),
         Kind::Button => ("BUTTON", WS_CHILD | WS_VISIBLE | WS_TABSTOP | 0x000B, portal_catalog::button_caption(&name)),
         Kind::Slider => ("msctls_trackbar32", WS_CHILD | WS_VISIBLE | WS_TABSTOP, String::new()),
         Kind::Number => ("EDIT", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, portal_catalog::number_text(cfg, spec.id)),
@@ -504,6 +508,13 @@ unsafe fn create_child(parent: HWND, instance: windows_sys::Win32::Foundation::H
         Kind::Button => {}
     }
     hwnd
+}
+
+fn check_button_style() -> u32 {
+    // BS_AUTOCHECKBOX, not BS_OWNERDRAW. An owner-drawn button ignores
+    // BM_SETCHECK, so a checked config paints empty and a click reads 0 and
+    // saves the opposite value.
+    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX
 }
 
 const WS_VSCROLL_STYLE: u32 = 0x0020_0000;
@@ -564,17 +575,6 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 if code == 3 || code == 4 || code == 6 || code == 7 || code == 0x0100 || code == 0x0200 {
                     // Focus in or out. Repaint so the label color and the focus ring follow the key.
                     invalidate_window(hwnd);
-                }
-                if code == BN_CLICKED {
-                    if let Some(spec) = portal_catalog::specs().get(index) {
-                        if spec.kind == Kind::Check {
-                            if let Some(kid) = state.kids.iter().find(|k| k.index == index) {
-                                let on = SendMessageW(kid.hwnd, BM_GETCHECK, 0, 0) != BST_CHECKED as isize;
-                                let _ = SendMessageW(kid.hwnd, BM_SETCHECK, if on { BST_CHECKED } else { 0 }, 0);
-                                invalidate_window(kid.hwnd);
-                            }
-                        }
-                    }
                 }
                 if code == CBN_SELCHANGE || code == BN_CLICKED || code == 0x0200 {
                     on_control(state, hwnd, index);
@@ -641,6 +641,19 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             let info = &mut *(lparam as *mut MinMax);
             info.min_track.x = 720;
             info.min_track.y = 560;
+            let (max_w, max_h) = work_size(hwnd);
+            if max_w > 0 {
+                info.max_track.x = max_w;
+                if info.min_track.x > max_w {
+                    info.min_track.x = max_w;
+                }
+            }
+            if max_h > 0 {
+                info.max_track.y = max_h;
+                if info.min_track.y > max_h {
+                    info.min_track.y = max_h;
+                }
+            }
             0
         }
         0x004E => {
@@ -1090,8 +1103,8 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
     let mut y = 12 - state.scroll;
     if !state.title.is_null() {
         ShowWindow(state.title, 5);
-        let _ = SetWindowPos(state.title, std::ptr::null_mut(), 56, y, width - 140, 26, SWP_NOZORDER | SWP_NOACTIVATE);
-        y += 28;
+        let _ = SetWindowPos(state.title, std::ptr::null_mut(), 56, y, width - 140, 36, SWP_NOZORDER | SWP_NOACTIVATE);
+        y += 42;
     }
     if !state.status.is_null() {
         ShowWindow(state.status, 5);
@@ -1425,6 +1438,87 @@ pub fn set_portal_fade(on: bool) {
     PORTAL_FADE.store(on, Ordering::Relaxed);
 }
 
+fn close_dropped_combo(hwnd: HWND) -> bool {
+    let mut window = hwnd;
+    for _ in 0..3 {
+        if window.is_null() {
+            return false;
+        }
+        let mut raw = [0u16; 32];
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetClassNameW(hwnd: HWND, buf: *mut u16, max: i32) -> i32;
+        }
+        let n = unsafe { GetClassNameW(window, raw.as_mut_ptr(), raw.len() as i32) };
+        if n > 0 {
+            let class = String::from_utf16_lossy(&raw[..n as usize]);
+            if class.eq_ignore_ascii_case("ComboBox") && unsafe { SendMessageW(window, 0x0157, 0, 0) } != 0 {
+                let _ = unsafe { SendMessageW(window, 0x014F, 0, 0) };
+                return true;
+            }
+        }
+        window = unsafe { GetParent(window) };
+    }
+    false
+}
+
+fn work_size(hwnd: HWND) -> (i32, i32) {
+    #[repr(C)]
+    struct Info {
+        size: u32,
+        monitor: RECT,
+        work: RECT,
+        flags: u32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn MonitorFromWindow(hwnd: HWND, flags: u32) -> isize;
+        fn GetMonitorInfoW(monitor: isize, info: *mut Info) -> i32;
+    }
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd, 2);
+        let mut info = Info {
+            size: std::mem::size_of::<Info>() as u32,
+            monitor: RECT { left: 0, top: 0, right: 0, bottom: 0 },
+            work: RECT { left: 0, top: 0, right: 0, bottom: 0 },
+            flags: 0,
+        };
+        if monitor == 0 || GetMonitorInfoW(monitor, &mut info) == 0 {
+            return (0, 0);
+        }
+        (info.work.right - info.work.left, info.work.bottom - info.work.top)
+    }
+}
+
+unsafe fn clamp_to_work_area(hwnd: HWND) {
+    let (max_w, max_h) = work_size(hwnd);
+    if max_w <= 0 || max_h <= 0 {
+        return;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> i32;
+    }
+    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    if GetWindowRect(hwnd, &mut rect) == 0 {
+        return;
+    }
+    let mut w = rect.right - rect.left;
+    let mut h = rect.bottom - rect.top;
+    let mut x = rect.left;
+    let mut y = rect.top;
+    if w > max_w {
+        w = max_w;
+        x = rect.left.min(rect.left);
+    }
+    if h > max_h {
+        h = max_h;
+    }
+    if w != rect.right - rect.left || h != rect.bottom - rect.top {
+        let _ = SetWindowPos(hwnd, std::ptr::null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
 fn client_animation_on() -> bool {
     #[link(name = "user32")]
     extern "system" {
@@ -1535,10 +1629,6 @@ unsafe fn draw_owner_item(state: &PortalState, lparam: LPARAM) {
     }
     let id = item.ctl_id.saturating_sub(ID_BASE as u32) as usize;
     let spec = portal_catalog::specs().get(id);
-    if spec.map(|s| s.kind == Kind::Check).unwrap_or(false) {
-        draw_check(state, item.hwnd_item, item.hdc, item.rc, hover, focus);
-        return;
-    }
     let primary = spec.map(|s| s.id == "save" || s.id == "update").unwrap_or(false);
     let danger = spec.map(|s| s.id == "exit").unwrap_or(false);
     let (fill, text, border) = if expander {
@@ -2432,6 +2522,26 @@ unsafe extern "system" fn child_accessible(hwnd: HWND, msg: u32, wparam: WPARAM,
         return DefSubclassProc(hwnd, msg, wparam, lparam);
     }
     if msg == 0x000F {
+        if (GetWindowLongPtrW(hwnd, -16) & 0xF) == BS_AUTOCHECKBOX as isize {
+            #[link(name = "user32")]
+            extern "system" {
+                fn BeginPaint(hwnd: HWND, paint: *mut PAINTSTRUCT) -> HDC;
+                fn EndPaint(hwnd: HWND, paint: *const PAINTSTRUCT) -> i32;
+                fn GetClientRect(hwnd: HWND, rect: *mut RECT) -> i32;
+                fn GetFocus() -> HWND;
+            }
+            let mut paint = std::mem::zeroed::<PAINTSTRUCT>();
+            let hdc = BeginPaint(hwnd, &mut paint);
+            let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            GetClientRect(hwnd, &mut rc);
+            if let Some(state) = state_of(GetParent(hwnd)) {
+                let hover = HOVER.load(Ordering::Relaxed) == hwnd as isize;
+                let focus = GetFocus() == hwnd;
+                draw_check(state, hwnd, hdc, rc, hover, focus);
+            }
+            EndPaint(hwnd, &paint);
+            return 0;
+        }
         let result = DefSubclassProc(hwnd, msg, wparam, lparam);
         paint_closed_field(hwnd);
         return result;
@@ -2587,5 +2697,44 @@ unsafe fn reg_delete() -> bool {
     let hr = RegDeleteValueW(key, name.as_ptr());
     let _ = RegCloseKey(key);
     hr == 0 || hr == 2
+}
+
+#[cfg(test)]
+mod check_state {
+    use super::{check_button_style, wide, BS_AUTOCHECKBOX, BST_CHECKED, BM_GETCHECK, BM_SETCHECK};
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, SendMessageW, HMENU};
+
+    #[test]
+    fn a_loaded_check_stays_checked_through_save() {
+        assert_eq!(check_button_style() & 0xF, BS_AUTOCHECKBOX, "owner-draw drops the check state");
+        unsafe {
+            let instance = GetModuleHandleW(std::ptr::null());
+            let parent = CreateWindowExW(0, wide("STATIC").as_ptr(), wide("host").as_ptr(), 0x8000_0000, 0, 0, 10, 10, std::ptr::null_mut(), std::ptr::null_mut(), instance, std::ptr::null());
+            let hwnd = CreateWindowExW(
+                0,
+                wide("BUTTON").as_ptr(),
+                wide("Tàu").as_ptr(),
+                check_button_style(),
+                0,
+                0,
+                160,
+                28,
+                parent,
+                1isize as HMENU,
+                instance,
+                std::ptr::null(),
+            );
+            assert!(!hwnd.is_null() && !parent.is_null(), "checkbox window");
+            let _ = SendMessageW(hwnd, BM_SETCHECK, BST_CHECKED, 0);
+            assert_eq!(SendMessageW(hwnd, BM_GETCHECK, 0, 0), BST_CHECKED as isize, "config true must load checked");
+            let on = SendMessageW(hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED as isize;
+            assert!(on, "save must read the loaded check, not flip it");
+            assert_eq!(SendMessageW(hwnd, BM_GETCHECK, 0, 0), BST_CHECKED as isize);
+            DestroyWindow(hwnd);
+            DestroyWindow(parent as HWND);
+        }
+    }
 }
 

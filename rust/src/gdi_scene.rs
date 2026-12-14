@@ -1788,6 +1788,10 @@ fn landmark(id: &str, x: f32, lw: f32, b: f32, water: WaterKind, sil: &Path, far
             path.rect(c - 1.6, b - 12.2, 3.2, 2.5);
             accents.push(Accent { path, day: argb(255, 196, 180, 150), night: argb(255, 70, 66, 70), glow: true });
             sil.poly(&[(c - 2.2, b - 12.1), (c, b - 14.2), (c + 2.2, b - 12.1)]);
+            sil.rect(c - 3.8, b - 7.3, 7.6, 0.6);
+            sil.rect(c - 3.0, b - 10.1, 6.0, 0.5);
+            windows.push(Win { x: c - 0.5, y: b - 6.0, w: 1.0, h: 1.6 });
+            windows.push(Win { x: c - 0.4, y: b - 9.0, w: 0.8, h: 1.2 });
         }
         "eiffel" => {
             let path = Path::new();

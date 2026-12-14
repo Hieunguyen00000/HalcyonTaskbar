@@ -1257,7 +1257,7 @@ fn paint(cfg: &AppConfig, session: &ShellSession, overlays: &mut Vec<Overlay>, c
         }
         let Some(slot) = overlays.iter_mut().find(|o| o.id == id) else { continue };
         let now_ms = (unix_now() * 1000.0) as u64;
-        let bounds_changed = layouts.get(&id).map(|p| p.bounds != rect).unwrap_or(true);
+        let bounds_changed = layouts.get(&id).map(|p| bounds_shifted(p.bounds, rect)).unwrap_or(true);
         // UIA FindAll walks Explorer. The C# probe does this about every 400 ms,
         // on a background thread, not on every paint.
         if pace::probe_due(now_ms, slot.last_probe_ms, bounds_changed) {
@@ -1866,6 +1866,15 @@ fn pace_slot() -> std::sync::MutexGuard<'static, Pace> {
     PACE.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+fn bounds_shifted(previous: crate::layout::Rect, next: crate::layout::Rect) -> bool {
+    // A one-pixel probe jitter must not re-run UI Automation on every frame.
+    // That walk is what keeps the first minutes of render time elevated.
+    (previous.x - next.x).abs() > 2
+        || (previous.y - next.y).abs() > 2
+        || (previous.w - next.w).abs() > 2
+        || (previous.h - next.h).abs() > 2
+}
+
 fn note_render_cost(ms: f32) {
     if ms > 0.0 && ms < 5_000.0 {
         pace_slot().render.push(ms);
@@ -1913,10 +1922,12 @@ fn note_frame_pace(now: f64) {
     let render_n = pace.render.len().max(1) as f32;
     let render_avg = pace.render.iter().sum::<f32>() / render_n;
     let render_p95 = percentile(&mut pace.render, 95);
+    let render_max = pace.render.iter().copied().fold(0.0_f32, f32::max);
+    let slow = pace.render.iter().filter(|ms| **ms > 50.0).count();
     // render_* is wall-clock milliseconds inside on_timer (paint, present, and
     // the icon probe when that frame ran one). It is not the armed timer delay.
     crate::host_log::line(&format!(
-        "frame pace: avg_fps={fps:.1} p95_ms={p95:.1} n={n} render_avg_ms={render_avg:.2} render_p95_ms={render_p95:.2} wait_ms={wait_ms:.2} clock={}",
+        "frame pace: avg_fps={fps:.1} p95_ms={p95:.1} n={n} render_avg_ms={render_avg:.2} render_p95_ms={render_p95:.2} render_max_ms={render_max:.2} slow50={slow} wait_ms={wait_ms:.2} clock={}",
         frame_clock_label()
     ));
     pace.gaps.clear();

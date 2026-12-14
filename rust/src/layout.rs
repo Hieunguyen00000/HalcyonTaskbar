@@ -493,4 +493,20 @@ mod landmark_tests {
             assert!(clear, "landmark at {x} overlaps the icon cluster");
         }
     }
+
+    #[test]
+    fn hanoi_keeps_the_turtle_tower_when_the_bridge_fits() {
+        // Same widths and order as RegionScenery.PlaceLandmarks. The tower is
+        // narrower than Long Biên and is considered first, so any gap that
+        // holds the bridge also holds the tower. A gap under 34 px drops the
+        // tower, and C# drops it for the same reason.
+        let widths = [30.0_f32, 86.0, 17.0, 30.0];
+        let placed = landmark_origins(&widths, &[(0.0, 220.0), (900.0, 1400.0)], 1400.0);
+        assert!(placed.iter().all(|x| x.is_some()), "{placed:?}");
+        let tight = landmark_origins(&widths, &[(0.0, 40.0), (200.0, 250.0)], 250.0);
+        assert!(tight[0].is_some(), "30 px tower fits a 50 px gap");
+        assert!(tight[1].is_none(), "86 px bridge does not");
+        let none = landmark_origins(&widths, &[(0.0, 20.0)], 20.0);
+        assert!(none[0].is_none() && none[1].is_none());
+    }
 }
