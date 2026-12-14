@@ -266,8 +266,8 @@ fn paint_far_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood:
     let (sun_force, mut moon_force) = celestial_handoff(motion, &mut shown, time, live_glow);
     // The seed frame leaves the moon on its geometric arc so the stills stay
     // put. Live cycle mode fades a visible moon in before the sun has left.
-    if live_glow && moon_force.is_none() {
-        let (pos, moon_a) = crate::scene::cycle_dusk_moon(shown.sun_t, shown.moon_t);
+    if live_glow && moon_force.is_none() && cfg.time_mode == "cycle" {
+        let (pos, moon_a, _) = crate::scene::live_moon(cfg.time_mode.as_str(), shown.sun_t, shown.moon_t);
         if moon_a > 0.02 {
             shown.moon_t = pos;
             moon_force = Some(moon_a);
@@ -766,7 +766,7 @@ fn draw_celestial(g: &Graphics, mood: &SceneMood, lw: f32, ground: f32, sun_forc
         if k > 0.01 {
             let halo = Path::new();
             halo.ellipse(mx - mr * 3.2, my - mr * 3.2, mr * 6.4, mr * 6.4);
-            let ha = ((45.0 + 45.0 * mood.moon_phase) * k) as u8;
+            let ha = crate::scene::moon_halo_alpha(k, mood.moon_phase) as u8;
             g.fill_path(Brush::path_fade(&halo, mx, my, argb(ha, 200, 212, 255), argb(0, 200, 210, 255)), &halo);
             let hi = smooth(0.05, 0.5, elev);
             let tint = mix_rgb(argb(255, 255, 214, 160), argb(255, 238, 236, 220), hi);
