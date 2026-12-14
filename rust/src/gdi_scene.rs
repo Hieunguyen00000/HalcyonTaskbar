@@ -184,22 +184,31 @@ fn paint_built_gdi(buf: &mut [u8], width: u32, height: u32, mood: &SceneMood, re
     }
 }
 
+fn on_arc(t: f32) -> bool {
+    t > 0.02 && t < 0.98
+}
+
 fn celestial_handoff(motion: &mut WeatherMotion, mood: &mut SceneMood, time: f64, live: bool) -> (Option<f32>, Option<f32>) {
-    let prev_day = motion.prev_day.unwrap_or(mood.day_k);
+    // The moon stays on its night arc. The sun stays where it already was and
+    // only sinks a little. Alphas cross over three seconds of elapsed time.
+    let prev_sun = motion.sun_shown.unwrap_or(mood.sun_t);
+    let prev_moon = motion.moon_shown.unwrap_or(mood.moon_t);
+    let _ = (motion.prev_day, motion.body_time);
+    motion.prev_day = Some(mood.day_k);
+    motion.body_time = Some(time);
+    let night = on_arc(mood.moon_t) && !on_arc(mood.sun_t);
+    let day = on_arc(mood.sun_t) && !on_arc(mood.moon_t);
     if live && motion.handoff_start.is_none() {
-        let to_night = prev_day > 0.65 && mood.day_k < 0.5;
-        let to_day = prev_day < 0.35 && mood.day_k > 0.5;
-        if to_night || to_day {
+        if on_arc(prev_sun) && night {
             motion.handoff_start = Some(time);
-            motion.handoff_night = to_night;
-            motion.handoff_from = if to_night {
-                motion.sun_shown.unwrap_or(mood.sun_t).clamp(0.08, 0.92)
-            } else {
-                motion.moon_shown.unwrap_or(mood.moon_t).clamp(0.08, 0.92)
-            };
+            motion.handoff_night = true;
+            motion.handoff_from = prev_sun;
+        } else if on_arc(prev_moon) && day {
+            motion.handoff_start = Some(time);
+            motion.handoff_night = false;
+            motion.handoff_from = prev_moon;
         }
     }
-    motion.prev_day = Some(mood.day_k);
     let Some(start) = motion.handoff_start else {
         motion.sun_shown = Some(mood.sun_t);
         motion.moon_shown = Some(mood.moon_t);
@@ -207,23 +216,25 @@ fn celestial_handoff(motion: &mut WeatherMotion, mood: &mut SceneMood, time: f64
     };
     let e = ((time - start) / 3.0).clamp(0.0, 1.0) as f32;
     let s = e * e * (3.0 - 2.0 * e);
-    let (sun_a, moon_a) = if motion.handoff_night {
-        let dest = mood.moon_t.clamp(0.15, 0.9);
-        mood.sun_t = motion.handoff_from + (1.0 - motion.handoff_from) * s;
-        mood.moon_t = 0.08 + (dest - 0.08) * s;
-        (1.0 - s, 0.3 + 0.7 * s)
+    if motion.handoff_night {
+        let sink = (0.98 - motion.handoff_from).clamp(0.0, 0.04);
+        mood.sun_t = motion.handoff_from + sink * s;
+        mood.moon_t = mood.moon_t.clamp(0.02, 0.98);
     } else {
-        let dest = mood.sun_t.clamp(0.15, 0.9);
-        mood.moon_t = motion.handoff_from + (1.0 - motion.handoff_from) * s;
-        mood.sun_t = 0.08 + (dest - 0.08) * s;
-        (0.3 + 0.7 * s, 1.0 - s)
-    };
+        let sink = (0.98 - motion.handoff_from).clamp(0.0, 0.04);
+        mood.moon_t = motion.handoff_from + sink * s;
+        mood.sun_t = mood.sun_t.clamp(0.02, 0.98);
+    }
     motion.sun_shown = Some(mood.sun_t);
     motion.moon_shown = Some(mood.moon_t);
     if e >= 1.0 {
         motion.handoff_start = None;
     }
-    (Some(sun_a), Some(moon_a))
+    if motion.handoff_night {
+        (Some(1.0 - s), Some(s.max(0.2)))
+    } else {
+        (Some(s.max(0.2)), Some(1.0 - s))
+    }
 }
 
 fn span_fingerprint(spans: &[(f32, f32)]) -> u64 {
@@ -2090,4 +2101,61 @@ fn mix_rgba(a: Rgba, b: Rgba, t: f32) -> Rgba {
 
 fn mix_rgb(a: u32, b: u32, t: f32) -> u32 {
     mix_u32(a, b, t)
+}
+
+#[cfg(test)]
+mod handoff_tests {
+    use super::{celestial_handoff, WeatherMotion};
+    use crate::config::AppConfig;
+    use crate::scene::{self, ComposeInput, SceneMood};
+    use crate::seasons;
+    use crate::time::CivilTime;
+
+    fn mood_at(hour: f32) -> SceneMood {
+        let mut cfg = AppConfig::fresh();
+        cfg.time_mode = "real".into();
+        cfg.normalize();
+        let preview = cfg.weather_preview.clone();
+        scene::compose(ComposeInput {
+            cfg: &cfg,
+            local: CivilTime::new(2026, 6, 15, hour as u32, ((hour.fract()) * 60.0) as u32, 0),
+            hour_override: Some(hour),
+            live: None,
+            season: seasons::parse(&cfg.season),
+            weather_preview: &preview,
+        })
+    }
+
+    #[test]
+    fn the_moon_fades_in_where_it_stays_and_the_sun_sinks_in_place() {
+        let day = mood_at(12.0);
+        let night = mood_at(23.0);
+        let mut motion = WeatherMotion::new();
+        motion.sun_shown = Some(day.sun_t);
+        motion.moon_shown = Some(day.moon_t);
+        let mut frame = night.clone();
+        let dest = night.moon_t;
+        let (sun_a, moon_a) = celestial_handoff(&mut motion, &mut frame, 1_000.0, true).unwrap_pair();
+        assert!(sun_a > 0.9 && moon_a >= 0.2, "both bodies are up at the start");
+        assert!((frame.sun_t - day.sun_t).abs() < 0.01, "sun does not jump");
+        assert!((frame.moon_t - dest).abs() < 0.001, "moon starts at its night arc");
+        frame = night.clone();
+        let (sun_a, moon_a) = celestial_handoff(&mut motion, &mut frame, 1_001.5, true).unwrap_pair();
+        assert!(sun_a > 0.2 && moon_a > 0.2, "they overlap through the middle");
+        assert!((frame.moon_t - dest).abs() < 0.001, "moon does not slide");
+        assert!((frame.sun_t - day.sun_t).abs() < 0.05, "sun only sinks");
+        frame = night.clone();
+        let (sun_a, moon_a) = celestial_handoff(&mut motion, &mut frame, 1_003.0, true).unwrap_pair();
+        assert!(sun_a < 0.05 && moon_a > 0.95);
+        assert!((frame.moon_t - dest).abs() < 0.001);
+    }
+
+    trait Pair {
+        fn unwrap_pair(self) -> (f32, f32);
+    }
+    impl Pair for (Option<f32>, Option<f32>) {
+        fn unwrap_pair(self) -> (f32, f32) {
+            (self.0.expect("sun alpha"), self.1.expect("moon alpha"))
+        }
+    }
 }

@@ -589,8 +589,10 @@ pub fn blend_mood(from: &SceneMood, to: &SceneMood, e: f32) -> SceneMood {
     mood.lights_k = mix(from.lights_k, to.lights_k);
     mood.stars_k = mix(from.stars_k, to.stars_k);
     mood.warm_k = mix(from.warm_k, to.warm_k);
-    mood.sun_t = mix_arc(from.sun_t, to.sun_t, e);
-    mood.moon_t = mix_arc(from.moon_t, to.moon_t, e);
+    // The painter fades the old sun out and the new moon in over 3 s.
+    // Interpolating these here slides the sun off the right in under a second.
+    mood.sun_t = to.sun_t;
+    mood.moon_t = to.moon_t;
     mood.sky_top = from.sky_top.mix(to.sky_top, e);
     mood.sky_mid = from.sky_mid.mix(to.sky_mid, e);
     mood.sky_bot = from.sky_bot.mix(to.sky_bot, e);
