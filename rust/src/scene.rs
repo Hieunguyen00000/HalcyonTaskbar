@@ -238,26 +238,56 @@ fn last_sun_t_above_skyline() -> f32 {
     best
 }
 
-/// Cycle-mode moon during sunset. The geometric rise (`t` near 0) is under
-/// the skyline, so the crescent only becomes visible much later, already fully
-/// lit. This holds the moon at the first arc point above the skyline and fades
-/// it in across the sun's last stretch above that line: about three seconds
-/// of a one-minute day.
+fn moon_geom_alpha(t: f32) -> f32 {
+    if t <= -0.02 || t >= 1.02 {
+        return 0.0;
+    }
+    smoothstep(-0.02, 0.08, t) * (1.0 - smoothstep(0.94, 1.02, t))
+}
+
+/// Cycle-mode moon through sunset. It appears just above the skyline about
+/// three seconds (of a one-minute day) before the sun drops behind that line,
+/// already moving, and is at full brightness when the sun's last tip leaves.
+/// Speed starts at a quarter of the night arc and eases up to it, meeting the
+/// real arc with the same velocity so there is no hold and no jump.
 pub fn cycle_dusk_moon(sun_t: f32, moon_t: f32) -> (f32, f32) {
+    let _ = sun_t;
     let clear = first_t_above_skyline(moon_radius());
     let leave = last_sun_t_above_skyline();
-    // 0.12 of the sun arc is 1.56 h, which is 3.9 s of a 60 s day.
-    let rise = smoothstep(leave - 0.12, leave, sun_t);
-    let holding = moon_t < clear && rise > 0.0;
-    let pos = if holding { clear } else { moon_t };
-    if pos <= -0.02 || pos >= 1.02 {
-        return (pos, 0.0);
+    let span = 24.0 - (SUN_SET - SUN_RISE);
+    let v_nat = 1.0 / span;
+    // 0.095 of the sun arc is 1.24 h, 3.1 s of a 60 s day.
+    let window = 0.095_f32;
+    let h0 = SUN_RISE + (leave - window) * (SUN_SET - SUN_RISE);
+    let h_leave = SUN_RISE + leave * (SUN_SET - SUN_RISE);
+    let moon_h0 = (h0 - SUN_SET) / span;
+    let gap = (clear - moon_h0).max(0.02);
+    let speed0 = 0.25_f32;
+    let mean = speed0 + (1.0 - speed0) * 0.5;
+    let merge_h = gap / (v_nat * (1.0 - mean));
+    let hour = SUN_SET + moon_t * span;
+    if hour < h0 {
+        return (moon_t, moon_geom_alpha(moon_t));
     }
-    if holding {
-        return (pos, rise);
-    }
-    let geom = smoothstep(-0.02, 0.08, pos) * (1.0 - smoothstep(0.94, 1.02, pos));
-    (pos, geom.max(rise))
+    let dt = hour - h0;
+    let eased = if dt >= merge_h {
+        moon_t
+    } else {
+        let u = (dt / merge_h).clamp(0.0, 1.0);
+        let curve = u * u * u - 0.5 * u * u * u * u;
+        let integral = speed0 * u + (1.0 - speed0) * curve;
+        clear + v_nat * merge_h * integral
+    };
+    // Follow the real arc once it catches the eased rise. Both are increasing,
+    // and they meet at the same speed.
+    let pos = if moon_t >= eased { moon_t } else { eased };
+    let rise = smoothstep(h0, h_leave, hour);
+    let alpha = if hour >= h_leave {
+        moon_geom_alpha(pos).max(rise)
+    } else {
+        rise
+    };
+    (pos, alpha)
 }
 
 pub fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
@@ -995,6 +1025,9 @@ mod fade_tests {
         for width in [1920.0_f32, 2560.0, 3440.0] {
             let mut both = 0;
             let mut prev_x = None;
+            let mut flat = 0;
+            let mut sun_was_up = false;
+            let mut moon_at_sun_gone = None;
             for i in 0..=2400 {
                 let hour = i as f32 * 0.01;
                 let sun_t = sun_arc_t(hour);
@@ -1005,27 +1038,44 @@ mod fade_tests {
                 let (mx, my) = orb_screen(pos, moon_radius(), width, height);
                 let sun_on = sun_a >= 0.05 && (0.0..width).contains(&sx) && above_skyline(sy, height);
                 let moon_on = moon_a >= 0.05 && (0.0..width).contains(&mx) && above_skyline(my, height);
-                if (12.0..22.0).contains(&hour) {
+                if (8.0..22.0).contains(&hour) {
                     assert!(
                         sun_on || moon_on,
                         "empty sky at hour {hour:.2} width {width}: sun a={sun_a:.2} x={sx:.0} y={sy:.1} moon a={moon_a:.2} x={mx:.0} y={my:.1}"
                     );
                 }
-                if sun_on && moon_on {
+                if (12.0..20.0).contains(&hour) && sun_on && moon_on {
                     both += 1;
                 }
-                if (15.0..23.0).contains(&hour) && moon_on {
+                if sun_a >= 0.05 {
+                    sun_was_up = true;
+                } else if sun_was_up && moon_at_sun_gone.is_none() {
+                    moon_at_sun_gone = Some(moon_a);
+                }
+                if moon_on {
                     if let Some(prev) = prev_x {
-                        assert!(mx + 0.5 >= prev, "moon jumped left at {hour:.2}: {prev:.0} -> {mx:.0}");
+                        assert!(mx > prev, "moon did not advance at {hour:.2}: {prev:.2} -> {mx:.2}");
+                        if mx - prev < 0.05 {
+                            flat += 1;
+                            let flat_s = flat as f64 * 0.01 / 24.0 * 60.0;
+                            assert!(flat_s <= 0.5, "moon parked for {flat_s:.2}s at hour {hour:.2}");
+                        } else {
+                            flat = 0;
+                        }
                     }
                     prev_x = Some(mx);
+                } else {
+                    prev_x = None;
+                    flat = 0;
                 }
             }
             let secs = both as f64 * 0.01 / 24.0 * 60.0;
             assert!(
-                (2.5..=6.0).contains(&secs),
-                "width {width}: dusk overlap should be about 3 s, got {secs:.2} s"
+                (2.5..=3.5).contains(&secs),
+                "width {width}: dusk overlap should be 2.5–3.5 s, got {secs:.2} s"
             );
+            let bright = moon_at_sun_gone.expect("sun never set");
+            assert!(bright >= 0.9, "width {width}: moon alpha {bright:.2} when the sun goes out");
         }
     }
 
