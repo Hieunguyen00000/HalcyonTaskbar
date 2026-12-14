@@ -106,6 +106,23 @@ pub fn portal_client_height(content: i32, work_client: i32) -> i32 {
     content.clamp(floor, limit)
 }
 
+/// How far the settings list can scroll. `content` is the unscrolled bottom of
+/// the last row; `view` is the client height above the footer.
+pub fn max_scroll_px(content: i32, view: i32) -> i32 {
+    (content - view).max(0)
+}
+
+/// Client y of a row after scrolling. Every row whose height fits in `view`
+/// can be placed fully inside it.
+pub fn row_fits_in_view(content_y: i32, row_h: i32, content: i32, view: i32) -> bool {
+    if row_h > view || view <= 0 {
+        return false;
+    }
+    let scroll = content_y.clamp(0, max_scroll_px(content, view));
+    let shown = content_y - scroll;
+    shown >= 0 && shown + row_h <= view
+}
+
 pub const SECTION_KEYS: [&str; 7] = [
     "InfoTitle",
     "WeatherTitle",
@@ -625,6 +642,28 @@ fn assert_short_floats(pretty: &str) {
         assert_eq!(portal_client_height(800, 1020), 800);
         assert_eq!(portal_client_height(400, 1020), 560);
         assert_eq!(portal_client_height(900, 400), 340);
+    }
+
+    #[test]
+    fn every_expanded_slider_can_scroll_fully_above_the_footer() {
+        let view = 800;
+        let mut y = 900;
+        let mut rows = Vec::new();
+        for _ in 0..12 {
+            rows.push(y);
+            y += 32;
+        }
+        let content = y + 16;
+        let scroll = max_scroll_px(content, view);
+        assert!(scroll > 400, "opening the sound section has to grow the range, got {scroll}");
+        for top in rows {
+            assert!(
+                row_fits_in_view(top, 26, content, view),
+                "slider at content y {top} never sits fully in the view"
+            );
+            let at_bottom = top - scroll;
+            assert!(at_bottom + 26 <= view, "at the bottom of the scroll the row covers the footer ({at_bottom})");
+        }
     }
 
     #[test]

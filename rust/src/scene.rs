@@ -534,8 +534,16 @@ pub fn compose(input: ComposeInput<'_>) -> SceneMood {
     }
 }
 
-/// How long a weather, season, or day-part change takes to ease in.
+/// How long a weather or season change takes to ease in.
 pub const MOOD_FADE_SECS: f64 = 0.90;
+/// Day to night (and night to day) eases the sky for three seconds, the same
+/// span the sun and moon overlap.
+pub const DAY_NIGHT_SECS: f64 = 3.0;
+
+fn fade_secs(from: &SceneMood, to: &SceneMood) -> f64 {
+    let crossed = (from.day_k - to.day_k).abs() >= 0.35 || from.is_night != to.is_night || from.is_day != to.is_day;
+    if crossed { DAY_NIGHT_SECS } else { MOOD_FADE_SECS }
+}
 
 static REDUCED_MOTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -641,15 +649,16 @@ pub struct MoodFade {
     source: Option<SceneMood>,
     toward: Option<SceneMood>,
     started: f64,
+    secs: f64,
 }
 
 impl MoodFade {
     pub const fn idle() -> Self {
-        Self { key: 0, source: None, toward: None, started: 0.0 }
+        Self { key: 0, source: None, toward: None, started: 0.0, secs: MOOD_FADE_SECS }
     }
 
-    fn ease(now: f64, started: f64) -> f32 {
-        let t = ((now - started) / MOOD_FADE_SECS).clamp(0.0, 1.0) as f32;
+    fn ease(now: f64, started: f64, secs: f64) -> f32 {
+        let t = ((now - started) / secs).clamp(0.0, 1.0) as f32;
         if t >= 1.0 {
             1.0
         } else {
@@ -661,7 +670,7 @@ impl MoodFade {
     }
 
     fn busy(&self, now: f64) -> bool {
-        self.source.is_some() && now - self.started < MOOD_FADE_SECS
+        self.source.is_some() && now - self.started < self.secs
     }
 
     /// `now` is seconds on the same clock as the frame. The first sample, and any
@@ -672,7 +681,8 @@ impl MoodFade {
             self.key = key;
             self.source = Some(mood.clone());
             self.toward = Some(mood.clone());
-            self.started = now - MOOD_FADE_SECS;
+            self.secs = MOOD_FADE_SECS;
+            self.started = now - self.secs;
             return mood;
         }
         let key = mood_identity(&mood);
@@ -680,7 +690,8 @@ impl MoodFade {
             self.key = key;
             self.source = Some(mood.clone());
             self.toward = Some(mood.clone());
-            self.started = now - MOOD_FADE_SECS;
+            self.secs = MOOD_FADE_SECS;
+            self.started = now - self.secs;
             return mood;
         }
         if key == self.key {
@@ -690,7 +701,7 @@ impl MoodFade {
                 return mood;
             }
             self.toward = Some(mood.clone());
-            let e = Self::ease(now, self.started);
+            let e = Self::ease(now, self.started, self.secs);
             if e >= 1.0 {
                 self.source = Some(mood.clone());
                 return mood;
@@ -698,13 +709,14 @@ impl MoodFade {
             return blend_mood(self.source.as_ref().unwrap(), &mood, e);
         }
         let shown = if self.busy(now) {
-            blend_mood(self.source.as_ref().unwrap(), self.toward.as_ref().unwrap(), Self::ease(now, self.started).min(0.999))
+            blend_mood(self.source.as_ref().unwrap(), self.toward.as_ref().unwrap(), Self::ease(now, self.started, self.secs).min(0.999))
         } else {
             self.source.clone().unwrap()
         };
-        self.source = Some(shown);
+        self.source = Some(shown.clone());
         self.toward = Some(mood.clone());
         self.key = key;
+        self.secs = fade_secs(&shown, &mood);
         self.started = now;
         crate::host_log::line("scene: crossfade");
         self.source.clone().unwrap()
@@ -810,6 +822,23 @@ mod fade_tests {
         assert_eq!(done.rain_amt, rain.rain_amt);
         assert_eq!(done.kind, rain.kind);
         assert!(done.is_rainy);
+    }
+
+    #[test]
+    fn day_to_night_eases_the_sky_for_three_seconds() {
+        let day = mood("sunny", 12.0);
+        let night = mood("sunny", 23.0);
+        assert_ne!(day.sky_top, night.sky_top);
+        assert!(day.day_k > night.day_k);
+        let mut fade = MoodFade::idle();
+        fade.present(0.0, day.clone());
+        let begin = fade.present(10.0, night.clone());
+        assert_eq!(begin.sky_top, day.sky_top);
+        let early = fade.present(10.0 + MOOD_FADE_SECS, night.clone());
+        assert_ne!(early.sky_top, night.sky_top, "the sky must still be changing at 0.9 s");
+        let done = fade.present(10.0 + DAY_NIGHT_SECS, night.clone());
+        assert_eq!(done.sky_top, night.sky_top);
+        assert_eq!(done.sky_bot, night.sky_bot);
     }
 
     #[test]

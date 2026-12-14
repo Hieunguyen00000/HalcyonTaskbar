@@ -67,6 +67,17 @@ struct Kid {
     index: usize,
 }
 
+/// One placed window. `y` is the unscrolled content coordinate, except for a
+/// footer button (`fixed`), which stays on the dialog.
+struct Slot {
+    hwnd: HWND,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    fixed: bool,
+}
+
 struct SectionHead {
     hwnd: HWND,
     key: &'static str,
@@ -93,6 +104,7 @@ struct PortalState {
     applied_scroll: i32,
     scroll_queued: bool,
     content: i32,
+    slots: Vec<Slot>,
     syncing: bool,
     close_after: bool,
     exit_after: bool,
@@ -153,6 +165,7 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
             applied_scroll: 0,
             scroll_queued: false,
             content: 0,
+            slots: Vec::new(),
             syncing: true,
             close_after: false,
             exit_after: false,
@@ -184,7 +197,7 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
                     0,
                     wide("STATIC").as_ptr(),
                     wide(&name).as_ptr(),
-                    WS_CHILD | WS_VISIBLE | SS_NOPREFIX,
+                    WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | SS_NOPREFIX,
                     16,
                     16,
                     180,
@@ -220,6 +233,12 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
                 crate::host_log::line(&format!("uia-expect: {role}|{expect}"));
             }
             theme_child(child, light || system_high_contrast());
+            if spec.kind == Kind::Check {
+                // A themed button draws its caption as well as our paint, a few
+                // pixels apart, and that second copy stays on screen until a
+                // later full redraw.
+                untheme(child);
+            }
             state.kids.push(Kid { hwnd: child, label, index });
         }
         for key in portal_catalog::SECTION_KEYS {
@@ -229,7 +248,7 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
                     0,
                     wide("BUTTON").as_ptr(),
                     wide(&i18n::text(key)).as_ptr(),
-                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | 0x000B,
+                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS | 0x000B,
                     16,
                     16,
                     400,
@@ -244,7 +263,7 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
                     0,
                     wide("STATIC").as_ptr(),
                     wide(&i18n::text(key)).as_ptr(),
-                    WS_CHILD | WS_VISIBLE | SS_NOPREFIX,
+                    WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | SS_NOPREFIX,
                     16,
                     16,
                     400,
@@ -267,7 +286,7 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
             0,
             wide("STATIC").as_ptr(),
             wide(i18n::APP_NAME).as_ptr(),
-            WS_CHILD | WS_VISIBLE | SS_NOPREFIX,
+            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | SS_NOPREFIX,
             16,
             12,
             420,
@@ -285,7 +304,7 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
             0,
             wide("STATIC").as_ptr(),
             wide(&i18n::text("SoundHint")).as_ptr(),
-            WS_CHILD | WS_VISIBLE | SS_NOPREFIX,
+            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | SS_NOPREFIX,
             16,
             16,
             400,
@@ -302,7 +321,7 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
             0,
             wide("BUTTON").as_ptr(),
             wide(&i18n::text("SettingsTitle")).as_ptr(),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | 0x000B,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS | 0x000B,
             16,
             16,
             400,
@@ -320,7 +339,7 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
             0,
             wide("STATIC").as_ptr(),
             wide(&i18n::text("Saved")).as_ptr(),
-            WS_CHILD | WS_VISIBLE | SS_NOPREFIX,
+            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | SS_NOPREFIX,
             16,
             16,
             400,
@@ -337,7 +356,7 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
             0,
             wide("STATIC").as_ptr(),
             wide(&i18n::text("HotkeyActive")).as_ptr(),
-            WS_CHILD | WS_VISIBLE | SS_NOPREFIX,
+            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | SS_NOPREFIX,
             16,
             16,
             220,
@@ -460,11 +479,11 @@ pub unsafe fn filter_dialog(msg: &MSG) -> bool {
 unsafe fn create_child(parent: HWND, instance: windows_sys::Win32::Foundation::HINSTANCE, font: windows_sys::Win32::Graphics::Gdi::HGDIOBJ, id: u16, spec: &Spec, cfg: &AppConfig) -> HWND {
     let name = portal_catalog::accessible_name(spec);
     let (class, style, text) = match spec.kind {
-        Kind::Combo => ("COMBOBOX", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL_STYLE, String::new()),
+        Kind::Combo => ("COMBOBOX", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS | CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL_STYLE, String::new()),
         Kind::Check => ("BUTTON", check_button_style(), portal_catalog::button_caption(&name)),
-        Kind::Button => ("BUTTON", WS_CHILD | WS_VISIBLE | WS_TABSTOP | 0x000B, portal_catalog::button_caption(&name)),
-        Kind::Slider => ("msctls_trackbar32", WS_CHILD | WS_VISIBLE | WS_TABSTOP, String::new()),
-        Kind::Number => ("EDIT", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, portal_catalog::number_text(cfg, spec.id)),
+        Kind::Button => ("BUTTON", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS | 0x000B, portal_catalog::button_caption(&name)),
+        Kind::Slider => ("msctls_trackbar32", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS, String::new()),
+        Kind::Number => ("EDIT", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS | ES_AUTOHSCROLL, portal_catalog::number_text(cfg, spec.id)),
     };
     let hwnd = CreateWindowExW(
         0,
@@ -509,11 +528,14 @@ unsafe fn create_child(parent: HWND, instance: windows_sys::Win32::Foundation::H
     hwnd
 }
 
+const WS_CLIPSIBLINGS: u32 = 0x0400_0000;
+
 fn check_button_style() -> u32 {
     // BS_AUTOCHECKBOX, not BS_OWNERDRAW. An owner-drawn button ignores
     // BM_SETCHECK, so a checked config paints empty and a click reads 0 and
-    // saves the opposite value.
-    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX
+    // saves the opposite value. CLIPSIBLINGS so a row cannot paint over the
+    // footer buttons, which stay at the top of the z-order.
+    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX | WS_CLIPSIBLINGS
 }
 
 const WS_VSCROLL_STYLE: u32 = 0x0020_0000;
@@ -1069,7 +1091,19 @@ fn publish(cfg: &AppConfig) {
     unsafe { apply(cfg) };
 }
 
+unsafe fn remember(state: &mut PortalState, hwnd: HWND, x: i32, y: i32, w: i32, h: i32, fixed: bool) {
+    if hwnd.is_null() {
+        return;
+    }
+    let stored = if fixed { y } else { y + state.applied_scroll };
+    state.slots.push(Slot { hwnd, x, y: stored, w, h, fixed });
+    let _ = SetWindowPos(hwnd, std::ptr::null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | 0x0100);
+}
+
 unsafe fn place(state: &mut PortalState, hwnd: HWND) {
+    state.applied_scroll = state.scroll;
+    state.scroll_queued = false;
+    state.slots.clear();
     let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     GetClientRect(hwnd, &mut client);
     let view = content_view(client.bottom - client.top);
@@ -1105,21 +1139,24 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
     let mut y = 12 - state.scroll;
     if !state.title.is_null() {
         ShowWindow(state.title, 5);
-        let _ = SetWindowPos(state.title, std::ptr::null_mut(), 56, y, width - 140, 36, SWP_NOZORDER | SWP_NOACTIVATE | 0x0100);
+        remember(state, state.title, 56, y, width - 140, 36, false);
         y += 42;
     }
     if !state.status.is_null() {
         ShowWindow(state.status, 5);
-        let _ = SetWindowPos(state.status, std::ptr::null_mut(), 16, y, width, 20, SWP_NOZORDER | SWP_NOACTIVATE | 0x0100);
+        remember(state, state.status, 16, y, width, 20, false);
         y += 28;
     }
-    let mut content_bottom = y + state.scroll;
     let mut last = "";
     let mut tab_section = "\0";
     let mut settings_placed = false;
     let mut footer_placed = false;
-    for kid in &state.kids {
-        let Some(spec) = portal_catalog::specs().get(kid.index) else { continue };
+    let kid_count = state.kids.len();
+    for i in 0..kid_count {
+        let kid_index = state.kids[i].index;
+        let kid_hwnd = state.kids[i].hwnd;
+        let kid_label = state.kids[i].label;
+        let Some(spec) = portal_catalog::specs().get(kid_index) else { continue };
         let section = portal_catalog::section_key(spec.id);
         let open = match section {
             "SoundTitle" => state.sound_open,
@@ -1131,23 +1168,25 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
                 y += 12;
             }
             if section == "SystemTitle" && !settings_placed && !state.settings_exp.is_null() {
-                ShowWindow(state.settings_exp, 5);
-                let _ = SetWindowPos(state.settings_exp, std::ptr::null_mut(), 16, y, width, 34, SWP_NOZORDER | SWP_NOACTIVATE | 0x0100);
+                let exp = state.settings_exp;
+                ShowWindow(exp, 5);
+                remember(state, exp, 16, y, width, 34, false);
                 y += 42;
                 settings_placed = true;
             }
             let show_head = section == "SoundTitle" || (open && !section.is_empty());
             if show_head {
-                if let Some(head) = state.sections.iter().find(|h| h.key == section) {
+                if let Some(head) = state.sections.iter().find(|h| h.key == section).map(|h| h.hwnd) {
                     let head_h = if section == "SoundTitle" { 34 } else { 22 };
-                    ShowWindow(head.hwnd, 5);
-                    let _ = SetWindowPos(head.hwnd, std::ptr::null_mut(), 16, y, width, head_h, SWP_NOZORDER | SWP_NOACTIVATE | 0x0100);
+                    ShowWindow(head, 5);
+                    remember(state, head, 16, y, width, head_h, false);
                     y += head_h + 8;
                 }
             }
             if section == "SoundTitle" && state.sound_open && !state.sound_hint.is_null() {
-                ShowWindow(state.sound_hint, 5);
-                let _ = SetWindowPos(state.sound_hint, std::ptr::null_mut(), 28, y, (width - 16).max(80), 64, SWP_NOZORDER | SWP_NOACTIVATE | 0x0100);
+                let hint = state.sound_hint;
+                ShowWindow(hint, 5);
+                remember(state, hint, 28, y, (width - 16).max(80), 64, false);
                 y += 68;
             }
             last = section;
@@ -1161,44 +1200,42 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
         }
         let show = open && (spec.kind != Kind::Number || portal_catalog::number_visible(&state.draft, spec.id));
         if !show {
-            park_control(kid.hwnd);
-            park_control(kid.label);
+            park_control(kid_hwnd);
+            park_control(kid_label);
             continue;
         }
         let group = section != tab_section;
         tab_section = section;
-        ShowWindow(kid.hwnd, 5);
-        set_tab_style(kid.hwnd, true, group);
+        ShowWindow(kid_hwnd, 5);
+        set_tab_style(kid_hwnd, true, group);
         let h = if spec.kind == Kind::Combo { 28 } else { 26 };
-        if !kid.label.is_null() {
-            ShowWindow(kid.label, 5);
-            let _ = SetWindowPos(kid.label, std::ptr::null_mut(), 28, y, label_w, h, SWP_NOZORDER | SWP_NOACTIVATE | 0x0100);
-            let _ = SetWindowPos(kid.hwnd, std::ptr::null_mut(), control_x, y, (client.right - control_x - 28).max(80), h, SWP_NOZORDER | SWP_NOACTIVATE | 0x0100);
+        if !kid_label.is_null() {
+            ShowWindow(kid_label, 5);
+            remember(state, kid_label, 28, y, label_w, h, false);
+            remember(state, kid_hwnd, control_x, y, (client.right - control_x - 28).max(80), h, false);
         } else {
-            let _ = SetWindowPos(kid.hwnd, std::ptr::null_mut(), 28, y, (width - 12).max(120), h, SWP_NOZORDER | SWP_NOACTIVATE | 0x0100);
+            remember(state, kid_hwnd, 28, y, (width - 12).max(120), h, false);
         }
         y += h + 6;
         if spec.id == "hotkey" && !state.hotkey_note.is_null() {
-            ShowWindow(state.hotkey_note, 5);
-            let _ = SetWindowPos(state.hotkey_note, std::ptr::null_mut(), 28, y, width, h + 4, SWP_NOZORDER | SWP_NOACTIVATE | 0x0100);
+            let note = state.hotkey_note;
+            ShowWindow(note, 5);
+            remember(state, note, 28, y, width, h + 4, false);
             y += h + 6;
         }
-        content_bottom = y + state.scroll;
     }
     if !settings_placed && !state.settings_exp.is_null() {
         y += 12;
         ShowWindow(state.settings_exp, 5);
-        let _ = SetWindowPos(state.settings_exp, std::ptr::null_mut(), 16, y, width, 34, SWP_NOZORDER | SWP_NOACTIVATE | 0x0100);
+        remember(state, state.settings_exp, 16, y, width, 34, false);
         y += 42;
-        content_bottom = y + state.scroll;
     }
     if !footer_placed {
         place_footer(state, client.bottom - 46, width);
     }
-    let _ = content_bottom;
-    state.content = measured_content(state, hwnd);
-    state.applied_scroll = state.scroll;
-    state.scroll_queued = false;
+    // `y` is the client position of the next row. Adding the scroll back gives
+    // the real content height, including rows that are currently below the window.
+    state.content = y + state.applied_scroll + 16;
     let max_scroll = (state.content - view).max(0);
     if state.scroll > max_scroll {
         state.scroll = max_scroll;
@@ -1208,6 +1245,7 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
     clip_to_footer(state, hwnd);
     set_scroll_info(hwnd, state.scroll, state.content, view);
     redraw_portal(hwnd);
+    log_slider_rows(state, hwnd);
 }
 
 unsafe fn scroll_by(state: &mut PortalState, hwnd: HWND, dy: i32) {
@@ -1249,25 +1287,75 @@ unsafe fn flush_scroll(state: &mut PortalState, hwnd: HWND) {
         return;
     }
     let step = ease_scroll_step(gap);
-    #[link(name = "user32")]
-    extern "system" {
-        fn ScrollWindowEx(hwnd: HWND, dx: i32, dy: i32, scroll: *const RECT, clip: *const RECT, rgn: *mut c_void, update: *mut RECT, flags: u32) -> i32;
-    }
-    // One move per flush. A long wheel burst eases over a few of these instead
-    // of jumping, and still never lays the rows out again.
-    let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-    GetClientRect(hwnd, &mut client);
-    let band = RECT { left: 0, top: 0, right: client.right, bottom: (client.bottom - FOOTER_BAND).max(0) };
-    let _ = ScrollWindowEx(hwnd, 0, -step, &band, &band, std::ptr::null_mut(), std::ptr::null_mut(), 0x0001 | 0x0002 | 0x0004);
+    // Move every remembered row, including the ones that are still below the
+    // window. ScrollWindowEx only shifts children that already intersect the
+    // viewport, which left the sound sliders stuck underneath it.
     state.applied_scroll += step;
-    clip_to_footer(state, hwnd);
-    redraw_portal(hwnd);
+    apply_slots(state, hwnd);
     if state.applied_scroll != state.scroll {
         state.scroll_queued = true;
         let _ = PostMessageW(hwnd, WM_APP_SCROLL, 0, 0);
     } else {
         state.scroll_queued = false;
+        log_slider_rows(state, hwnd);
     }
+}
+
+unsafe fn apply_slots(state: &PortalState, hwnd: HWND) {
+    if state.slots.is_empty() {
+        return;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn BeginDeferWindowPos(num: i32) -> *mut c_void;
+        fn DeferWindowPos(hdwp: *mut c_void, hwnd: HWND, insert: HWND, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> *mut c_void;
+        fn EndDeferWindowPos(hdwp: *mut c_void) -> i32;
+        fn RedrawWindow(hwnd: HWND, rect: *const RECT, rgn: *mut c_void, flags: u32) -> i32;
+    }
+    let mut hdwp = BeginDeferWindowPos(state.slots.len() as i32);
+    let flags = SWP_NOZORDER | SWP_NOACTIVATE | 0x0008 | 0x0100;
+    for slot in &state.slots {
+        let y = if slot.fixed { slot.y } else { slot.y - state.applied_scroll };
+        if hdwp.is_null() {
+            let _ = SetWindowPos(slot.hwnd, std::ptr::null_mut(), slot.x, y, slot.w, slot.h, flags);
+        } else {
+            let next = DeferWindowPos(hdwp, slot.hwnd, std::ptr::null_mut(), slot.x, y, slot.w, slot.h, flags);
+            if next.is_null() {
+                let _ = SetWindowPos(slot.hwnd, std::ptr::null_mut(), slot.x, y, slot.w, slot.h, flags);
+            } else {
+                hdwp = next;
+            }
+        }
+    }
+    if !hdwp.is_null() {
+        let _ = EndDeferWindowPos(hdwp);
+    }
+    clip_to_footer(state, hwnd);
+    let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    GetClientRect(hwnd, &mut client);
+    let band = RECT { left: 0, top: 0, right: client.right, bottom: (client.bottom - FOOTER_BAND).max(0) };
+    let _ = RedrawWindow(hwnd, &band, std::ptr::null_mut(), 0x0001 | 0x0004 | 0x0080);
+}
+
+unsafe fn log_slider_rows(state: &PortalState, hwnd: HWND) {
+    let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    GetClientRect(hwnd, &mut client);
+    let view = content_view(client.bottom - client.top);
+    let max_scroll = (state.content - view).max(0);
+    if max_scroll == 0 || state.scroll != max_scroll {
+        return;
+    }
+    let mut line = String::from("portal: slider-y");
+    for kid in &state.kids {
+        let Some(spec) = portal_catalog::specs().get(kid.index) else { continue };
+        if spec.kind != Kind::Slider {
+            continue;
+        }
+        let intended = state.slots.iter().find(|s| s.hwnd == kid.hwnd).map(|s| s.y - state.applied_scroll).unwrap_or(-1);
+        line.push_str(&format!(" {}={intended}", spec.id));
+    }
+    line.push_str(&format!(" view={view} content={} scroll={}", state.content, state.scroll));
+    crate::host_log::line(&line);
 }
 
 unsafe fn paint_back(hwnd: HWND, brush: HBRUSH) {
@@ -1577,7 +1665,13 @@ unsafe fn fade_portal(hwnd: HWND, hide: bool) -> bool {
         ShowWindow(hwnd, 8);
         paint_portal_now(hwnd);
     }
-    AnimateWindow(hwnd, 120, flags) != 0
+    let ok = AnimateWindow(hwnd, 120, flags) != 0;
+    if !hide {
+        // The blend composites a print of the native button text over our
+        // paint. One more erase after it settles leaves a single caption.
+        paint_portal_now(hwnd);
+    }
+    ok
 }
 
 unsafe fn paint_portal_now(hwnd: HWND) {
@@ -2047,100 +2141,34 @@ unsafe fn paint_closed_field(hwnd: HWND) {
     ReleaseDC(hwnd, hdc);
 }
 
-unsafe fn measured_content(state: &PortalState, hwnd: HWND) -> i32 {
-    let mut bottom = 0i32;
-    let mut consider = |window: HWND| {
-        if window.is_null() {
-            return;
-        }
-        let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-        #[link(name = "user32")]
-        extern "system" {
-            fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> i32;
-            fn ScreenToClient(hwnd: HWND, pt: *mut windows_sys::Win32::Foundation::POINT) -> i32;
-            fn IsWindow(hwnd: HWND) -> i32;
-        }
-        if IsWindow(window) == 0 || GetWindowRect(window, &mut rect) == 0 {
-            return;
-        }
-        let mut origin = windows_sys::Win32::Foundation::POINT { x: rect.left, y: rect.top };
-        ScreenToClient(hwnd, &mut origin);
-        if origin.y < -2000 {
-            return;
-        }
-        let child_bottom = origin.y + (rect.bottom - rect.top);
-        bottom = bottom.max(child_bottom + state.scroll);
-    };
-    consider(state.title);
-    consider(state.status);
-    consider(state.sound_hint);
-    consider(state.settings_exp);
-    for head in &state.sections {
-        consider(head.hwnd);
-    }
-    for kid in &state.kids {
-        let footer = portal_catalog::specs().get(kid.index).map(|s| matches!(s.id, "save" | "close" | "exit")).unwrap_or(false);
-        if footer {
-            continue;
-        }
-        consider(kid.label);
-        consider(kid.hwnd);
-    }
-    bottom + 16
-}
-
 unsafe fn clip_to_footer(state: &PortalState, hwnd: HWND) {
     let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     GetClientRect(hwnd, &mut client);
     let footer_top = client.bottom - FOOTER_BAND;
-    let clip_one = |window: HWND| {
-        if window.is_null() {
-            return;
-        }
-        #[link(name = "user32")]
-        extern "system" {
-            fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> i32;
-            fn ScreenToClient(hwnd: HWND, pt: *mut windows_sys::Win32::Foundation::POINT) -> i32;
-            fn SetWindowRgn(hwnd: HWND, rgn: *mut c_void, redraw: i32) -> i32;
-        }
-        #[link(name = "gdi32")]
-        extern "system" {
-            fn CreateRectRgn(left: i32, top: i32, right: i32, bottom: i32) -> *mut c_void;
-            fn DeleteObject(object: *mut c_void) -> i32;
-        }
-        let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-        if GetWindowRect(window, &mut rect) == 0 {
-            return;
-        }
-        let mut origin = windows_sys::Win32::Foundation::POINT { x: rect.left, y: rect.top };
-        ScreenToClient(hwnd, &mut origin);
-        let height = rect.bottom - rect.top;
-        let width = (rect.right - rect.left).max(1);
-        let child_bottom = origin.y + height;
-        if origin.y < -2000 || child_bottom <= footer_top {
-            SetWindowRgn(window, std::ptr::null_mut(), 1);
-            return;
-        }
-        let visible = (footer_top - origin.y).clamp(0, height);
-        let rgn = if visible <= 0 { CreateRectRgn(0, 0, 0, 0) } else { CreateRectRgn(0, 0, width, visible) };
-        if SetWindowRgn(window, rgn, 1) == 0 {
-            DeleteObject(rgn);
-        }
-    };
-    clip_one(state.title);
-    clip_one(state.status);
-    clip_one(state.sound_hint);
-    clip_one(state.settings_exp);
-    for head in &state.sections {
-        clip_one(head.hwnd);
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowRgn(hwnd: HWND, rgn: *mut c_void, redraw: i32) -> i32;
     }
-    for kid in &state.kids {
-        let footer = portal_catalog::specs().get(kid.index).map(|s| matches!(s.id, "save" | "close" | "exit")).unwrap_or(false);
-        if footer {
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateRectRgn(left: i32, top: i32, right: i32, bottom: i32) -> *mut c_void;
+        fn DeleteObject(object: *mut c_void) -> i32;
+    }
+    for slot in &state.slots {
+        if slot.fixed || slot.hwnd.is_null() {
             continue;
         }
-        clip_one(kid.label);
-        clip_one(kid.hwnd);
+        let top = slot.y - state.applied_scroll;
+        let bottom = top + slot.h;
+        if top < -2000 || bottom <= footer_top {
+            SetWindowRgn(slot.hwnd, std::ptr::null_mut(), 0);
+            continue;
+        }
+        let visible = (footer_top - top).clamp(0, slot.h);
+        let rgn = if visible <= 0 { CreateRectRgn(0, 0, 0, 0) } else { CreateRectRgn(0, 0, slot.w.max(1), visible) };
+        if SetWindowRgn(slot.hwnd, rgn, 0) == 0 {
+            DeleteObject(rgn);
+        }
     }
 }
 
@@ -2171,7 +2199,7 @@ unsafe fn set_scroll_info(hwnd: HWND, pos: i32, content: i32, view: i32) {
     let _ = SetScrollInfo(hwnd, 1, &info, 1);
 }
 
-unsafe fn place_footer(state: &PortalState, y: i32, width: i32) {
+unsafe fn place_footer(state: &mut PortalState, y: i32, width: i32) {
     let gap = 8;
     let each = ((width - gap * 2) / 3).max(40);
     for (i, id) in ["close", "exit", "save"].into_iter().enumerate() {
@@ -2179,10 +2207,12 @@ unsafe fn place_footer(state: &PortalState, y: i32, width: i32) {
             continue;
         };
         let x = 16 + i as i32 * (each + gap);
-        ShowWindow(kid.hwnd, 5);
-        set_tab_style(kid.hwnd, true, i == 0);
-        // HWND_TOP so the footer stays above any card that reached the bottom.
-        let _ = SetWindowPos(kid.hwnd, std::ptr::null_mut(), x, y, each, 36, SWP_NOACTIVATE | 0x0100);
+        let hwnd = kid.hwnd;
+        ShowWindow(hwnd, 5);
+        set_tab_style(hwnd, true, i == 0);
+        state.slots.push(Slot { hwnd, x, y, w: each, h: 36, fixed: true });
+        // HWND_TOP so the footer stays above any row that reached the bottom.
+        let _ = SetWindowPos(hwnd, std::ptr::null_mut(), x, y, each, 36, SWP_NOACTIVATE | 0x0100);
     }
 }
 
@@ -2382,6 +2412,18 @@ unsafe fn apply_font(state: &mut PortalState, hwnd: HWND) {
     }
 }
 
+unsafe fn untheme(hwnd: HWND) {
+    if hwnd.is_null() {
+        return;
+    }
+    #[link(name = "uxtheme")]
+    extern "system" {
+        fn SetWindowTheme(hwnd: HWND, app: *const u16, id: *const u16) -> i32;
+    }
+    let empty = wide("");
+    let _ = SetWindowTheme(hwnd, empty.as_ptr(), empty.as_ptr());
+}
+
 unsafe fn theme_child(hwnd: HWND, light: bool) {
     if hwnd.is_null() || light {
         return;
@@ -2528,6 +2570,20 @@ impl Drop for PortalState {
 unsafe fn state_of<'a>(hwnd: HWND) -> Option<&'a mut PortalState> {
     let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     if p == 0 { None } else { Some(&mut *(p as *mut PortalState)) }
+}
+
+unsafe fn portal_from<'a>(hwnd: HWND) -> Option<&'a mut PortalState> {
+    let mut window = hwnd;
+    for _ in 0..6 {
+        if window.is_null() {
+            return None;
+        }
+        if let Some(state) = state_of(window) {
+            return Some(state);
+        }
+        window = GetParent(window);
+    }
+    None
 }
 
 unsafe fn window_text(hwnd: HWND) -> String {
@@ -2678,7 +2734,6 @@ unsafe extern "system" fn child_accessible(hwnd: HWND, msg: u32, wparam: WPARAM,
         extern "system" {
             fn GetClientRect(hwnd: HWND, rect: *mut RECT) -> i32;
             fn FillRect(hdc: HDC, rect: *const RECT, brush: HBRUSH) -> i32;
-            fn GetParent(hwnd: HWND) -> HWND;
         }
         #[link(name = "gdi32")]
         extern "system" {
@@ -2687,11 +2742,34 @@ unsafe extern "system" fn child_accessible(hwnd: HWND, msg: u32, wparam: WPARAM,
         }
         let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
         GetClientRect(hwnd, &mut rc);
-        let color = state_of(GetParent(hwnd)).map(|s| s.card_color).unwrap_or(0x0026_2120);
+        let color = portal_from(hwnd).map(|s| s.card_color).unwrap_or(0x0026_2120);
         let brush = CreateSolidBrush(color);
         FillRect(wparam as HDC, &rc, brush);
         DeleteObject(brush as *mut c_void);
         return 1;
+    }
+    if (msg == 0x000F || msg == 0x0318) && window_class_is(hwnd, "Button") && (GetWindowLongPtrW(hwnd, -16) & 0xF) == BS_AUTOCHECKBOX as isize {
+        #[link(name = "user32")]
+        extern "system" {
+            fn BeginPaint(hwnd: HWND, paint: *mut PAINTSTRUCT) -> HDC;
+            fn EndPaint(hwnd: HWND, paint: *const PAINTSTRUCT) -> i32;
+            fn GetClientRect(hwnd: HWND, rect: *mut RECT) -> i32;
+            fn GetFocus() -> HWND;
+        }
+        let direct = msg == 0x0318;
+        let mut paint = std::mem::zeroed::<PAINTSTRUCT>();
+        let hdc = if direct { wparam as HDC } else { BeginPaint(hwnd, &mut paint) };
+        let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        GetClientRect(hwnd, &mut rc);
+        if let Some(state) = portal_from(hwnd) {
+            let hover = HOVER.load(Ordering::Relaxed) == hwnd as isize;
+            let focus = GetFocus() == hwnd;
+            draw_check(state, hwnd, hdc, rc, hover, focus);
+        }
+        if !direct {
+            EndPaint(hwnd, &paint);
+        }
+        return 0;
     }
     if msg == 0x000F {
         if window_class_is(hwnd, "msctls_trackbar32") {
@@ -2703,26 +2781,6 @@ unsafe extern "system" fn child_accessible(hwnd: HWND, msg: u32, wparam: WPARAM,
             let mut paint = std::mem::zeroed::<PAINTSTRUCT>();
             let hdc = BeginPaint(hwnd, &mut paint);
             draw_slider(hwnd, hdc);
-            EndPaint(hwnd, &paint);
-            return 0;
-        }
-        if window_class_is(hwnd, "Button") && (GetWindowLongPtrW(hwnd, -16) & 0xF) == BS_AUTOCHECKBOX as isize {
-            #[link(name = "user32")]
-            extern "system" {
-                fn BeginPaint(hwnd: HWND, paint: *mut PAINTSTRUCT) -> HDC;
-                fn EndPaint(hwnd: HWND, paint: *const PAINTSTRUCT) -> i32;
-                fn GetClientRect(hwnd: HWND, rect: *mut RECT) -> i32;
-                fn GetFocus() -> HWND;
-            }
-            let mut paint = std::mem::zeroed::<PAINTSTRUCT>();
-            let hdc = BeginPaint(hwnd, &mut paint);
-            let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-            GetClientRect(hwnd, &mut rc);
-            if let Some(state) = state_of(GetParent(hwnd)) {
-                let hover = HOVER.load(Ordering::Relaxed) == hwnd as isize;
-                let focus = GetFocus() == hwnd;
-                draw_check(state, hwnd, hdc, rc, hover, focus);
-            }
             EndPaint(hwnd, &paint);
             return 0;
         }

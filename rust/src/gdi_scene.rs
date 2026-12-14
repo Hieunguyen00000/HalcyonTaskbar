@@ -215,14 +215,17 @@ fn celestial_handoff(motion: &mut WeatherMotion, mood: &mut SceneMood, time: f64
         return (None, None);
     };
     let e = ((time - start) / 3.0).clamp(0.0, 1.0) as f32;
-    let s = e * e * (3.0 - 2.0 * e);
+    // A slow ease, not a smoothstep. The leaving body stays bright past 2 s
+    // and only reaches zero at 3 s, so the overlap is the whole interval.
+    let hold = if e >= 1.0 { 0.0 } else { (1.0 - e).powf(0.35) };
+    let arrive = if e <= 0.0 { 0.4 } else { e.powf(0.45).max(0.4) };
     if motion.handoff_night {
-        let sink = (0.98 - motion.handoff_from).clamp(0.0, 0.04);
-        mood.sun_t = motion.handoff_from + sink * s;
+        let sink = (0.98 - motion.handoff_from).clamp(0.0, 0.04) * e;
+        mood.sun_t = motion.handoff_from + sink;
         mood.moon_t = mood.moon_t.clamp(0.02, 0.98);
     } else {
-        let sink = (0.98 - motion.handoff_from).clamp(0.0, 0.04);
-        mood.moon_t = motion.handoff_from + sink * s;
+        let sink = (0.98 - motion.handoff_from).clamp(0.0, 0.04) * e;
+        mood.moon_t = motion.handoff_from + sink;
         mood.sun_t = mood.sun_t.clamp(0.02, 0.98);
     }
     motion.sun_shown = Some(mood.sun_t);
@@ -231,9 +234,9 @@ fn celestial_handoff(motion: &mut WeatherMotion, mood: &mut SceneMood, time: f64
         motion.handoff_start = None;
     }
     if motion.handoff_night {
-        (Some(1.0 - s), Some(s.max(0.2)))
+        (Some(hold), Some(arrive))
     } else {
-        (Some(s.max(0.2)), Some(1.0 - s))
+        (Some(arrive), Some(hold))
     }
 }
 
