@@ -267,7 +267,8 @@ fn paint_far_gdi(buf: &mut [u8], width: u32, height: u32, cfg: &AppConfig, mood:
     // The seed frame leaves the moon on its geometric arc so the stills stay
     // put. Live cycle mode fades a visible moon in before the sun has left.
     if live_glow && moon_force.is_none() && cfg.time_mode == "cycle" {
-        let (pos, moon_a, _) = crate::scene::live_moon(cfg.time_mode.as_str(), shown.sun_t, shown.moon_t);
+        let cycle_secs = crate::scene::cycle_period_seconds(cfg) as f32;
+        let (pos, moon_a, _) = crate::scene::live_moon(cfg.time_mode.as_str(), shown.sun_t, shown.moon_t, cycle_secs);
         if moon_a > 0.02 {
             shown.moon_t = pos;
             moon_force = Some(moon_a);
@@ -717,9 +718,7 @@ fn weather_veil(mood: &SceneMood) -> f32 {
 
 fn draw_celestial(g: &Graphics, mood: &SceneMood, lw: f32, ground: f32, sun_force: Option<f32>, moon_force: Option<f32>) {
     if mood.sun_t > -0.02 && mood.sun_t < 1.02 {
-        let r0 = 48.0 * 0.13;
-        let e0 = elev_of(mood.sun_t);
-        let rad = r0 * (1.0 + 0.25 * (1.0 - e0));
+        let rad = crate::scene::sun_radius(mood.sun_t);
         let (cx, cy, elev) = arc(mood.sun_t, rad, lw, ground);
         let edge = smooth(-0.02, 0.05, mood.sun_t) * (1.0 - smooth(0.95, 1.02, mood.sun_t));
         let k = sun_force.unwrap_or(edge) * weather_veil(mood);
@@ -728,7 +727,7 @@ fn draw_celestial(g: &Graphics, mood: &SceneMood, lw: f32, ground: f32, sun_forc
             let core = mix_rgb(argb(255, 255, 148, 64), argb(255, 255, 246, 216), hi);
             let glow = mix_rgb(argb(255, 255, 140, 70), argb(255, 255, 230, 160), hi);
             let (gr, gg, gb) = rgb_of(glow);
-            let grr = rad * (3.4 + 0.8 * (1.0 - elev));
+            let grr = crate::scene::sun_halo_radius(mood.sun_t);
             let halo = Path::new();
             halo.ellipse(cx - grr, cy - grr, grr * 2.0, grr * 2.0);
             g.fill_path(Brush::path_fade(&halo, cx, cy, argb((105.0 * k) as u8, gr, gg, gb), argb(0, gr, gg, gb)), &halo);
@@ -2085,10 +2084,6 @@ fn landmark(id: &str, x: f32, lw: f32, b: f32, water: WaterKind, sil: &Path, far
         }
     }
     let _ = (windows, lights, water_segs);
-}
-
-fn elev_of(t: f32) -> f32 {
-    (std::f32::consts::PI * t.clamp(0.0, 1.0)).sin().max(0.0)
 }
 
 fn arc(t: f32, r: f32, lw: f32, ground: f32) -> (f32, f32, f32) {

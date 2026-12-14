@@ -176,6 +176,43 @@ pub fn sun_radius(t: f32) -> f32 {
     r0 * (1.0 + 0.25 * (1.0 - elev))
 }
 
+/// Wide halo ellipse the painter fills around the sun. Its surround alpha is 0,
+/// so the ellipse edge is not a visible tip. The solid disc is.
+pub fn sun_halo_radius(t: f32) -> f32 {
+    let radius = sun_radius(t);
+    let elev = (std::f32::consts::PI * t.clamp(0.0, 1.0)).sin().max(0.0);
+    radius * (3.4 + 0.8 * (1.0 - elev))
+}
+
+/// Top of the solid sun disc in logical pixels, and the x it is drawn at.
+/// Y grows downward, so the top edge is the center minus the radius.
+pub fn sun_disc_top(t: f32, logical_w: f32) -> (f32, f32) {
+    let radius = sun_radius(t);
+    let (x, y, _) = arc_point(t, radius, logical_w, GROUND_Y);
+    (x, y - radius)
+}
+
+/// Opaque roof the setting disc sinks behind, in logical pixels.
+///
+/// Landmark blocks are filled as a 16px rectangle standing on `ground + 0.6`
+/// (`sil.rect(x, b - 16, …)`). That roof is higher than [`SKYLINE_Y`], which is
+/// only the centre line a body clears when it first shows. The last tip is this
+/// roof at the disc's own x. The soft rim (1.3×) and the halo are dimmer than
+/// this edge, so they are not added to the radius.
+pub fn drawn_skyline_y(x: f32, logical_w: f32) -> f32 {
+    let _ = (x, logical_w);
+    GROUND_Y + 0.6 - 16.0
+}
+
+/// The solid disc still clears the roof at this arc position.
+pub fn sun_still_showing(t: f32, logical_w: f32) -> bool {
+    if !(0.0..1.05).contains(&t) || sun_disc_alpha(t) < 0.05 {
+        return false;
+    }
+    let (x, top) = sun_disc_top(t, logical_w);
+    top < drawn_skyline_y(x, logical_w)
+}
+
 /// Same point the Windows painter uses. `logical_w` is the bar width in the
 /// 48 px space; multiply by `bar_scale` for screen pixels.
 pub fn arc_point(t: f32, radius: f32, logical_w: f32, ground: f32) -> (f32, f32, f32) {
@@ -225,19 +262,6 @@ fn first_t_above_skyline(radius: f32) -> f32 {
     0.2
 }
 
-fn last_sun_t_above_skyline() -> f32 {
-    let mut best = 0.5_f32;
-    let mut t = 0.5_f32;
-    while t < 1.02 {
-        let (_, y, _) = arc_point(t, sun_radius(t), 1920.0, GROUND_Y);
-        if y < SKYLINE_Y {
-            best = t;
-        }
-        t += 0.005;
-    }
-    best
-}
-
 fn moon_geom_alpha(t: f32) -> f32 {
     if t <= -0.02 || t >= 1.02 {
         return 0.0;
@@ -245,21 +269,24 @@ fn moon_geom_alpha(t: f32) -> f32 {
     smoothstep(-0.02, 0.08, t) * (1.0 - smoothstep(0.94, 1.02, t))
 }
 
-/// Last moment a sliver of the sun is still above the skyline. The center
-/// crosses earlier; the top of the disc is the last tip.
+/// Last moment the solid disc still clears the drawn roof. Disc y does not
+/// depend on width; 1920 is the same arc the painter evaluates.
 pub fn sun_last_tip_t() -> f32 {
-    let mut best = last_sun_t_above_skyline();
+    let mut best = 0.5_f32;
     let mut t = 0.5_f32;
     while t < 1.05 {
-        let radius = sun_radius(t);
-        let (_, y, _) = arc_point(t, radius, 1920.0, GROUND_Y);
-        if y - radius < SKYLINE_Y && sun_disc_alpha(t) >= 0.05 {
+        if sun_still_showing(t, 1920.0) {
             best = t;
         }
-        t += 0.002;
+        t += 0.001;
     }
     best
 }
+
+/// Real seconds the cycle moon is brought in before [`sun_last_tip_t`].
+/// Long enough that the disc is already bright (smoothstep is still near 0
+/// at the very start) about three seconds before the roof covers the sun.
+const DUSK_FADE_SECS: f32 = 3.47;
 
 /// Halo strength used by the painter. Full brightness is this at alpha 1.
 pub fn moon_halo_alpha(body: f32, phase: f32) -> f32 {
@@ -269,9 +296,9 @@ pub fn moon_halo_alpha(body: f32, phase: f32) -> f32 {
 /// Which moon the live painter draws. Cycle mode may use the moving dusk
 /// stand-in. Manual day and night keep the real arc, so the handoff moon and
 /// the steady night moon are the same disc.
-pub fn live_moon(time_mode: &str, sun_t: f32, moon_t: f32) -> (f32, f32, u8) {
+pub fn live_moon(time_mode: &str, sun_t: f32, moon_t: f32, cycle_secs: f32) -> (f32, f32, u8) {
     if time_mode == "cycle" {
-        let (pos, alpha) = cycle_dusk_moon(sun_t, moon_t);
+        let (pos, alpha) = cycle_dusk_moon(sun_t, moon_t, cycle_secs);
         let sprite = if (pos - moon_t).abs() < 1.0e-3 { 0 } else { 1 };
         (pos, alpha, sprite)
     } else {
@@ -283,14 +310,16 @@ pub fn live_moon(time_mode: &str, sun_t: f32, moon_t: f32) -> (f32, f32, u8) {
 /// already moving, and is fully bright when the sun's last tip leaves. It eases
 /// from a quarter of the night-arc speed up to that speed and meets the real
 /// arc with no jump. A moon already on that arc is returned unchanged.
-pub fn cycle_dusk_moon(sun_t: f32, moon_t: f32) -> (f32, f32) {
+/// `cycle_secs` is the real length of one day, so the fade stays about three
+/// seconds on a one-minute day and on the default thirty-minute day.
+pub fn cycle_dusk_moon(sun_t: f32, moon_t: f32, cycle_secs: f32) -> (f32, f32) {
     let _ = sun_t;
     let clear = first_t_above_skyline(moon_radius());
     let tip = sun_last_tip_t();
     let span = 24.0 - (SUN_SET - SUN_RISE);
     let v_nat = 1.0 / span;
-    // 3.05 s of a 60 s day, ending at the sun's last tip.
-    let fade_hours = 3.05_f32 / 60.0 * 24.0;
+    let period = if cycle_secs.is_finite() { cycle_secs.max(30.0) } else { 60.0 };
+    let fade_hours = DUSK_FADE_SECS / period * 24.0;
     let h_tip = SUN_RISE + tip * (SUN_SET - SUN_RISE);
     let h0 = h_tip - fade_hours;
     let moon_h0 = (h0 - SUN_SET) / span;
@@ -1045,68 +1074,80 @@ mod fade_tests {
     }
 
     #[test]
-    fn a_one_minute_cycle_overlaps_the_sun_and_the_moon_at_dusk() {
-        // One sample every 0.01 h is 0.025 s of a 60 s day. Height 48 makes
-        // one logical pixel one screen pixel, the same mapping as the painter.
+    fn the_cycle_moon_overlaps_the_drawn_sun_until_its_last_tip() {
+        // Height 48 makes one logical pixel one screen pixel, the same mapping
+        // as the painter. The last tip is scanned from the solid disc and the
+        // roof, not taken from the fade's own clock.
         let height = 48.0_f32;
+        let cycles = [60.0_f32, 30.0 * 60.0];
         for width in [1920.0_f32, 2560.0, 3440.0] {
-            let mut both = 0;
-            let mut prev_x = None;
-            let mut flat = 0;
-            let mut moon_at_last_tip = None;
-            for i in 0..=2400 {
-                let hour = i as f32 * 0.01;
-                let sun_t = sun_arc_t(hour);
-                let moon_t = moon_arc_t(hour);
-                let sun_a = sun_disc_alpha(sun_t);
-                let (pos, moon_a) = cycle_dusk_moon(sun_t, moon_t);
-                let (sx, sy) = orb_screen(sun_t, sun_radius(sun_t), width, height);
-                let (mx, my) = orb_screen(pos, moon_radius(), width, height);
+            for &cycle_secs in &cycles {
+                let step = 0.05_f32;
+                let steps = (cycle_secs / step).round() as i32;
+                let mut both = 0.0_f32;
+                let mut prev_x = None;
+                let mut flat_s = 0.0_f32;
+                let mut moon_at_last_tip = None;
+                let lw = logical_width(width, height);
                 let scale = bar_scale(height);
-                let sun_tip = sy - sun_radius(sun_t) * scale;
-                let sun_on = sun_a >= 0.05 && (0.0..width).contains(&sx) && sun_tip < SKYLINE_Y * scale;
-                let moon_on = moon_a >= 0.05 && (0.0..width).contains(&mx) && above_skyline(my, height);
-                if (8.0..22.0).contains(&hour) {
-                    assert!(
-                        sun_on || moon_on,
-                        "empty sky at hour {hour:.2} width {width}: sun a={sun_a:.2} x={sx:.0} y={sy:.1} moon a={moon_a:.2} x={mx:.0} y={my:.1}"
-                    );
-                }
-                if (12.0..20.0).contains(&hour) && sun_on && moon_on {
-                    both += 1;
-                }
-                if sun_on {
-                    moon_at_last_tip = Some(moon_a);
-                }
-                if moon_on {
-                    if let Some(prev) = prev_x {
-                        assert!(mx > prev, "moon did not advance at {hour:.2}: {prev:.2} -> {mx:.2}");
-                        if mx - prev < 0.05 {
-                            flat += 1;
-                            let flat_s = flat as f64 * 0.01 / 24.0 * 60.0;
-                            assert!(flat_s <= 0.5, "moon parked for {flat_s:.2}s at hour {hour:.2}");
-                        } else {
-                            flat = 0;
-                        }
+                for i in 0..=steps {
+                    let elapsed = i as f32 * step;
+                    let hour = elapsed / cycle_secs * 24.0;
+                    let sun_t = sun_arc_t(hour);
+                    let moon_t = moon_arc_t(hour);
+                    let (pos, moon_a) = cycle_dusk_moon(sun_t, moon_t, cycle_secs);
+                    let (sx, top) = sun_disc_top(sun_t, lw);
+                    let screen_x = sx * scale;
+                    let roof = drawn_skyline_y(sx, lw) * scale;
+                    let sun_on = sun_disc_alpha(sun_t) >= 0.05 && (0.0..width).contains(&screen_x) && top * scale < roof;
+                    let (mx, my) = orb_screen(pos, moon_radius(), width, height);
+                    let moon_on = moon_a >= 0.05 && (0.0..width).contains(&mx) && above_skyline(my, height);
+                    if (8.0..22.0).contains(&hour) {
+                        assert!(
+                            sun_on || moon_on,
+                            "empty sky at hour {hour:.2} width {width} cycle {cycle_secs:.0}s: sun x={screen_x:.0} top={top:.1} moon a={moon_a:.2} x={mx:.0}"
+                        );
                     }
-                    prev_x = Some(mx);
-                } else {
-                    prev_x = None;
-                    flat = 0;
+                    if sun_on && moon_on {
+                        both += step;
+                    }
+                    if sun_on {
+                        moon_at_last_tip = Some(moon_a);
+                    }
+                    if moon_on {
+                        if let Some(prev) = prev_x {
+                            assert!(mx + 1.0e-3 >= prev, "moon went backwards at {hour:.2}: {prev:.2} -> {mx:.2}");
+                            // A one-minute day moves many pixels a second. A thirty-minute
+                            // day is slower, but it must not sit still for half a second.
+                            let min_step = if cycle_secs <= 90.0 { 0.2 } else { 0.01 };
+                            if mx - prev < min_step {
+                                flat_s += step;
+                                assert!(flat_s <= 0.5, "moon parked for {flat_s:.2}s at hour {hour:.2} cycle {cycle_secs:.0}s");
+                            } else {
+                                flat_s = 0.0;
+                            }
+                        }
+                        prev_x = Some(mx);
+                    } else {
+                        prev_x = None;
+                        flat_s = 0.0;
+                    }
                 }
+                assert!(
+                    (2.5..=3.5).contains(&both),
+                    "width {width} cycle {cycle_secs:.0}s: dusk overlap should be 2.5–3.5 s, got {both:.2} s"
+                );
+                let bright = moon_at_last_tip.expect("sun never set");
+                assert!(
+                    bright >= 0.9,
+                    "width {width} cycle {cycle_secs:.0}s: moon alpha {bright:.2} at the sun's last tip"
+                );
+                let phase = 0.5_f32;
+                assert!(
+                    moon_halo_alpha(bright, phase) >= 0.9 * moon_halo_alpha(1.0, phase),
+                    "width {width} cycle {cycle_secs:.0}s: halo is not full at the sun's last tip"
+                );
             }
-            let secs = both as f64 * 0.01 / 24.0 * 60.0;
-            assert!(
-                (2.5..=3.5).contains(&secs),
-                "width {width}: dusk overlap should be 2.5–3.5 s, got {secs:.2} s"
-            );
-            let bright = moon_at_last_tip.expect("sun never set");
-            assert!(bright >= 0.9, "width {width}: moon alpha {bright:.2} at the sun's last tip");
-            let phase = 0.5_f32;
-            assert!(
-                moon_halo_alpha(bright, phase) >= 0.9 * moon_halo_alpha(1.0, phase),
-                "width {width}: halo is not full at the sun's last tip"
-            );
         }
     }
 
@@ -1119,7 +1160,7 @@ mod fade_tests {
         let mut prev: Option<(f32, f32, u8)> = None;
         // 30 fps for the 3 s handoff and 2 s of the steady night that follows.
         for frame in 0..=150 {
-            let (pos, alpha, sprite) = live_moon("night", sun_arc_t(23.5), night_t);
+            let (pos, alpha, sprite) = live_moon("night", sun_arc_t(23.5), night_t, 60.0);
             assert!(
                 (pos - night_t).abs() < 1.0e-4,
                 "frame {frame} replaced the night moon with {pos}"
