@@ -82,6 +82,8 @@ struct PortalState {
     sound_open: bool,
     settings_open: bool,
     title: HWND,
+    sound_hint: HWND,
+    app_icon: windows_sys::Win32::UI::WindowsAndMessaging::HICON,
     settings_exp: HWND,
     title_font: HFONT,
     status: HWND,
@@ -138,6 +140,8 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
             sound_open: false,
             settings_open: false,
             title: std::ptr::null_mut(),
+            sound_hint: std::ptr::null_mut(),
+            app_icon: crate::tray_win::fresh_app_icon(),
             settings_exp: std::ptr::null_mut(),
             title_font: std::ptr::null_mut(),
             status: std::ptr::null_mut(),
@@ -274,6 +278,23 @@ pub fn open(host: HWND, cfg: &AppConfig) -> HWND {
         if !state.title.is_null() {
             let face = if state.title_font.is_null() { heading } else { state.title_font };
             let _ = SendMessageW(state.title, WM_SETFONT, face as usize, 1);
+        }
+        state.sound_hint = CreateWindowExW(
+            0,
+            wide("STATIC").as_ptr(),
+            wide(&i18n::text("SoundHint")).as_ptr(),
+            WS_CHILD | WS_VISIBLE | SS_NOPREFIX,
+            16,
+            16,
+            400,
+            64,
+            hwnd,
+            std::ptr::null_mut(),
+            instance,
+            std::ptr::null(),
+        );
+        if !state.sound_hint.is_null() {
+            let _ = SendMessageW(state.sound_hint, WM_SETFONT, font as usize, 1);
         }
         state.settings_exp = CreateWindowExW(
             0,
@@ -435,11 +456,11 @@ pub unsafe fn filter_dialog(msg: &MSG) -> bool {
 unsafe fn create_child(parent: HWND, instance: windows_sys::Win32::Foundation::HINSTANCE, font: windows_sys::Win32::Graphics::Gdi::HGDIOBJ, id: u16, spec: &Spec, cfg: &AppConfig) -> HWND {
     let name = portal_catalog::accessible_name(spec);
     let (class, style, text) = match spec.kind {
-        Kind::Combo => ("COMBOBOX", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL_STYLE, String::new()),
-        Kind::Check => ("BUTTON", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, portal_catalog::button_caption(&name)),
+        Kind::Combo => ("COMBOBOX", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | CBS_HASSTRINGS | 0x0010 | WS_VSCROLL_STYLE, String::new()),
+        Kind::Check => ("BUTTON", WS_CHILD | WS_VISIBLE | WS_TABSTOP | 0x000B, portal_catalog::button_caption(&name)),
         Kind::Button => ("BUTTON", WS_CHILD | WS_VISIBLE | WS_TABSTOP | 0x000B, portal_catalog::button_caption(&name)),
         Kind::Slider => ("msctls_trackbar32", WS_CHILD | WS_VISIBLE | WS_TABSTOP, String::new()),
-        Kind::Number => ("EDIT", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, portal_catalog::number_text(cfg, spec.id)),
+        Kind::Number => ("EDIT", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, portal_catalog::number_text(cfg, spec.id)),
     };
     let hwnd = CreateWindowExW(
         0,
@@ -464,7 +485,11 @@ unsafe fn create_child(parent: HWND, instance: windows_sys::Win32::Foundation::H
     }
     subclass_for_accessibility(hwnd);
     match spec.kind {
-        Kind::Combo => fill_combo(hwnd, spec.id, cfg),
+        Kind::Combo => {
+            fill_combo(hwnd, spec.id, cfg);
+            let _ = SendMessageW(hwnd, 0x0153, usize::MAX, 24);
+            let _ = SendMessageW(hwnd, 0x0153, 0, 24);
+        }
         Kind::Check => {
             let on = if spec.id == "autostart" { autostart_enabled() } else { portal_catalog::checked(cfg, spec.id) };
             let _ = SendMessageW(hwnd, BM_SETCHECK, if on { BST_CHECKED } else { 0 }, 0);
@@ -473,7 +498,10 @@ unsafe fn create_child(parent: HWND, instance: windows_sys::Win32::Foundation::H
             let _ = SendMessageW(hwnd, TBM_SETRANGE, 0, (100i32 as isize) << 16);
             let _ = SendMessageW(hwnd, TBM_SETPOS, 1, portal_catalog::slider_value(cfg, spec.id) as isize);
         }
-        Kind::Number | Kind::Button => {}
+        Kind::Number => {
+            let _ = SendMessageW(hwnd, 0x00D3, 3, (8 << 16) | 8);
+        }
+        Kind::Button => {}
     }
     hwnd
 }
@@ -536,6 +564,17 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 if code == 3 || code == 4 || code == 6 || code == 7 || code == 0x0100 || code == 0x0200 {
                     // Focus in or out. Repaint so the label color and the focus ring follow the key.
                     invalidate_window(hwnd);
+                }
+                if code == BN_CLICKED {
+                    if let Some(spec) = portal_catalog::specs().get(index) {
+                        if spec.kind == Kind::Check {
+                            if let Some(kid) = state.kids.iter().find(|k| k.index == index) {
+                                let on = SendMessageW(kid.hwnd, BM_GETCHECK, 0, 0) != BST_CHECKED as isize;
+                                let _ = SendMessageW(kid.hwnd, BM_SETCHECK, if on { BST_CHECKED } else { 0 }, 0);
+                                invalidate_window(kid.hwnd);
+                            }
+                        }
+                    }
                 }
                 if code == CBN_SELCHANGE || code == BN_CLICKED || code == 0x0200 {
                     on_control(state, hwnd, index);
@@ -896,6 +935,9 @@ unsafe fn retitle(state: &PortalState, hwnd: HWND) {
     if !state.settings_exp.is_null() {
         set_text(state.settings_exp, &i18n::text("SettingsTitle"));
     }
+    if !state.sound_hint.is_null() {
+        set_text(state.sound_hint, &i18n::text("SoundHint"));
+    }
     refresh_status(state);
 }
 
@@ -1041,11 +1083,14 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
     if !state.hotkey_note.is_null() {
         ShowWindow(state.hotkey_note, 0);
     }
+    if !state.sound_hint.is_null() {
+        ShowWindow(state.sound_hint, 0);
+    }
     let width = (client.right - 32).max(120);
     let mut y = 12 - state.scroll;
     if !state.title.is_null() {
         ShowWindow(state.title, 5);
-        let _ = SetWindowPos(state.title, std::ptr::null_mut(), 16, y, width - 72, 26, SWP_NOZORDER | SWP_NOACTIVATE);
+        let _ = SetWindowPos(state.title, std::ptr::null_mut(), 56, y, width - 140, 26, SWP_NOZORDER | SWP_NOACTIVATE);
         y += 28;
     }
     if !state.status.is_null() {
@@ -1057,6 +1102,7 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
     let mut last = "";
     let mut tab_section = "\0";
     let mut settings_placed = false;
+    let mut footer_placed = false;
     for kid in &state.kids {
         let Some(spec) = portal_catalog::specs().get(kid.index) else { continue };
         let section = portal_catalog::section_key(spec.id);
@@ -1084,7 +1130,21 @@ unsafe fn place(state: &mut PortalState, hwnd: HWND) {
                     y += head_h + 8;
                 }
             }
+            if section == "SoundTitle" && state.sound_open && !state.sound_hint.is_null() {
+                ShowWindow(state.sound_hint, 5);
+                let _ = SetWindowPos(state.sound_hint, std::ptr::null_mut(), 28, y, (width - 16).max(80), 64, SWP_NOZORDER | SWP_NOACTIVATE);
+                y += 68;
+            }
             last = section;
+        }
+        if matches!(spec.id, "save" | "close" | "exit") {
+            if !footer_placed {
+                place_footer(state, y, width);
+                y += 44;
+                content_bottom = y + state.scroll;
+                footer_placed = true;
+            }
+            continue;
         }
         let show = open && (spec.kind != Kind::Number || portal_catalog::number_visible(&state.draft, spec.id));
         if !show {
@@ -1191,6 +1251,7 @@ unsafe fn paint_back(hwnd: HWND, brush: HBRUSH) {
         DeleteObject(owned);
     }
     paint_cards(hwnd, hdc);
+    paint_header(hwnd, hdc);
     paint_focus_ring(hwnd, hdc);
     paint_button_hover(hwnd, hdc);
     EndPaint(hwnd, &ps);
@@ -1244,8 +1305,24 @@ unsafe fn paint_cards(hwnd: HWND, hdc: HDC) {
     };
     for kid in &state.kids {
         let Some(spec) = portal_catalog::specs().get(kid.index) else { continue };
+        if matches!(spec.id, "save" | "close" | "exit") {
+            continue;
+        }
         let section = portal_catalog::section_key(spec.id);
         if section != last {
+            if last == "SoundTitle" {
+                if let Some(r) = client_of(state.sound_hint) {
+                    card = Some(match card {
+                        None => r,
+                        Some(b) => RECT {
+                            left: b.left.min(r.left),
+                            top: b.top.min(r.top),
+                            right: b.right.max(r.right),
+                            bottom: b.bottom.max(r.bottom),
+                        },
+                    });
+                }
+            }
             flush(&card);
             card = None;
             last = section;
@@ -1452,8 +1529,16 @@ unsafe fn draw_owner_item(state: &PortalState, lparam: LPARAM) {
     let hover = HOVER.load(Ordering::Relaxed) == item.hwnd_item as isize;
     let expander = item.ctl_id == 1301 || item.ctl_id == 1302;
     let open = if item.ctl_id == 1301 { state.sound_open } else { state.settings_open };
+    if item.ctl_type == 3 {
+        draw_combo_row(state, item.hwnd_item, item.hdc, item.rc, item.item_id, item.item_state & 1 != 0);
+        return;
+    }
     let id = item.ctl_id.saturating_sub(ID_BASE as u32) as usize;
     let spec = portal_catalog::specs().get(id);
+    if spec.map(|s| s.kind == Kind::Check).unwrap_or(false) {
+        draw_check(state, item.hwnd_item, item.hdc, item.rc, hover, focus);
+        return;
+    }
     let primary = spec.map(|s| s.id == "save" || s.id == "update").unwrap_or(false);
     let danger = spec.map(|s| s.id == "exit").unwrap_or(false);
     let (fill, text, border) = if expander {
@@ -1524,6 +1609,94 @@ unsafe fn draw_owner_item(state: &PortalState, lparam: LPARAM) {
         };
         let _ = DrawFocusRect(item.hdc, &focus_rc);
         let _ = focus_rc;
+    }
+}
+
+unsafe fn draw_check(state: &PortalState, hwnd: HWND, hdc: HDC, rc: RECT, hover: bool, focus: bool) {
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreatePen(style: i32, width: i32, color: u32) -> *mut c_void;
+        fn CreateSolidBrush(color: u32) -> HBRUSH;
+        fn SelectObject(hdc: HDC, object: *mut c_void) -> *mut c_void;
+        fn DeleteObject(object: *mut c_void) -> i32;
+        fn RoundRect(hdc: HDC, l: i32, t: i32, r: i32, b: i32, w: i32, h: i32) -> i32;
+        fn SetBkMode(hdc: HDC, mode: i32) -> i32;
+        fn SetTextColor(hdc: HDC, color: u32) -> u32;
+        fn MoveToEx(hdc: HDC, x: i32, y: i32, prev: *mut c_void) -> i32;
+        fn LineTo(hdc: HDC, x: i32, y: i32) -> i32;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn DrawTextW(hdc: HDC, text: *const u16, len: i32, rect: *mut RECT, format: u32) -> i32;
+        fn GetWindowTextW(hwnd: HWND, buf: *mut u16, max: i32) -> i32;
+        fn FillRect(hdc: HDC, rect: *const RECT, brush: HBRUSH) -> i32;
+        fn DrawFocusRect(hdc: HDC, rect: *const RECT) -> i32;
+    }
+    let bg = CreateSolidBrush(state.card_color);
+    FillRect(hdc, &rc, bg);
+    DeleteObject(bg as *mut c_void);
+    let checked = SendMessageW(hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED as isize;
+    let top = rc.top + ((rc.bottom - rc.top) - 16) / 2;
+    let mark = (rc.left + 1, top, rc.left + 17, top + 16);
+    let fill = if checked { state.title_color } else if hover { if state.light { 0x00EA_EEF3 } else { 0x004C_423E } } else { if state.light { 0x00FF_FFFF } else { 0x0041_3835 } };
+    let edge = if checked { state.title_color } else if hover || focus { state.title_color } else { state.border_color };
+    let pen = CreatePen(0, 1, edge);
+    let brush = CreateSolidBrush(fill);
+    let old_p = SelectObject(hdc, pen);
+    let old_b = SelectObject(hdc, brush as *mut c_void);
+    let _ = RoundRect(hdc, mark.0, mark.1, mark.2, mark.3, 6, 6);
+    SelectObject(hdc, old_b);
+    SelectObject(hdc, old_p);
+    DeleteObject(brush as *mut c_void);
+    DeleteObject(pen);
+    if checked {
+        let pen = CreatePen(0, 2, 0x00FF_FFFF);
+        let old = SelectObject(hdc, pen);
+        let _ = MoveToEx(hdc, mark.0 + 4, mark.1 + 8, std::ptr::null_mut());
+        let _ = LineTo(hdc, mark.0 + 7, mark.1 + 11);
+        let _ = LineTo(hdc, mark.0 + 13, mark.1 + 5);
+        SelectObject(hdc, old);
+        DeleteObject(pen);
+    }
+    SetBkMode(hdc, 1);
+    SetTextColor(hdc, state.text_color);
+    let mut buf = [0u16; 160];
+    let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+    if n > 0 {
+        let mut text = RECT { left: rc.left + 24, top: rc.top, right: rc.right, bottom: rc.bottom };
+        let _ = DrawTextW(hdc, buf.as_ptr(), n, &mut text, 0x0024);
+    }
+    if focus {
+        let focus_rc = RECT { left: rc.left + 22, top: rc.top + 2, right: rc.right - 2, bottom: rc.bottom - 2 };
+        let _ = DrawFocusRect(hdc, &focus_rc);
+    }
+}
+
+unsafe fn draw_combo_row(state: &PortalState, hwnd: HWND, hdc: HDC, mut rc: RECT, index: u32, selected: bool) {
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateSolidBrush(color: u32) -> HBRUSH;
+        fn DeleteObject(object: *mut c_void) -> i32;
+        fn SetBkMode(hdc: HDC, mode: i32) -> i32;
+        fn SetTextColor(hdc: HDC, color: u32) -> u32;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn FillRect(hdc: HDC, rect: *const RECT, brush: HBRUSH) -> i32;
+        fn DrawTextW(hdc: HDC, text: *const u16, len: i32, rect: *mut RECT, format: u32) -> i32;
+    }
+    let fill = if selected { if state.light { 0x00EA_EEF3 } else { 0x004C_423E } } else { if state.light { 0x00FF_FFFF } else { 0x0041_3835 } };
+    let brush = CreateSolidBrush(fill);
+    FillRect(hdc, &rc, brush);
+    DeleteObject(brush as *mut c_void);
+    SetBkMode(hdc, 1);
+    SetTextColor(hdc, state.text_color);
+    rc.left += 8;
+    rc.right -= 4;
+    let mut buf = [0u16; 128];
+    let n = SendMessageW(hwnd, 0x0148, index as usize, buf.as_mut_ptr() as isize);
+    if n > 0 {
+        let _ = DrawTextW(hdc, buf.as_ptr(), n as i32, &mut rc, 0x0024);
     }
 }
 
@@ -1624,6 +1797,162 @@ unsafe fn custom_track(lparam: LPARAM) -> LRESULT {
         return 4;
     }
     0
+}
+
+unsafe fn paint_header(hwnd: HWND, hdc: HDC) {
+    let Some(state) = state_of(hwnd) else { return };
+    if state.title.is_null() {
+        return;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> i32;
+        fn ScreenToClient(hwnd: HWND, pt: *mut windows_sys::Win32::Foundation::POINT) -> i32;
+        fn DrawIconEx(hdc: HDC, x: i32, y: i32, icon: windows_sys::Win32::UI::WindowsAndMessaging::HICON, w: i32, h: i32, step: u32, brush: HBRUSH, flags: u32) -> i32;
+        fn GetClientRect(hwnd: HWND, rect: *mut RECT) -> i32;
+        fn DrawTextW(hdc: HDC, text: *const u16, len: i32, rect: *mut RECT, format: u32) -> i32;
+    }
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreatePen(style: i32, width: i32, color: u32) -> *mut c_void;
+        fn CreateSolidBrush(color: u32) -> HBRUSH;
+        fn SelectObject(hdc: HDC, object: *mut c_void) -> *mut c_void;
+        fn DeleteObject(object: *mut c_void) -> i32;
+        fn RoundRect(hdc: HDC, l: i32, t: i32, r: i32, b: i32, w: i32, h: i32) -> i32;
+        fn SetBkMode(hdc: HDC, mode: i32) -> i32;
+        fn SetTextColor(hdc: HDC, color: u32) -> u32;
+    }
+    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    if GetWindowRect(state.title, &mut rect) == 0 {
+        return;
+    }
+    let mut origin = windows_sys::Win32::Foundation::POINT { x: rect.left, y: rect.top };
+    ScreenToClient(hwnd, &mut origin);
+    if origin.y < 0 {
+        return;
+    }
+    if !state.app_icon.is_null() {
+        let _ = DrawIconEx(hdc, 16, origin.y, state.app_icon, 32, 32, 0, std::ptr::null_mut(), 3);
+    }
+    let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    GetClientRect(hwnd, &mut client);
+    let pill = RECT { left: client.right - 78, top: origin.y + 4, right: client.right - 16, bottom: origin.y + 24 };
+    let pen = CreatePen(0, 1, state.title_color);
+    let brush = CreateSolidBrush(state.title_color);
+    let old_p = SelectObject(hdc, pen);
+    let old_b = SelectObject(hdc, brush as *mut c_void);
+    let _ = RoundRect(hdc, pill.left, pill.top, pill.right, pill.bottom, 16, 16);
+    SelectObject(hdc, old_b);
+    SelectObject(hdc, old_p);
+    DeleteObject(brush as *mut c_void);
+    DeleteObject(pen);
+    SetBkMode(hdc, 1);
+    SetTextColor(hdc, 0x00FF_FFFF);
+    let label = wide(&format!("v{}", crate::VERSION));
+    let mut text = pill;
+    let _ = DrawTextW(hdc, label.as_ptr(), (label.len() - 1) as i32, &mut text, 0x0025);
+}
+
+unsafe fn paint_closed_field(hwnd: HWND) {
+    let mut raw = [0u16; 32];
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetClassNameW(hwnd: HWND, buf: *mut u16, max: i32) -> i32;
+        fn GetDC(hwnd: HWND) -> HDC;
+        fn ReleaseDC(hwnd: HWND, hdc: HDC) -> i32;
+        fn GetClientRect(hwnd: HWND, rect: *mut RECT) -> i32;
+        fn GetFocus() -> HWND;
+        fn DrawTextW(hdc: HDC, text: *const u16, len: i32, rect: *mut RECT, format: u32) -> i32;
+    }
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreatePen(style: i32, width: i32, color: u32) -> *mut c_void;
+        fn CreateSolidBrush(color: u32) -> HBRUSH;
+        fn GetStockObject(which: i32) -> *mut c_void;
+        fn SelectObject(hdc: HDC, object: *mut c_void) -> *mut c_void;
+        fn DeleteObject(object: *mut c_void) -> i32;
+        fn RoundRect(hdc: HDC, l: i32, t: i32, r: i32, b: i32, w: i32, h: i32) -> i32;
+        fn SetBkMode(hdc: HDC, mode: i32) -> i32;
+        fn SetTextColor(hdc: HDC, color: u32) -> u32;
+        fn MoveToEx(hdc: HDC, x: i32, y: i32, prev: *mut c_void) -> i32;
+        fn LineTo(hdc: HDC, x: i32, y: i32) -> i32;
+    }
+    let n = GetClassNameW(hwnd, raw.as_mut_ptr(), raw.len() as i32);
+    if n <= 0 {
+        return;
+    }
+    let class = String::from_utf16_lossy(&raw[..n as usize]);
+    let parent = GetParent(hwnd);
+    let Some(state) = state_of(parent) else { return };
+    let hdc = GetDC(hwnd);
+    if hdc.is_null() {
+        return;
+    }
+    let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    GetClientRect(hwnd, &mut rc);
+    let hot = HOVER.load(Ordering::Relaxed) == hwnd as isize || GetFocus() == hwnd;
+    let border = if hot { state.title_color } else { state.border_color };
+    if class.eq_ignore_ascii_case("Edit") {
+        let pen = CreatePen(0, 1, border);
+        let old_p = SelectObject(hdc, pen);
+        let old_b = SelectObject(hdc, GetStockObject(5));
+        let _ = RoundRect(hdc, 0, 0, rc.right - 1, rc.bottom - 1, 8, 8);
+        SelectObject(hdc, old_b);
+        SelectObject(hdc, old_p);
+        DeleteObject(pen);
+    } else if class.eq_ignore_ascii_case("ComboBox") && SendMessageW(hwnd, 0x0157, 0, 0) == 0 {
+        let fill = if hot && HOVER.load(Ordering::Relaxed) == hwnd as isize {
+            if state.light { 0x00EA_EEF3 } else { 0x004C_423E }
+        } else if state.light {
+            0x00FF_FFFF
+        } else {
+            0x0041_3835
+        };
+        let pen = CreatePen(0, 1, border);
+        let brush = CreateSolidBrush(fill);
+        let old_p = SelectObject(hdc, pen);
+        let old_b = SelectObject(hdc, brush as *mut c_void);
+        let _ = RoundRect(hdc, 0, 0, rc.right - 1, rc.bottom - 1, 8, 8);
+        SelectObject(hdc, old_b);
+        SelectObject(hdc, old_p);
+        DeleteObject(brush as *mut c_void);
+        DeleteObject(pen);
+        SetBkMode(hdc, 1);
+        SetTextColor(hdc, state.text_color);
+        let sel = SendMessageW(hwnd, 0x0147, 0, 0);
+        if sel >= 0 {
+            let mut buf = [0u16; 128];
+            let n = SendMessageW(hwnd, 0x0148, sel as usize, buf.as_mut_ptr() as isize);
+            if n > 0 {
+                let mut text = RECT { left: 8, top: 0, right: rc.right - 22, bottom: rc.bottom };
+                let _ = DrawTextW(hdc, buf.as_ptr(), n as i32, &mut text, 0x0024);
+            }
+        }
+        let pen = CreatePen(0, 2, state.text_color);
+        let old = SelectObject(hdc, pen);
+        let cx = rc.right - 14;
+        let cy = rc.bottom / 2;
+        let _ = MoveToEx(hdc, cx - 4, cy - 2, std::ptr::null_mut());
+        let _ = LineTo(hdc, cx, cy + 2);
+        let _ = LineTo(hdc, cx + 4, cy - 2);
+        SelectObject(hdc, old);
+        DeleteObject(pen);
+    }
+    ReleaseDC(hwnd, hdc);
+}
+
+unsafe fn place_footer(state: &PortalState, y: i32, width: i32) {
+    let gap = 8;
+    let each = ((width - gap * 2) / 3).max(40);
+    for (i, id) in ["close", "exit", "save"].into_iter().enumerate() {
+        let Some(kid) = state.kids.iter().find(|k| portal_catalog::specs().get(k.index).map(|s| s.id) == Some(id)) else {
+            continue;
+        };
+        let x = 16 + i as i32 * (each + gap);
+        ShowWindow(kid.hwnd, 5);
+        set_tab_style(kid.hwnd, true, i == 0);
+        let _ = SetWindowPos(kid.hwnd, std::ptr::null_mut(), x, y, each, 36, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
 }
 
 unsafe fn park_control(hwnd: HWND) {
@@ -1801,6 +2130,7 @@ unsafe fn apply_font(state: &mut PortalState, hwnd: HWND) {
     }
     set(state.status);
     set(state.hotkey_note);
+    set(state.sound_hint);
     set(state.title);
     if !state.settings_exp.is_null() {
         let _ = SendMessageW(state.settings_exp, WM_SETFONT, heads as usize, 1);
@@ -1939,6 +2269,9 @@ impl Drop for PortalState {
             }
             if !self.title_font.is_null() {
                 DeleteObject(self.title_font);
+            }
+            if !self.app_icon.is_null() {
+                windows_sys::Win32::UI::WindowsAndMessaging::DestroyIcon(self.app_icon);
             }
             if !self.bg_brush.is_null() {
                 DeleteObject(self.bg_brush);
@@ -2097,6 +2430,11 @@ unsafe extern "system" fn child_accessible(hwnd: HWND, msg: u32, wparam: WPARAM,
     if msg == 0x0082 {
         let _ = RemoveWindowSubclass(hwnd, child_accessible, 1);
         return DefSubclassProc(hwnd, msg, wparam, lparam);
+    }
+    if msg == 0x000F {
+        let result = DefSubclassProc(hwnd, msg, wparam, lparam);
+        paint_closed_field(hwnd);
+        return result;
     }
     // OBJID_CLIENT. The standard proxy is what turns a Button into a CheckBox
     // or Button pattern and a trackbar into a Slider. Without it, UI Automation

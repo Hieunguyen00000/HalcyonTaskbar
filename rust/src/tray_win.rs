@@ -314,6 +314,16 @@ fn cached_icon() -> windows_sys::Win32::UI::WindowsAndMessaging::HICON {
     icon
 }
 
+/// A new icon the caller owns. Destroy it with `DestroyIcon`.
+pub unsafe fn fresh_app_icon() -> windows_sys::Win32::UI::WindowsAndMessaging::HICON {
+    let (icon, owned) = app_icon();
+    if owned {
+        icon
+    } else {
+        std::ptr::null_mut()
+    }
+}
+
 fn app_icon() -> (windows_sys::Win32::UI::WindowsAndMessaging::HICON, bool) {
     const ICO: &[u8] = include_bytes!("../../src/app.ico");
     unsafe {
