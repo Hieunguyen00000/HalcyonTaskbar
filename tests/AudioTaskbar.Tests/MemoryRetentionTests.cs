@@ -5,24 +5,49 @@ namespace AudioTaskbar.Tests;
 /// <summary>
 /// Long-run rendering, repeated control-panel open/close, and GDI / USER / handle retention.
 /// These run on Windows CI; they lock the leaks that made RAM and GDI climb over hours.
+/// STA helpers time out and run as background threads so a blocked UI call cannot pin the testhost
+/// until the workflow's 150-minute job timeout.
 /// </summary>
 [Collection("Statics")]
 public class MemoryRetentionTests
 {
-    private static void Sta(Action a)
+    private const int StaTimeoutMs = 45_000;
+
+    private static void Sta(Action a, int timeoutMs = StaTimeoutMs)
     {
         Exception? err = null;
-        var t = new Thread(() => { try { a(); } catch (Exception e) { err = e; } });
+        var t = new Thread(() => { try { a(); } catch (Exception e) { err = e; } })
+        {
+            IsBackground = true,
+            Name = "MemoryRetentionSTA"
+        };
         t.SetApartmentState(ApartmentState.STA);
         t.Start();
-        t.Join();
-        if (err is not null) throw new Exception("STA test failed: " + err, err);
+        if (!t.Join(timeoutMs))
+            throw new TimeoutException("STA work did not finish within " + timeoutMs + " ms (possible UI/finalizer deadlock).");
+        if (err is not null) throw new Exception("STA test failed: " + err.Message, err);
     }
 
+    /// <summary>
+    /// Collect on this STA thread, but wait for finalizers on a worker while pumping messages.
+    /// <see cref="GC.WaitForPendingFinalizers"/> on the STA thread deadlocks when a WinForms/GDI+
+    /// finalizer SendMessages back to that same thread.
+    /// </summary>
     private static void Settle()
     {
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
-        GC.WaitForPendingFinalizers();
+        using var done = new ManualResetEventSlim(false);
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            try { GC.WaitForPendingFinalizers(); }
+            finally { done.Set(); }
+        });
+        var until = DateTime.UtcNow.AddSeconds(10);
+        while (!done.Wait(10))
+        {
+            try { Application.DoEvents(); } catch { }
+            if (DateTime.UtcNow >= until) break;
+        }
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
     }
 
@@ -40,7 +65,7 @@ public class MemoryRetentionTests
             Weather = new WeatherSnapshot { Ok = true, TemperatureC = 27, WeatherCode = 3, IsDay = true, LocationName = "Test" }
         };
 
-    [Fact]
+    [Fact(Timeout = 60_000)]
     public void MeasureBadge_does_not_leak_gdi_fonts()
     {
         Sta(() =>
@@ -60,7 +85,7 @@ public class MemoryRetentionTests
         });
     }
 
-    [Fact]
+    [Fact(Timeout = 90_000)]
     public void Overlay_draw_reuses_one_dib_and_gdi_stays_flat()
     {
         Sta(() =>
@@ -87,10 +112,10 @@ public class MemoryRetentionTests
             Assert.True(after.Gdi <= before.Gdi + 20, $"GDI grew {before.Gdi} → {after.Gdi} over 360 frames");
             Assert.True(after.User <= before.User + 12, $"USER grew {before.User} → {after.User} over 360 frames");
             Assert.True(after.Handles <= before.Handles + 40, $"handles grew {before.Handles} → {after.Handles} over 360 frames");
-        });
+        }, timeoutMs: 80_000);
     }
 
-    [Fact]
+    [Fact(Timeout = 60_000)]
     public void Hidden_overlay_releases_offscreen_buffers()
     {
         Sta(() =>
@@ -110,7 +135,7 @@ public class MemoryRetentionTests
         });
     }
 
-    [Fact]
+    [Fact(Timeout = 90_000)]
     public void Control_panel_open_close_cycles_do_not_accumulate_user_or_gdi()
     {
         Sta(() =>
@@ -119,7 +144,10 @@ public class MemoryRetentionTests
             void Cycle()
             {
                 using var f = new PortalForm(host) { StartPosition = FormStartPosition.Manual, Location = new Point(-32000, -32000), ShowInTaskbar = false };
+                // Never show the unsaved-edits MessageBox: a headless runner has no one to click it.
+                f.PromptUnsaved = () => UnsavedChoice.Discard;
                 f.Show();
+                Application.DoEvents();
                 f.FitToScreen(reposition: false);
                 f.Close(); // Đóng / X: dispose, do not keep the tree alive
                 Assert.True(f.IsDisposed);
@@ -135,16 +163,17 @@ public class MemoryRetentionTests
             Assert.True(after.Gdi <= before.Gdi + 25, $"GDI grew {before.Gdi} → {after.Gdi} after 16 panel cycles");
             Assert.True(after.User <= before.User + 20, $"USER grew {before.User} → {after.User} after 16 panel cycles");
             Assert.True(after.Handles <= before.Handles + 50, $"handles grew {before.Handles} → {after.Handles} after 16 panel cycles");
-        });
+        }, timeoutMs: 80_000);
     }
 
-    [Fact]
+    [Fact(Timeout = 60_000)]
     public void ApplyScale_repeatedly_does_not_leak_fonts()
     {
         Sta(() =>
         {
             var host = new FakePortalHost();
             using var f = new PortalForm(host) { StartPosition = FormStartPosition.Manual, Location = new Point(-32000, -32000), ShowInTaskbar = false };
+            f.PromptUnsaved = () => UnsavedChoice.Discard;
             _ = f.Handle;
             f.ApplyScale(1f);
             f.ApplyScale(1.25f);
