@@ -63,6 +63,7 @@ internal sealed class PortalForm : Form
     private int _scrollY;
     private bool _syncingScroll;
     private readonly System.Windows.Forms.Timer _infoTimer = new() { Interval = 2000 };
+    private readonly List<Font> _ownedFonts = new();
 
     /// <summary>One button for check + update (the old separate "Cập nhật ngay" button is gone).</summary>
     internal static string UpdateButtonText => S.ButtonUpdate;
@@ -300,6 +301,7 @@ internal sealed class PortalForm : Form
         if (!float.IsFinite(scale) || scale <= 0f) scale = 1f;
         _scale = Math.Clamp(scale, 0.5f, 4f);
         SuspendLayout();
+        var staleFonts = new List<Font>();
         try
         {
             Padding = ScalePad(_logicalPadding);
@@ -310,7 +312,7 @@ internal sealed class PortalForm : Form
                 if (c is IScaled sc) sc.K = _scale;
                 // v5.5: Japanese / Chinese swap Segoe UI for Yu Gothic UI / Microsoft YaHei UI (UiFonts); sizes are unchanged.
                 var (family, style) = UiFonts.For(l.FontFamily, l.FontStyle);
-                ReplaceFont(c, new Font(family, l.FontPt * 96f / 72f * _scale, style, GraphicsUnit.Pixel));
+                ReplaceFont(c, new Font(family, l.FontPt * 96f / 72f * _scale, style, GraphicsUnit.Pixel), staleFonts);
                 c.MinimumSize = ScaleSize(l.Min);
                 c.MaximumSize = ScaleSize(l.Max);
                 if (l.Size is { } sz) c.Size = ScaleSize(sz);
@@ -322,20 +324,55 @@ internal sealed class PortalForm : Form
                     t.RowStyles[i] = rows[i].Type == SizeType.Absolute ? new RowStyle(SizeType.Absolute, Px(rows[i].Value)) : new RowStyle(rows[i].Type, rows[i].Value);
         }
         finally { ResumeLayout(false); }
+        DisposeUnusedFonts(staleFonts);
         Relayout();
     }
 
     private Padding ScalePad(Padding p) => new(Px(p.Left), Px(p.Top), Px(p.Right), Px(p.Bottom));
     private Size ScaleSize(Size s) => new(s.Width == 0 ? 0 : Px(s.Width), s.Height == 0 ? 0 : Px(s.Height));
 
-    /// <summary>Assign a new font and dispose the previous one unless it is a shared system/default font.</summary>
-    private static void ReplaceFont(Control c, Font next)
+    /// <summary>
+    /// Assign a new font. The previous font is not disposed yet: ApplyScale walks parents before children,
+    /// and a child may still be inheriting the parent's old font until it gets its own.
+    /// </summary>
+    private void ReplaceFont(Control c, Font next, List<Font> stale)
     {
         Font? prev = null;
         try { prev = c.Font; } catch { }
+        _ownedFonts.Add(next);
         c.Font = next;
         if (prev is null || ReferenceEquals(prev, next) || IsSharedUiFont(prev)) return;
-        try { prev.Dispose(); } catch { }
+        stale.Add(prev);
+    }
+
+    private void DisposeUnusedFonts(List<Font> stale)
+    {
+        var live = new HashSet<Font>();
+        try { live.Add(Font); } catch { }
+        foreach (var c in Descendants(this, includeCollapsed: true))
+        {
+            try { live.Add(c.Font); } catch { }
+        }
+        foreach (var f in stale)
+        {
+            if (live.Contains(f) || IsSharedUiFont(f)) continue;
+            try { f.Dispose(); } catch { }
+            _ownedFonts.Remove(f);
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            foreach (var f in _ownedFonts)
+            {
+                if (IsSharedUiFont(f)) continue;
+                try { f.Dispose(); } catch { }
+            }
+            _ownedFonts.Clear();
+        }
+        base.Dispose(disposing);
     }
 
     private static bool IsSharedUiFont(Font f)
