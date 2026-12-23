@@ -28,11 +28,25 @@ public class MemoryRetentionTests
         if (err is not null) throw new Exception("STA test failed: " + err.Message, err);
     }
 
-    /// <summary>Collect without blocking the STA thread on finalizers (that deadlocks WinForms).</summary>
+    /// <summary>
+    /// Collect, then wait for finalizers on a worker while the STA thread pumps messages.
+    /// Waiting on the STA thread itself deadlocks WinForms finalizers.
+    /// </summary>
     private static void Settle()
     {
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: false);
-        try { Application.DoEvents(); } catch { }
+        using var done = new ManualResetEventSlim(false);
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            try { GC.WaitForPendingFinalizers(); }
+            finally { done.Set(); }
+        });
+        var until = DateTime.UtcNow.AddSeconds(5);
+        while (!done.Wait(10))
+        {
+            try { Application.DoEvents(); } catch { }
+            if (DateTime.UtcNow >= until) break;
+        }
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: false);
     }
 
