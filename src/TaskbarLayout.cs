@@ -39,6 +39,7 @@ internal sealed class TaskbarLayoutProbe : IDisposable
     private readonly AutoResetEvent _kick = new(false);
     private readonly Thread _thread;
     private volatile bool _stop;
+    private volatile bool _active = true;
     private volatile IntPtr[] _targets = Array.Empty<IntPtr>();
     private readonly Action<string> _log;
     private string _lastLogged = "";
@@ -63,6 +64,14 @@ internal sealed class TaskbarLayoutProbe : IDisposable
     }
 
     public void Kick() => _kick.Set();
+
+    /// <summary>When the effect is off the probe sleeps: no UIA walk, no COM churn, until the effect comes back.</summary>
+    public void SetActive(bool active)
+    {
+        _active = active;
+        if (!active) _targets = Array.Empty<IntPtr>();
+        _kick.Set();
+    }
 
     public bool TryGet(IntPtr hwnd, out TaskbarLayoutSnapshot snap)
     {
@@ -108,6 +117,11 @@ internal sealed class TaskbarLayoutProbe : IDisposable
         while (!_stop)
         {
             bool changed = false;
+            if (!_active)
+            {
+                _kick.WaitOne(IntervalMs);
+                continue;
+            }
             foreach (var h in _targets)
             {
                 if (_stop) break;
@@ -302,5 +316,6 @@ internal sealed class TaskbarLayoutProbe : IDisposable
         _stop = true;
         _kick.Set();
         try { _thread.Join(800); } catch { }
+        try { _kick.Dispose(); } catch { }
     }
 }

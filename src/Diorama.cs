@@ -471,7 +471,7 @@ internal static class SceneClock
 }
 
 /// <summary>Animated 48px panoramic weather diorama painted into the taskbar overlay.</summary>
-internal sealed partial class DioramaRenderer
+internal sealed partial class DioramaRenderer : IDisposable
 {
     private readonly Random _rng = new(11);
     private int _w, _h;
@@ -569,6 +569,12 @@ internal sealed partial class DioramaRenderer
         _horizon?.Dispose(); _horizon = null;
         _trees?.Dispose(); _trees = null;
         _city?.Dispose(); _city = null;
+    }
+
+    public void Dispose()
+    {
+        Reset();
+        _scenery.Dispose();
     }
 
     /// <summary>Region + free spans (logical units) where landmarks may stand.</summary>
@@ -1665,7 +1671,9 @@ internal sealed partial class DioramaRenderer
     /// </summary>
     public static SizeF MeasureBadge(Graphics g, SceneMood mood, float barH, int level)
     {
-        Layout(g, mood, barH, level, out var size, out _, out _, out _, out _, out _);
+        Layout(g, mood, barH, level, out var size, out var big, out var small, out _, out _, out _);
+        big.Dispose();
+        small.Dispose();
         return size;
     }
 

@@ -81,6 +81,7 @@ internal sealed class TrayApp : ApplicationContext, IPortalHost
     private bool _attachInFlight;
     private string _regionLogged = "";
     private volatile bool _layoutDirty;
+    private EventHandler? _displaySettingsChanged;
 
     public TrayApp(bool startMinimized = true, bool justUpdated = false)
     {
@@ -202,10 +203,11 @@ internal sealed class TrayApp : ApplicationContext, IPortalHost
         _watcher.Renamed += (_, _) => { if (!_savingConfig) BeginReload(); };
         _watcher.EnableRaisingEvents = File.Exists(_configPath);
 
-        SystemEvents.DisplaySettingsChanged += (_, _) =>
+        _displaySettingsChanged = (_, _) =>
         {
             try { if (!_exiting) BeginInvoke(SyncOverlays); } catch { }
         };
+        SystemEvents.DisplaySettingsChanged += _displaySettingsChanged;
 
         // v5.3 auto-update: first check 4 s after start (startup stays instant), then every 6 h.
         // Store edition: updates are delivered exclusively by Microsoft Store — never hit GitHub.
@@ -306,7 +308,7 @@ internal sealed class TrayApp : ApplicationContext, IPortalHost
         {
             var old = _tray.ContextMenuStrip;
             _tray.ContextMenuStrip = BuildMenu();
-            if (old is not null) BeginInvoke(new Action(old.Dispose));
+            if (old is not null) BeginInvoke(new Action(() => DisposeMenu(old)));
         }
         catch (Exception ex) { Log("Language: menu rebuild failed: " + ex.Message); }
         UpdateTip();
@@ -333,7 +335,12 @@ internal sealed class TrayApp : ApplicationContext, IPortalHost
             if (_portal is null || _portal.IsDisposed)
             {
                 _portal = new PortalForm(this);
-                _portal.FormClosed += (_, _) => _portal = null;
+                _portal.FormClosed += (_, _) =>
+                {
+                    _portal = null;
+                    MemoryTrim.Release();
+                    Log("Portal: closed, working set released.");
+                };
             }
             _portal.ShowAndActivate();
             Log("Portal: shown.");
@@ -689,6 +696,8 @@ internal sealed class TrayApp : ApplicationContext, IPortalHost
         {
             foreach (var o in _overlays) o.ClearAndHide();
             HideBackdrops();
+            _layout.SetActive(false);
+            MemoryTrim.Release();
             // Do not RequestRestore / Detach on F8 — toggling TAP fills mid-session
             // has recycled Explorer on 26300. TAP stays patched and attached; we
             // only hide the visualizer. Icons remain; wallpaper may peek through
@@ -714,6 +723,7 @@ internal sealed class TrayApp : ApplicationContext, IPortalHost
         {
             ApplyTrayIcon(on: true);
             UpdateTip();
+            _layout.SetActive(true);
             _behindFailed = false;
             _behindFailStreak = 0;
             if (_tap.IsAttached)
@@ -1382,8 +1392,10 @@ internal sealed class TrayApp : ApplicationContext, IPortalHost
         {
             foreach (var o in _overlays) o.ClearAndHide();
             HideBackdrops();
+            _layout.SetActive(false);
             return;
         }
+        _layout.SetActive(true);
         var bars = TaskbarService.GetTaskbars();
         bool allMonitors;
         AppConfig cfg;
@@ -1601,6 +1613,13 @@ internal sealed class TrayApp : ApplicationContext, IPortalHost
         try { _portal?.ForceClose(); } catch { }
         _frameTimer.Stop();
         _layoutTimer.Stop();
+        try { _frameTimer.Dispose(); } catch { }
+        try { _layoutTimer.Dispose(); } catch { }
+        if (_displaySettingsChanged is not null)
+        {
+            try { SystemEvents.DisplaySettingsChanged -= _displaySettingsChanged; } catch { }
+            _displaySettingsChanged = null;
+        }
         try { _ambient?.Dispose(); _ambient = null; } catch { }   // audio stops before anything else is torn down
         _watcher.EnableRaisingEvents = false;
         _watcher.Dispose();
@@ -1625,6 +1644,7 @@ internal sealed class TrayApp : ApplicationContext, IPortalHost
 
         _capture.Dispose();
         _tray.Visible = false;
+        try { if (_tray.ContextMenuStrip is { } menu) DisposeMenu(menu); } catch { }
         _tray.Dispose();
         try { _invoker.Dispose(); } catch { }
         _icon?.Dispose();
@@ -1644,6 +1664,20 @@ internal sealed class TrayApp : ApplicationContext, IPortalHost
     }
 
     private static string TrimTip(string s) => s.Length <= 63 ? s : s[..63];
+
+    private static void DisposeMenu(ContextMenuStrip menu)
+    {
+        Font? font = null;
+        try { font = menu.Font; } catch { }
+        try { menu.Dispose(); } catch { }
+        if (font is null) return;
+        try
+        {
+            if (SystemFonts.MenuFont is { } shared && ReferenceEquals(font, shared)) return;
+            font.Dispose();
+        }
+        catch { }
+    }
 
     private static Icon? CreateIcon(bool on = true)
     {

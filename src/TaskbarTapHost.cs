@@ -38,6 +38,7 @@ internal sealed class TaskbarTapHost : IDisposable
     private string _dllPath = "";
     private Thread? _diagThread;
     private ManualResetEventSlim? _diagKeepAlive;
+    private IntPtr _wux;
     // Set while no Attach is running. Exit waits on it: a background attach patches the bar when it lands.
     private readonly ManualResetEventSlim _attachIdle = new(true);
     private readonly ITapChannel _channel;
@@ -321,6 +322,7 @@ internal sealed class TaskbarTapHost : IDisposable
             _applied.Reset();
             _apply.Reset();
 
+            if (_wux != IntPtr.Zero) { NativeMethods.FreeLibrary(_wux); _wux = IntPtr.Zero; }
             var wux = NativeMethods.LoadLibraryExW("Windows.UI.Xaml.dll", IntPtr.Zero, 0x00000800 /* SYSTEM32 */);
             if (wux == IntPtr.Zero)
             {
@@ -328,6 +330,7 @@ internal sealed class TaskbarTapHost : IDisposable
                 log("TAP: LoadLibrary Windows.UI.Xaml.dll failed " + Marshal.GetLastWin32Error());
                 return false;
             }
+            _wux = wux;
             var fn = NativeMethods.GetProcAddress(wux, "InitializeXamlDiagnosticsEx");
             if (fn == IntPtr.Zero)
             {
@@ -514,7 +517,23 @@ internal sealed class TaskbarTapHost : IDisposable
         if (!_attachIdle.Wait(attachSettle ?? TaskbarRestorePolicy.AttachSettleTimeout))
             log("TAP: attach still running at exit — restoring anyway.");
         try { return RequestRestore(log); }
-        finally { ReleaseHandles(); }
+        finally
+        {
+            ReleaseHandles();
+            StopDiagThread();
+        }
+    }
+
+    private void StopDiagThread()
+    {
+        try { _diagKeepAlive?.Set(); } catch { }
+        try { _diagThread?.Join(1000); } catch { }
+        _diagThread = null;
+        if (_wux != IntPtr.Zero)
+        {
+            try { NativeMethods.FreeLibrary(_wux); } catch { }
+            _wux = IntPtr.Zero;
+        }
     }
 
     /// <summary>
@@ -688,7 +707,11 @@ internal sealed class TaskbarTapHost : IDisposable
         return new EventWaitHandle(false, EventResetMode.ManualReset, name);
     }
 
-    public void Dispose() => DetachInternal(restoreFirst: true, _ => { });
+    public void Dispose()
+    {
+        DetachInternal(restoreFirst: true, _ => { });
+        StopDiagThread();
+    }
 
     private static class NativeMethods
     {
@@ -697,5 +720,8 @@ internal sealed class TaskbarTapHost : IDisposable
 
         [DllImport("kernel32.dll", CharSet = CharSet.Ansi, SetLastError = true, ExactSpelling = true)]
         public static extern IntPtr GetProcAddress(IntPtr hModule, string lpProcName);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool FreeLibrary(IntPtr hModule);
     }
 }
