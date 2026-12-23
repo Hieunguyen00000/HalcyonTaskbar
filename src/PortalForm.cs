@@ -64,6 +64,7 @@ internal sealed class PortalForm : Form
     private bool _syncingScroll;
     private readonly System.Windows.Forms.Timer _infoTimer = new() { Interval = 2000 };
     private readonly List<Font> _ownedFonts = new();
+    private Icon? _ownedIcon;
 
     /// <summary>One button for check + update (the old separate "Cập nhật ngay" button is gone).</summary>
     internal static string UpdateButtonText => S.ButtonUpdate;
@@ -107,7 +108,12 @@ internal sealed class PortalForm : Form
         AutoSize = true;
         AutoSizeMode = AutoSizeMode.GrowAndShrink;
         Padding = new Padding(14, 12, 14, 12);
-        try { Icon = LoadAppIcon(); } catch { }
+        try
+        {
+            _ownedIcon = LoadAppIcon();
+            if (_ownedIcon is not null) Icon = _ownedIcon;
+        }
+        catch { }
 
         var stack = _stack = new FlowLayoutPanel
         {
@@ -382,13 +388,14 @@ internal sealed class PortalForm : Form
                 _headerIcon.Image = null;
                 try { img.Dispose(); } catch { }
             }
-            try
+            // Dispose only the icon this form extracted. Form.Icon can be the process default,
+            // and disposing that makes every later window fail in CreateHandle.
+            if (_ownedIcon is not null)
             {
-                var ic = Icon;
-                Icon = null;
-                ic?.Dispose();
+                if (ReferenceEquals(Icon, _ownedIcon)) Icon = null;
+                try { _ownedIcon.Dispose(); } catch { }
+                _ownedIcon = null;
             }
-            catch { }
         }
         base.Dispose(disposing);
     }
