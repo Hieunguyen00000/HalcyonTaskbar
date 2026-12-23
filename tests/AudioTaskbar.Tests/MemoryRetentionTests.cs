@@ -50,7 +50,7 @@ public class MemoryRetentionTests
             Weather = new WeatherSnapshot { Ok = true, TemperatureC = 27, WeatherCode = 3, IsDay = true, LocationName = "Test" }
         };
 
-    [Fact(Timeout = 60_000)]
+    [Fact]
     public void MeasureBadge_does_not_leak_gdi_fonts()
     {
         Sta(() =>
@@ -70,7 +70,7 @@ public class MemoryRetentionTests
         });
     }
 
-    [Fact(Timeout = 90_000)]
+    [Fact]
     public void Overlay_draw_reuses_one_dib_and_gdi_stays_flat()
     {
         Sta(() =>
@@ -109,7 +109,7 @@ public class MemoryRetentionTests
         }, timeoutMs: 80_000);
     }
 
-    [Fact(Timeout = 60_000)]
+    [Fact]
     public void Hidden_overlay_releases_offscreen_buffers()
     {
         Sta(() =>
@@ -129,7 +129,7 @@ public class MemoryRetentionTests
         });
     }
 
-    [Fact(Timeout = 90_000)]
+    [Fact]
     public void Control_panel_open_close_cycles_do_not_accumulate_user_or_gdi()
     {
         Sta(() =>
@@ -164,7 +164,7 @@ public class MemoryRetentionTests
         }, timeoutMs: 80_000);
     }
 
-    [Fact(Timeout = 60_000)]
+    [Fact]
     public void ApplyScale_repeatedly_does_not_leak_fonts()
     {
         Sta(() =>
@@ -215,7 +215,8 @@ public class MemoryRetentionTests
     public void Closing_the_panel_disposes_it_instead_of_hiding()
     {
         var src = File.ReadAllText(Path.Combine(TestPaths.RepoRoot(), "src", "PortalForm.cs"));
-        Assert.Contains("the form is disposed", src);
+        Assert.Contains("The form is disposed", src);
         Assert.DoesNotContain("if (ConfirmLeave()) Hide();", src);
+        Assert.Contains("base.OnFormClosing(e);", src);
     }
 }
