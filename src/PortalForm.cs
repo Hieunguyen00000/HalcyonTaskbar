@@ -107,7 +107,7 @@ internal sealed class PortalForm : Form
         AutoSize = true;
         AutoSizeMode = AutoSizeMode.GrowAndShrink;
         Padding = new Padding(14, 12, 14, 12);
-        try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+        try { Icon = LoadAppIcon(); } catch { }
 
         var stack = _stack = new FlowLayoutPanel
         {
@@ -361,6 +361,12 @@ internal sealed class PortalForm : Form
         }
     }
 
+    private static Icon? LoadAppIcon()
+    {
+        try { return Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
+        catch { return null; }
+    }
+
     protected override void Dispose(bool disposing)
     {
         if (disposing)
@@ -371,6 +377,18 @@ internal sealed class PortalForm : Form
                 try { f.Dispose(); } catch { }
             }
             _ownedFonts.Clear();
+            if (_headerIcon?.Image is { } img)
+            {
+                _headerIcon.Image = null;
+                try { img.Dispose(); } catch { }
+            }
+            try
+            {
+                var ic = Icon;
+                Icon = null;
+                ic?.Dispose();
+            }
+            catch { }
         }
         base.Dispose(disposing);
     }
@@ -734,7 +752,12 @@ internal sealed class PortalForm : Form
         t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         var icon = _headerIcon = new PictureBox { Size = new Size(40, 40), SizeMode = PictureBoxSizeMode.Zoom, Margin = new Padding(0, 2, 10, 0) };
-        try { icon.Image = Icon.ExtractAssociatedIcon(Application.ExecutablePath)?.ToBitmap(); } catch { }
+        try
+        {
+            using var extracted = LoadAppIcon();
+            icon.Image = extracted?.ToBitmap();
+        }
+        catch { }
         t.Controls.Add(icon, 0, 0); t.SetRowSpan(icon, 2);
         var title = Bind(new Label { AutoSize = true, Font = new Font("Segoe UI Semibold", 15f), ForeColor = _p.Text, Margin = new Padding(0, 0, 0, 0) }, () => S.AppName);
         var ver = new Pill { Text = "v" + AutoUpdater.AppVersion(), Fill = _p.Accent, TextColor = Color.White, Margin = new Padding(8, 8, 0, 0) };
