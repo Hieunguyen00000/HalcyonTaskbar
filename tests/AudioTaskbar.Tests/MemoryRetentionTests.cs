@@ -1,0 +1,194 @@
+using System.Drawing.Imaging;
+
+namespace AudioTaskbar.Tests;
+
+/// <summary>
+/// Long-run rendering, repeated control-panel open/close, and GDI / USER / handle retention.
+/// These run on Windows CI; they lock the leaks that made RAM and GDI climb over hours.
+/// </summary>
+[Collection("Statics")]
+public class MemoryRetentionTests
+{
+    private static void Sta(Action a)
+    {
+        Exception? err = null;
+        var t = new Thread(() => { try { a(); } catch (Exception e) { err = e; } });
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+        t.Join();
+        if (err is not null) throw new Exception("STA test failed: " + err, err);
+    }
+
+    private static void Settle()
+    {
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+        GC.WaitForPendingFinalizers();
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+    }
+
+    private static FrameContext Frame(AppConfig cfg, Analyzer an, TaskbarRegions regions, float time, bool fused = true)
+        => new()
+        {
+            Cfg = cfg,
+            Analyzer = an,
+            Regions = regions,
+            Time = time,
+            Fused = fused,
+            BehindOk = fused,
+            ShowWeather = true,
+            Region = RegionCatalog.Default,
+            Weather = new WeatherSnapshot { Ok = true, TemperatureC = 27, WeatherCode = 3, IsDay = true, LocationName = "Test" }
+        };
+
+    [Fact]
+    public void MeasureBadge_does_not_leak_gdi_fonts()
+    {
+        Sta(() =>
+        {
+            using var bmp = new Bitmap(64, 48, PixelFormat.Format32bppPArgb);
+            using var g = Graphics.FromImage(bmp);
+            var cfg = new AppConfig { TimeMode = "real", WeatherPreview = "cloudy" };
+            cfg.Normalize();
+            var mood = SceneClock.Compose(new WeatherSnapshot { Ok = true, TemperatureC = 21, WeatherCode = 3, IsDay = true, LocationName = "Hanoi" }, cfg, DateTime.Now);
+            for (int i = 0; i < 40; i++) DioramaRenderer.MeasureBadge(g, mood, 48, i % 3);
+            Settle();
+            var before = ProcessResources.Capture();
+            for (int i = 0; i < 2000; i++) DioramaRenderer.MeasureBadge(g, mood, 48, i % 3);
+            Settle();
+            var after = ProcessResources.Capture();
+            Assert.True(after.Gdi <= before.Gdi + 8, $"GDI grew {before.Gdi} → {after.Gdi} after 2000 MeasureBadge calls");
+        });
+    }
+
+    [Fact]
+    public void Overlay_draw_reuses_one_dib_and_gdi_stays_flat()
+    {
+        Sta(() =>
+        {
+            var cfg = new AppConfig { TimeMode = "cycle", WeatherPreview = "rain", ShowTrain = true, ShowAirplane = true, ShowWeatherHud = true };
+            cfg.Normalize();
+            var regions = new TaskbarRegions { Bounds = new Rectangle(0, 0, 1920, 48), Signature = "soak" };
+            var an = new Analyzer();
+            using var ow = new OverlayWindow { StartPosition = FormStartPosition.Manual, Location = new Point(-32000, -32000) };
+            ow.MoveTo(regions.Bounds);
+            _ = ow.Handle;
+            for (int i = 0; i < 30; i++) ow.DrawFrame(Frame(cfg, an, regions, 10f + i / 30f));
+            var dib = ow.LayeredDibHandle;
+            Assert.NotEqual(IntPtr.Zero, dib);
+            Settle();
+            var before = ProcessResources.Capture();
+            for (int i = 0; i < 360; i++)
+            {
+                ow.DrawFrame(Frame(cfg, an, regions, 20f + i / 30f, fused: i % 2 == 0));
+                Assert.Equal(dib, ow.LayeredDibHandle);
+            }
+            Settle();
+            var after = ProcessResources.Capture();
+            Assert.True(after.Gdi <= before.Gdi + 20, $"GDI grew {before.Gdi} → {after.Gdi} over 360 frames");
+            Assert.True(after.User <= before.User + 12, $"USER grew {before.User} → {after.User} over 360 frames");
+            Assert.True(after.Handles <= before.Handles + 40, $"handles grew {before.Handles} → {after.Handles} over 360 frames");
+        });
+    }
+
+    [Fact]
+    public void Hidden_overlay_releases_offscreen_buffers()
+    {
+        Sta(() =>
+        {
+            var cfg = new AppConfig { WeatherPreview = "sunny" };
+            cfg.Normalize();
+            var regions = new TaskbarRegions { Bounds = new Rectangle(0, 0, 800, 48), Signature = "hide" };
+            using var ow = new OverlayWindow { StartPosition = FormStartPosition.Manual, Location = new Point(-32000, -32000) };
+            ow.MoveTo(regions.Bounds);
+            _ = ow.Handle;
+            ow.DrawFrame(Frame(cfg, new Analyzer(), regions, 1f));
+            Assert.True(ow.HasOffscreenBuffer);
+            Assert.NotEqual(IntPtr.Zero, ow.LayeredDibHandle);
+            ow.ClearAndHide();
+            Assert.False(ow.HasOffscreenBuffer);
+            Assert.Equal(IntPtr.Zero, ow.LayeredDibHandle);
+        });
+    }
+
+    [Fact]
+    public void Control_panel_open_close_cycles_do_not_accumulate_user_or_gdi()
+    {
+        Sta(() =>
+        {
+            var host = new FakePortalHost();
+            void Cycle()
+            {
+                using var f = new PortalForm(host) { StartPosition = FormStartPosition.Manual, Location = new Point(-32000, -32000), ShowInTaskbar = false };
+                f.Show();
+                f.FitToScreen(reposition: false);
+                f.Close(); // Đóng / X: dispose, do not keep the tree alive
+                Assert.True(f.IsDisposed);
+            }
+
+            Cycle();
+            Cycle();
+            Settle();
+            var before = ProcessResources.Capture();
+            for (int i = 0; i < 16; i++) Cycle();
+            Settle();
+            var after = ProcessResources.Capture();
+            Assert.True(after.Gdi <= before.Gdi + 25, $"GDI grew {before.Gdi} → {after.Gdi} after 16 panel cycles");
+            Assert.True(after.User <= before.User + 20, $"USER grew {before.User} → {after.User} after 16 panel cycles");
+            Assert.True(after.Handles <= before.Handles + 50, $"handles grew {before.Handles} → {after.Handles} after 16 panel cycles");
+        });
+    }
+
+    [Fact]
+    public void ApplyScale_repeatedly_does_not_leak_fonts()
+    {
+        Sta(() =>
+        {
+            var host = new FakePortalHost();
+            using var f = new PortalForm(host) { StartPosition = FormStartPosition.Manual, Location = new Point(-32000, -32000), ShowInTaskbar = false };
+            _ = f.Handle;
+            f.ApplyScale(1f);
+            f.ApplyScale(1.25f);
+            Settle();
+            var before = ProcessResources.Capture();
+            for (int i = 0; i < 24; i++) f.ApplyScale(i % 2 == 0 ? 1.5f : 1f);
+            Settle();
+            var after = ProcessResources.Capture();
+            Assert.True(after.Gdi <= before.Gdi + 20, $"GDI grew {before.Gdi} → {after.Gdi} after 24 ApplyScale calls");
+            f.ForceClose();
+        });
+    }
+
+    [Fact]
+    public void Sample_bank_releases_decoded_clips_when_asked()
+    {
+        var clip = SampleBank.Get(SampleBank.RainLoop);
+        Assert.NotNull(clip);
+        Assert.True(SampleBank.IsLoaded(SampleBank.RainLoop));
+        Assert.True(SampleBank.LoadedCount >= 1);
+        SampleBank.ReleaseUnused();
+        Assert.False(SampleBank.IsLoaded(SampleBank.RainLoop));
+        Assert.Equal(0, SampleBank.LoadedCount);
+        var again = SampleBank.Get(SampleBank.RainLoop);
+        Assert.NotNull(again);
+        Assert.True(again!.Frames > 1000);
+    }
+
+    [Fact]
+    public void Overlay_source_no_longer_allocates_a_hbitmap_every_frame()
+    {
+        var overlay = File.ReadAllText(Path.Combine(TestPaths.RepoRoot(), "src", "OverlayWindow.cs"));
+        var backdrop = File.ReadAllText(Path.Combine(TestPaths.RepoRoot(), "src", "BackdropWindow.cs"));
+        Assert.DoesNotContain("GetHbitmap", overlay);
+        Assert.DoesNotContain("GetHbitmap", backdrop);
+        Assert.Contains("LayeredBlit", overlay);
+        Assert.Contains("LayeredBlit", backdrop);
+    }
+
+    [Fact]
+    public void Closing_the_panel_disposes_it_instead_of_hiding()
+    {
+        var src = File.ReadAllText(Path.Combine(TestPaths.RepoRoot(), "src", "PortalForm.cs"));
+        Assert.Contains("the form is disposed", src);
+        Assert.DoesNotContain("if (ConfirmLeave()) Hide();", src);
+    }
+}

@@ -102,10 +102,12 @@ internal sealed class RegionScenery : IDisposable
 
     public void Dispose()
     {
-        foreach (var r in _caps.Values) r.Dispose();
+        foreach (var r in _caps.Values) { try { r.Dispose(); } catch { } }
         _caps.Clear();
-        _far.Dispose(); _mid.Dispose(); _sil.Dispose();
-        foreach (var a in _accents) a.Path.Dispose();
+        try { _far.Dispose(); } catch { }
+        try { _mid.Dispose(); } catch { }
+        try { _sil.Dispose(); } catch { }
+        foreach (var a in _accents) { try { a.Path.Dispose(); } catch { } }
         _accents.Clear();
     }
 

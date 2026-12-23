@@ -310,7 +310,7 @@ internal sealed class PortalForm : Form
                 if (c is IScaled sc) sc.K = _scale;
                 // v5.5: Japanese / Chinese swap Segoe UI for Yu Gothic UI / Microsoft YaHei UI (UiFonts); sizes are unchanged.
                 var (family, style) = UiFonts.For(l.FontFamily, l.FontStyle);
-                c.Font = new Font(family, l.FontPt * 96f / 72f * _scale, style, GraphicsUnit.Pixel);
+                ReplaceFont(c, new Font(family, l.FontPt * 96f / 72f * _scale, style, GraphicsUnit.Pixel));
                 c.MinimumSize = ScaleSize(l.Min);
                 c.MaximumSize = ScaleSize(l.Max);
                 if (l.Size is { } sz) c.Size = ScaleSize(sz);
@@ -327,6 +327,30 @@ internal sealed class PortalForm : Form
 
     private Padding ScalePad(Padding p) => new(Px(p.Left), Px(p.Top), Px(p.Right), Px(p.Bottom));
     private Size ScaleSize(Size s) => new(s.Width == 0 ? 0 : Px(s.Width), s.Height == 0 ? 0 : Px(s.Height));
+
+    /// <summary>Assign a new font and dispose the previous one unless it is a shared system/default font.</summary>
+    private static void ReplaceFont(Control c, Font next)
+    {
+        Font? prev = null;
+        try { prev = c.Font; } catch { }
+        c.Font = next;
+        if (prev is null || ReferenceEquals(prev, next) || IsSharedUiFont(prev)) return;
+        try { prev.Dispose(); } catch { }
+    }
+
+    private static bool IsSharedUiFont(Font f)
+    {
+        try
+        {
+            if (ReferenceEquals(f, Control.DefaultFont)) return true;
+            if (SystemFonts.DefaultFont is { } d && ReferenceEquals(f, d)) return true;
+            if (SystemFonts.MenuFont is { } m && ReferenceEquals(f, m)) return true;
+            if (SystemFonts.MessageBoxFont is { } mb && ReferenceEquals(f, mb)) return true;
+            if (SystemFonts.IconTitleFont is { } i && ReferenceEquals(f, i)) return true;
+        }
+        catch { }
+        return false;
+    }
 
     /// <summary>Width each drop-down needs for its longest entry. Measured from this, not from Width: a drop-down that
     /// fills its grid cell (anchored left and right) has the previous layout's width.</summary>
@@ -960,7 +984,7 @@ internal sealed class PortalForm : Form
         _close.Margin = new Padding(0, 1, FooterGap / 2, 1);
         _exit.Margin = new Padding(FooterGap / 2, 1, FooterGap / 2, 1);
         _save.Margin = new Padding(FooterGap / 2, 1, 0, 1);
-        _close.Click += (_, _) => { if (ConfirmLeave()) Hide(); };
+        _close.Click += (_, _) => Close();
         _exit.Click += (_, _) => { if (ConfirmLeave()) _host.ExitFromPortal(); };
         t.Controls.Add(_close, 0, 0);
         t.Controls.Add(_exit, 1, 0);
@@ -1789,12 +1813,11 @@ internal sealed class PortalForm : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
-        // X behaves like UniKey's "Đóng": hide to the tray, keep the effect running — after asking about unsaved edits.
+        // X / Đóng still means leave the panel and keep the effect running, after asking about unsaved edits.
+        // The form is disposed so USER objects, fonts and the control tree are released. The next open rebuilds the panel.
         if (!_forceClose && e.CloseReason == CloseReason.UserClosing)
         {
-            e.Cancel = true;
-            if (ConfirmLeave()) Hide();
-            return;
+            if (!ConfirmLeave()) { e.Cancel = true; return; }
         }
         base.OnFormClosing(e);
     }

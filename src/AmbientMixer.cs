@@ -268,6 +268,7 @@ internal sealed class AmbientEngine : IDisposable
         if (o is null) return;
         try { o.Stop(); } catch { }
         try { o.Dispose(); } catch { }
+        SampleBank.ReleaseUnused();
         _log?.Invoke("Ambient sound: output closed.");
     }
 

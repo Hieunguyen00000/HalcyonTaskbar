@@ -63,6 +63,15 @@ internal static class SampleBank
 
     public static bool IsLoaded(string name) => Cache.TryGetValue(name, out var lz) && lz.IsValueCreated && lz.Value is not null;
 
+    /// <summary>How many decoded clips are currently held in the process-wide cache.</summary>
+    internal static int LoadedCount => Cache.Count(kv => kv.Value.IsValueCreated && kv.Value.Value is not null);
+
+    /// <summary>
+    /// Drop decoded PCM once nothing is playing. Sources call <see cref="Get"/> again the next time they become audible.
+    /// Callers that still hold a <see cref="SampleClip"/> keep that instance; only the cache is cleared.
+    /// </summary>
+    internal static void ReleaseUnused() => Cache.Clear();
+
     private static SampleClip? Load(string name)
     {
         try

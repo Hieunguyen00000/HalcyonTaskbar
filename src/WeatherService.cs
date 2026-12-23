@@ -134,8 +134,10 @@ public sealed class WeatherService : IDisposable
     public void Start(AppConfig cfg)
     {
         _refreshMinutes = cfg.WeatherRefreshMinutes;
-        _loopCts?.Cancel();
+        var prev = _loopCts;
         _loopCts = new CancellationTokenSource();
+        try { prev?.Cancel(); } catch { }
+        try { prev?.Dispose(); } catch { }
         var token = _loopCts.Token;
         _ = Task.Run(() => LoopAsync(cfg, token), token);
     }

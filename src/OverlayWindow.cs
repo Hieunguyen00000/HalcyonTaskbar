@@ -23,8 +23,8 @@ internal sealed class FrameContext
 internal sealed class OverlayWindow : Form
 {
     private Bitmap? _buffer;
-    private IntPtr _screenDc;
-    private IntPtr _memDc;
+    private readonly LayeredBlit _blit = new();
+    private byte[]? _maskBuf;
     private readonly object _drawLock = new();
     private readonly Random _rng = new(7);
     private RainDrop[] _rain = Array.Empty<RainDrop>();
@@ -65,12 +65,8 @@ internal sealed class OverlayWindow : Form
         }
     }
 
-    protected override void OnHandleCreated(EventArgs e)
-    {
-        base.OnHandleCreated(e);
-        _screenDc = Native.GetDC(IntPtr.Zero);
-        _memDc = Native.CreateCompatibleDC(_screenDc);
-    }
+    internal bool HasOffscreenBuffer => _buffer is not null;
+    internal IntPtr LayeredDibHandle => _blit.DibHandle;
 
     public void MoveTo(Rectangle bounds)
     {
@@ -185,9 +181,15 @@ internal sealed class OverlayWindow : Form
         // GDI+ Matrix(m11,m12,m21,m22,dx,dy): x' = m11 x + m21 y + dx; y' = m12 x + m22 y + dy
         // Left bar: (lx,ly) -> (s*ly, s*lx). Right bar: (lx,ly) -> (width - s*ly, s*lx).
         if (leftSide)
-            g.MultiplyTransform(new Matrix(0, s, s, 0, 0, 0));
+        {
+            using var m = new Matrix(0, s, s, 0, 0, 0);
+            g.MultiplyTransform(m);
+        }
         else
-            g.MultiplyTransform(new Matrix(0, s, -s, 0, width, 0));
+        {
+            using var m = new Matrix(0, s, -s, 0, width, 0);
+            g.MultiplyTransform(m);
+        }
     }
 
     private static RectangleF MapBadgeToScreen(RectangleF badge, int width, int height, Rectangle barRect)
@@ -265,8 +267,9 @@ internal sealed class OverlayWindow : Form
         try
         {
             int stride = Math.Abs(data.Stride);
-            var buf = new byte[stride * h];
-            System.Runtime.InteropServices.Marshal.Copy(data.Scan0, buf, 0, buf.Length);
+            int bytes = stride * h;
+            var buf = RentMask(bytes);
+            System.Runtime.InteropServices.Marshal.Copy(data.Scan0, buf, 0, bytes);
             if (!vertical)
             {
             for (int x = 0; x < w; x++)
@@ -304,9 +307,15 @@ internal sealed class OverlayWindow : Form
                 }
             }
             }
-            System.Runtime.InteropServices.Marshal.Copy(buf, 0, data.Scan0, buf.Length);
+            System.Runtime.InteropServices.Marshal.Copy(buf, 0, data.Scan0, bytes);
         }
         finally { bmp.UnlockBits(data); }
+    }
+
+    private byte[] RentMask(int bytes)
+    {
+        if (_maskBuf is null || _maskBuf.Length < bytes) _maskBuf = new byte[bytes];
+        return _maskBuf;
     }
 
     private void DimUnderIcons(Graphics g, FrameContext ctx)
@@ -412,8 +421,9 @@ internal sealed class OverlayWindow : Form
         try
         {
             int stride = Math.Abs(data.Stride);
-            var buf = new byte[stride * h];
-            System.Runtime.InteropServices.Marshal.Copy(data.Scan0, buf, 0, buf.Length);
+            int bytes = stride * h;
+            var buf = RentMask(bytes);
+            System.Runtime.InteropServices.Marshal.Copy(data.Scan0, buf, 0, bytes);
             for (int x = 0; x < w; x++)
             {
                 float vis = LocalVisibility(ctx, x + 0.5f, 0f);
@@ -429,7 +439,7 @@ internal sealed class OverlayWindow : Form
                     buf[i + 3] = (byte)((buf[i + 3] * mul) / 255);
                 }
             }
-            System.Runtime.InteropServices.Marshal.Copy(buf, 0, data.Scan0, buf.Length);
+            System.Runtime.InteropServices.Marshal.Copy(buf, 0, data.Scan0, bytes);
         }
         finally { bmp.UnlockBits(data); }
     }
@@ -766,27 +776,21 @@ internal sealed class OverlayWindow : Form
 
     private void PushLayered(Bitmap bmp)
     {
-        if (!IsHandleCreated || _memDc == IntPtr.Zero) return;
-        IntPtr hBmp = bmp.GetHbitmap(Color.FromArgb(0));
-        IntPtr old = Native.SelectObject(_memDc, hBmp);
-        try
+        if (!IsHandleCreated) return;
+        _blit.Ensure(bmp.Width, bmp.Height);
+        _blit.CopyFrom(bmp);
+        _blit.Push(Handle, Left, Top);
+    }
+
+    /// <summary>Drop the offscreen bitmap, DIB and mask scratch so a hidden overlay does not keep a full frame of pixels.</summary>
+    public void ReleaseBuffers()
+    {
+        lock (_drawLock)
         {
-            var loc = new Native.POINT { X = Left, Y = Top };
-            var size = new Native.SIZE { Cx = bmp.Width, Cy = bmp.Height };
-            var src = new Native.POINT { X = 0, Y = 0 };
-            var blend = new Native.BLENDFUNCTION
-            {
-                BlendOp = Native.AC_SRC_OVER,
-                BlendFlags = 0,
-                SourceConstantAlpha = 255,
-                AlphaFormat = Native.AC_SRC_ALPHA
-            };
-            Native.UpdateLayeredWindow(Handle, _screenDc, ref loc, ref size, _memDc, ref src, 0, ref blend, Native.ULW_ALPHA);
-        }
-        finally
-        {
-            Native.SelectObject(_memDc, old);
-            Native.DeleteObject(hBmp);
+            _buffer?.Dispose();
+            _buffer = null;
+            _blit.ReleaseSurface();
+            _maskBuf = null;
         }
     }
 
@@ -886,6 +890,7 @@ internal sealed class OverlayWindow : Form
             PushLayered(_buffer);
         }
         if (Visible) Hide();
+        ReleaseBuffers();
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
@@ -905,10 +910,10 @@ internal sealed class OverlayWindow : Form
         {
             _buffer?.Dispose();
             _buffer = null;
-            _diorama.Reset();
+            _maskBuf = null;
+            _diorama.Dispose();
+            _blit.Dispose();
         }
-        if (_memDc != IntPtr.Zero) { Native.DeleteDC(_memDc); _memDc = IntPtr.Zero; }
-        if (_screenDc != IntPtr.Zero) { Native.ReleaseDC(IntPtr.Zero, _screenDc); _screenDc = IntPtr.Zero; }
         base.Dispose(disposing);
     }
 }

@@ -13,7 +13,7 @@ namespace AudioTaskbar;
 /// </summary>
 internal sealed class BackdropWindow : Form
 {
-    private IntPtr _screenDc, _memDc;
+    private readonly LayeredBlit _blit = new();
     private Color _top = Color.Black, _bottom = Color.Black;
     private bool _placed;
     public IntPtr TaskbarHwnd { get; set; }
@@ -38,13 +38,6 @@ internal sealed class BackdropWindow : Form
                           Native.WS_EX_NOACTIVATE | Native.WS_EX_TOPMOST;
             return cp;
         }
-    }
-
-    protected override void OnHandleCreated(EventArgs e)
-    {
-        base.OnHandleCreated(e);
-        _screenDc = Native.GetDC(IntPtr.Zero);
-        _memDc = Native.CreateCompatibleDC(_screenDc);
     }
 
     /// <summary>Show strictly underneath the taskbar (never via Form.Show, which could raise it).</summary>
@@ -72,6 +65,7 @@ internal sealed class BackdropWindow : Form
         if (!IsHandleCreated) return;
         Native.ShowWindow(Handle, 0);
         _placed = false;
+        _blit.ReleaseSurface();
     }
 
     public bool IsBelowTaskbar()
@@ -97,21 +91,9 @@ internal sealed class BackdropWindow : Form
             g.CompositingMode = CompositingMode.SourceCopy;
             g.FillRectangle(br, 0, 0, w, h);
         }
-        IntPtr hBmp = bmp.GetHbitmap(Color.FromArgb(0));
-        IntPtr old = Native.SelectObject(_memDc, hBmp);
-        try
-        {
-            var loc = new Native.POINT { X = bounds.X, Y = bounds.Y };
-            var size = new Native.SIZE { Cx = w, Cy = h };
-            var src = new Native.POINT { X = 0, Y = 0 };
-            var blend = new Native.BLENDFUNCTION { BlendOp = Native.AC_SRC_OVER, SourceConstantAlpha = 255, AlphaFormat = Native.AC_SRC_ALPHA };
-            Native.UpdateLayeredWindow(Handle, _screenDc, ref loc, ref size, _memDc, ref src, 0, ref blend, Native.ULW_ALPHA);
-        }
-        finally
-        {
-            Native.SelectObject(_memDc, old);
-            Native.DeleteObject(hBmp);
-        }
+        _blit.Ensure(w, h);
+        _blit.CopyFrom(bmp);
+        _blit.Push(Handle, bounds.X, bounds.Y);
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
@@ -122,8 +104,7 @@ internal sealed class BackdropWindow : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (_memDc != IntPtr.Zero) { Native.DeleteDC(_memDc); _memDc = IntPtr.Zero; }
-        if (_screenDc != IntPtr.Zero) { Native.ReleaseDC(IntPtr.Zero, _screenDc); _screenDc = IntPtr.Zero; }
+        if (disposing) _blit.Dispose();
         base.Dispose(disposing);
     }
 }
