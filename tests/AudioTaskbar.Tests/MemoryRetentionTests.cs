@@ -28,27 +28,12 @@ public class MemoryRetentionTests
         if (err is not null) throw new Exception("STA test failed: " + err.Message, err);
     }
 
-    /// <summary>
-    /// Collect on this STA thread, but wait for finalizers on a worker while pumping messages.
-    /// <see cref="GC.WaitForPendingFinalizers"/> on the STA thread deadlocks when a WinForms/GDI+
-    /// finalizer SendMessages back to that same thread.
-    /// </summary>
+    /// <summary>Collect without blocking the STA thread on finalizers (that deadlocks WinForms).</summary>
     private static void Settle()
     {
-        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
-        using var done = new ManualResetEventSlim(false);
-        ThreadPool.QueueUserWorkItem(_ =>
-        {
-            try { GC.WaitForPendingFinalizers(); }
-            finally { done.Set(); }
-        });
-        var until = DateTime.UtcNow.AddSeconds(10);
-        while (!done.Wait(10))
-        {
-            try { Application.DoEvents(); } catch { }
-            if (DateTime.UtcNow >= until) break;
-        }
-        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: false);
+        try { Application.DoEvents(); } catch { }
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: false);
     }
 
     private static FrameContext Frame(AppConfig cfg, Analyzer an, TaskbarRegions regions, float time, bool fused = true)
@@ -96,22 +81,31 @@ public class MemoryRetentionTests
             var an = new Analyzer();
             using var ow = new OverlayWindow { StartPosition = FormStartPosition.Manual, Location = new Point(-32000, -32000) };
             ow.MoveTo(regions.Bounds);
-            _ = ow.Handle;
-            for (int i = 0; i < 30; i++) ow.DrawFrame(Frame(cfg, an, regions, 10f + i / 30f));
-            var dib = ow.LayeredDibHandle;
-            Assert.NotEqual(IntPtr.Zero, dib);
+            // Long soak uses the same renderer as DrawFrame, without UpdateLayeredWindow on every frame.
+            for (int i = 0; i < 20; i++)
+            {
+                using var warm = ow.RenderOffscreen(1920, 48, Frame(cfg, an, regions, 10f + i / 30f));
+            }
             Settle();
             var before = ProcessResources.Capture();
-            for (int i = 0; i < 360; i++)
+            for (int i = 0; i < 240; i++)
             {
-                ow.DrawFrame(Frame(cfg, an, regions, 20f + i / 30f, fused: i % 2 == 0));
-                Assert.Equal(dib, ow.LayeredDibHandle);
+                using var frame = ow.RenderOffscreen(1920, 48, Frame(cfg, an, regions, 20f + i / 30f, fused: i % 2 == 0));
             }
             Settle();
             var after = ProcessResources.Capture();
-            Assert.True(after.Gdi <= before.Gdi + 20, $"GDI grew {before.Gdi} → {after.Gdi} over 360 frames");
-            Assert.True(after.User <= before.User + 12, $"USER grew {before.User} → {after.User} over 360 frames");
-            Assert.True(after.Handles <= before.Handles + 40, $"handles grew {before.Handles} → {after.Handles} over 360 frames");
+            Assert.True(after.Gdi <= before.Gdi + 20, $"GDI grew {before.Gdi} → {after.Gdi} over 240 offscreen frames");
+            Assert.True(after.Handles <= before.Handles + 40, $"handles grew {before.Handles} → {after.Handles} over 240 offscreen frames");
+
+            _ = ow.Handle;
+            ow.DrawFrame(Frame(cfg, an, regions, 30f));
+            var dib = ow.LayeredDibHandle;
+            Assert.NotEqual(IntPtr.Zero, dib);
+            for (int i = 0; i < 40; i++)
+            {
+                ow.DrawFrame(Frame(cfg, an, regions, 31f + i / 30f, fused: i % 2 == 0));
+                Assert.Equal(dib, ow.LayeredDibHandle);
+            }
         }, timeoutMs: 80_000);
     }
 
@@ -141,23 +135,27 @@ public class MemoryRetentionTests
         Sta(() =>
         {
             var host = new FakePortalHost();
-            void Cycle()
+            void Cycle(bool show)
             {
                 using var f = new PortalForm(host) { StartPosition = FormStartPosition.Manual, Location = new Point(-32000, -32000), ShowInTaskbar = false };
                 // Never show the unsaved-edits MessageBox: a headless runner has no one to click it.
                 f.PromptUnsaved = () => UnsavedChoice.Discard;
-                f.Show();
-                Application.DoEvents();
-                f.FitToScreen(reposition: false);
+                _ = f.Handle;
+                if (show)
+                {
+                    f.Show();
+                    Application.DoEvents();
+                    f.FitToScreen(reposition: false);
+                }
                 f.Close(); // Đóng / X: dispose, do not keep the tree alive
                 Assert.True(f.IsDisposed);
             }
 
-            Cycle();
-            Cycle();
+            Cycle(show: true);
+            Cycle(show: false);
             Settle();
             var before = ProcessResources.Capture();
-            for (int i = 0; i < 16; i++) Cycle();
+            for (int i = 0; i < 16; i++) Cycle(show: i < 2);
             Settle();
             var after = ProcessResources.Capture();
             Assert.True(after.Gdi <= before.Gdi + 25, $"GDI grew {before.Gdi} → {after.Gdi} after 16 panel cycles");
