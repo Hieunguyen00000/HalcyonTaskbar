@@ -124,6 +124,52 @@ public class StorePackagingTests
     public void Build_msix_script_exists()
         => Assert.True(File.Exists(Path.Combine(RepoRoot, "scripts", "build-msix.ps1")));
 
+    [Fact]
+    public void Build_msix_script_packs_the_store_filename_without_touching_portable_release_output()
+    {
+        var script = File.ReadAllText(Path.Combine(RepoRoot, "scripts", "build-msix.ps1"));
+        Assert.Contains("AudioTaskbar_${packageVersion}_x64.msix", script);
+        Assert.Contains("packaging\\msix\\publish", script);
+        Assert.Contains("-p:StoreBuild=true", script);
+        Assert.Contains("makeappx.exe", script);
+        Assert.Contains("Find-MakeAppx", script);
+        Assert.Contains("Microsoft.Windows.SDK.BuildTools", script);
+        Assert.DoesNotContain("release\\AudioTaskbar.exe", script);
+        Assert.DoesNotContain("-o $out", script);
+        Assert.Contains("UTF8Encoding", script);
+    }
+
+    [Fact]
+    public void Store_msix_workflow_builds_an_unsigned_partner_center_artifact()
+    {
+        var yml = File.ReadAllText(Path.Combine(RepoRoot, ".github", "workflows", "store-msix.yml"));
+        Assert.Contains("windows-latest", yml);
+        Assert.Contains("workflow_dispatch", yml);
+        Assert.Contains("tags: [\"v*.*.*\"]", yml);
+        Assert.Contains("./scripts/build-msix.ps1", yml);
+        Assert.Contains("src/TaskbarTap", yml);
+        Assert.Contains("AudioTaskbar-MSIX-${{ steps.ver.outputs.version }}", yml);
+        Assert.Contains("AudioTaskbar_${v}.0_x64.msix", yml);
+        Assert.Contains("SHA256SUMS.txt", yml);
+        Assert.Contains("actions/upload-artifact@v7", yml);
+        Assert.DoesNotContain("softprops/action-gh-release", yml);
+        Assert.DoesNotContain("make-release-manifest.ps1", yml);
+        Assert.DoesNotContain("signpath/github-action-submit-signing-request", yml);
+        Assert.DoesNotContain("-SignTestCert", yml);
+    }
+
+    [Fact]
+    public void Github_release_workflow_does_not_attach_the_unsigned_msix()
+    {
+        var yml = File.ReadAllText(Path.Combine(RepoRoot, ".github", "workflows", "release.yml"));
+        Assert.DoesNotContain(".msix", yml);
+        Assert.DoesNotContain("build-msix.ps1", yml);
+        Assert.Contains("release/AudioTaskbar.exe", yml);
+        Assert.Contains("installer-output/latest.json", yml);
+        Assert.Contains("installer-output/SHA256SUMS.txt", yml);
+        Assert.Contains("vars.SIGNPATH_ENABLED == 'true'", yml);
+    }
+
     private static string RepoRoot
     {
         get
