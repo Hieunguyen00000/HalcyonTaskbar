@@ -163,6 +163,9 @@ public class SigningPrepTests
         // are not gated on SIGNPATH_ENABLED, only on not being a pull_request.
         Assert.Contains("./scripts/build.ps1", yml);
         Assert.Contains("make-release-manifest.ps1", yml);
+        // Store MSIX packaging is a separate workflow; SignPath still signs the portable exe / Setup.
+        Assert.DoesNotContain("build-msix.ps1", yml);
+        Assert.DoesNotContain(".msix", yml);
     }
 
     private static string RepoRoot
