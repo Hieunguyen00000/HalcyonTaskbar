@@ -153,8 +153,8 @@ public class StorePackagingTests
         Assert.Contains("SHA256SUMS.txt", yml);
         Assert.Contains("actions/upload-artifact@v7", yml);
         Assert.DoesNotContain("softprops/action-gh-release", yml);
-        Assert.DoesNotContain("latest.json", yml);
-        Assert.DoesNotContain("SIGNPATH_ENABLED", yml);
+        Assert.DoesNotContain("make-release-manifest.ps1", yml);
+        Assert.DoesNotContain("signpath/github-action-submit-signing-request", yml);
         Assert.DoesNotContain("-SignTestCert", yml);
     }
 
