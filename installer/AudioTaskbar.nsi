@@ -37,7 +37,7 @@ RequestExecutionLevel user
 !define APP_NAME_LEGACY    "Audio Taskbar"
 !define APP_NAME_SHORT     "AudioTaskbar"
 !ifndef APP_VERSION
-  !define APP_VERSION      "5.5.0"
+  !define APP_VERSION      "5.5.1"
 !endif
 !define APP_VERSION_FULL   "${APP_VERSION}.0"
 !define APP_PUBLISHER      "Hieunguyen00000"
