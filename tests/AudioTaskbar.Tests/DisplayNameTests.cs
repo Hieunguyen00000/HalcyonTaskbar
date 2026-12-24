@@ -105,24 +105,24 @@ public class DisplayNameTests
         Assert.Equal("AudioTaskbar.exe", AutoUpdater.PortableAssetName);
         Assert.Equal("latest.json", AutoUpdater.ManifestAssetName);
         Assert.Equal("SHA256SUMS.txt", AutoUpdater.ChecksumAssetName);
-        Assert.False(new UpdateInfo { SetupName = "AudioTaskbar-Setup-5.5.0.exe" }.IsPortable);
+        Assert.False(new UpdateInfo { SetupName = "AudioTaskbar-Setup-5.5.1.exe" }.IsPortable);
         Assert.True(new UpdateInfo { SetupName = "AudioTaskbar.exe" }.IsPortable);
         // v5.4.3 clients use the same prefix check; a renamed Setup asset would look portable to them.
-        Assert.True(new UpdateInfo { SetupName = "Halcyon-Setup-5.5.0.exe" }.IsPortable);
+        Assert.True(new UpdateInfo { SetupName = "Halcyon-Setup-5.5.1.exe" }.IsPortable);
 
         var assets = new[]
         {
             ("AudioTaskbar.exe", "https://example/AudioTaskbar.exe"),
-            ("AudioTaskbar-Setup-5.5.0.exe", "https://example/AudioTaskbar-Setup-5.5.0.exe"),
-            ("Halcyon-Setup-5.5.0.exe", "https://example/Halcyon-Setup-5.5.0.exe"),
+            ("AudioTaskbar-Setup-5.5.1.exe", "https://example/AudioTaskbar-Setup-5.5.1.exe"),
+            ("Halcyon-Setup-5.5.1.exe", "https://example/Halcyon-Setup-5.5.1.exe"),
         };
-        var picked = AutoUpdater.PickAsset(assets, new SemVer(5, 5, 0, ""));
+        var picked = AutoUpdater.PickAsset(assets, new SemVer(5, 5, 1, ""));
         Assert.Equal("AudioTaskbar.exe", picked!.Value.Name);
 
         var setupOnly = AutoUpdater.PickAsset(
-            new[] { ("Halcyon-Setup-5.5.0.exe", "https://example/h.exe"), ("AudioTaskbar-Setup-5.5.0.exe", "https://example/s.exe") },
-            new SemVer(5, 5, 0, ""));
-        Assert.Equal("AudioTaskbar-Setup-5.5.0.exe", setupOnly!.Value.Name);
+            new[] { ("Halcyon-Setup-5.5.1.exe", "https://example/h.exe"), ("AudioTaskbar-Setup-5.5.1.exe", "https://example/s.exe") },
+            new SemVer(5, 5, 1, ""));
+        Assert.Equal("AudioTaskbar-Setup-5.5.1.exe", setupOnly!.Value.Name);
     }
 
     [Fact]

@@ -11,9 +11,9 @@
     <ApplicationIcon>app.ico</ApplicationIcon>
     <AssemblyName>AudioTaskbar</AssemblyName>
     <RootNamespace>AudioTaskbar</RootNamespace>
-    <Version>5.5.0</Version>
-    <FileVersion>5.5.0.0</FileVersion>
-    <InformationalVersion>5.5.0</InformationalVersion>
+    <Version>5.5.1</Version>
+    <FileVersion>5.5.1.0</FileVersion>
+    <InformationalVersion>5.5.1</InformationalVersion>
     <Product>Halcyon Taskbar</Product>
     <AssemblyTitle>Halcyon Taskbar</AssemblyTitle>
     <Company>Hieunguyen00000</Company>
