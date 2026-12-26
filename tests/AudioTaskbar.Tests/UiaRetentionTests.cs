@@ -81,8 +81,11 @@ public class UiaRetentionTests
         Application.DoEvents();
 
         var hwnd = form.Handle;
+        var nodes = UiaTree.CollectDescendants(hwnd);
+        Assert.True(nodes.Count > 0, "COM UIA CollectDescendants returned no nodes for the test form.");
+        Assert.Contains(nodes, n => n.ControlType == UiaTree.ButtonControlTypeId && n.Width >= 2 && n.Height >= 2);
         var first = TaskbarLayoutProbe.Probe(hwnd);
-        Assert.True(first.UiaCount > 0, "COM UIA probe saw no controls on the test form (source=" + first.Source + ").");
+        Assert.True(first.UiaCount > 0, "COM UIA probe saw no controls on the test form (source=" + first.Source + ", nodes=" + nodes.Count + ").");
 
         for (int i = 0; i < 40; i++)
             _ = TaskbarLayoutProbe.Probe(hwnd);

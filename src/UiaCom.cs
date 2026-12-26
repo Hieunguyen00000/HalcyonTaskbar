@@ -55,6 +55,8 @@ internal static class UiaTree
     public const int SplitButtonControlTypeId = 50031;
 
     private const int TreeScopeDescendants = 0x4;
+    /// <summary>Element | Children | Descendants. Cache requests must cover the FindAll scope or cached properties are empty.</summary>
+    private const int TreeScopeSubtree = 0x7;
     private const int AutomationElementModeNone = 0;
 
     [ThreadStatic] private static IUIAutomation? _automation;
@@ -130,6 +132,7 @@ internal static class UiaTree
         cache.AddProperty(ClassNamePropertyId);
         cache.AddProperty(AutomationIdPropertyId);
         cache.AddProperty(IsOffscreenPropertyId);
+        cache.TreeScope = TreeScopeSubtree;
         cache.AutomationElementMode = AutomationElementModeNone;
         _cache = cache;
         return cache;
