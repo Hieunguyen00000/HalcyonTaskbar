@@ -5,7 +5,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWindowsForms>true</UseWindowsForms>
-    <!-- UIAutomationClient (System.Windows.Automation) for exact taskbar icon bounds -->
+    <!-- WPF remains enabled for existing UseWPF consumers; layout probe uses native UIA COM. -->
     <UseWPF>true</UseWPF>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>app.ico</ApplicationIcon>
