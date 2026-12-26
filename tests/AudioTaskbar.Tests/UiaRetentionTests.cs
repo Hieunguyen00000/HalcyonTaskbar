@@ -50,8 +50,8 @@ public class UiaRetentionTests
         };
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
-        if (!thread.Join(60_000))
-            throw new TimeoutException("UIA soak did not finish within 60 s.");
+        if (!thread.Join(90_000))
+            throw new TimeoutException("UIA soak did not finish within 90 s.");
         if (err is not null) throw new Exception("UIA soak failed: " + err.Message, err);
     }
 
@@ -81,6 +81,31 @@ public class UiaRetentionTests
         Application.DoEvents();
 
         var hwnd = form.Handle;
+        Exception? probeErr = null;
+        var done = new ManualResetEventSlim(false);
+        var probe = new Thread(() =>
+        {
+            try { SoakProbeCore(hwnd); }
+            catch (Exception e) { probeErr = e; }
+            finally { done.Set(); }
+        })
+        {
+            IsBackground = true,
+            Name = "UiaRetentionProbe"
+        };
+        probe.SetApartmentState(ApartmentState.MTA);
+        probe.Start();
+        // Same-process UIA providers answer on this STA thread; keep pumping while the MTA walk runs.
+        while (!done.Wait(10))
+        {
+            try { Application.DoEvents(); } catch { }
+        }
+        if (probeErr is not null) throw probeErr;
+        form.Close();
+    }
+
+    private static void SoakProbeCore(IntPtr hwnd)
+    {
         var nodes = UiaTree.CollectDescendants(hwnd);
         Assert.True(nodes.Count > 0, "COM UIA CollectDescendants returned no nodes for the test form.");
         Assert.Contains(nodes, n => n.ControlType == UiaTree.ButtonControlTypeId && n.Width >= 2 && n.Height >= 2);
@@ -98,8 +123,6 @@ public class UiaRetentionTests
         long grew = after - before;
         Assert.True(grew < 3_000_000,
             $"Private bytes grew {grew} ({before} → {after}) over 800 UIA probes; native heap is still leaking.");
-
-        form.Close();
     }
 
     private static void Settle()

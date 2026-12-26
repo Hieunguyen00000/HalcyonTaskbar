@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 
 namespace AudioTaskbar;
@@ -65,6 +66,13 @@ internal static class UiaTree
 
     /// <summary>Walk every descendant of <paramref name="hwnd"/> and return cached layout properties.</summary>
     public static List<UiaNode> CollectDescendants(IntPtr hwnd)
+        => UiaMta.Invoke(() => CollectDescendantsCore(hwnd));
+
+    /// <summary>
+    /// UI Automation COM is reliable on MTA. WinForms UI and some test threads are STA,
+    /// where <c>FindAllBuildCache</c> can return E_FAIL, so every walk runs on one MTA worker.
+    /// </summary>
+    private static List<UiaNode> CollectDescendantsCore(IntPtr hwnd)
     {
         var nodes = new List<UiaNode>();
         if (hwnd == IntPtr.Zero) return nodes;
@@ -191,6 +199,52 @@ internal static class UiaTree
         short s => s != 0,
         _ => false
     };
+
+    private static class UiaMta
+    {
+        private sealed class Job
+        {
+            public required Func<List<UiaNode>> Fn;
+            public List<UiaNode>? Result;
+            public Exception? Error;
+            public readonly ManualResetEventSlim Done = new(false);
+        }
+
+        private static readonly BlockingCollection<Job> Queue = new();
+        private static readonly Thread Worker;
+
+        static UiaMta()
+        {
+            Worker = new Thread(Loop)
+            {
+                IsBackground = true,
+                Name = "AudioTaskbar.UiaCom"
+            };
+            Worker.SetApartmentState(ApartmentState.MTA);
+            Worker.Start();
+        }
+
+        public static List<UiaNode> Invoke(Func<List<UiaNode>> fn)
+        {
+            if (Thread.CurrentThread == Worker) return fn();
+            var job = new Job { Fn = fn };
+            Queue.Add(job);
+            if (!job.Done.Wait(15_000))
+                throw new TimeoutException("UI Automation COM call timed out.");
+            if (job.Error is not null) throw job.Error;
+            return job.Result ?? new List<UiaNode>();
+        }
+
+        private static void Loop()
+        {
+            foreach (var job in Queue.GetConsumingEnumerable())
+            {
+                try { job.Result = job.Fn(); }
+                catch (Exception ex) { job.Error = ex; }
+                finally { job.Done.Set(); }
+            }
+        }
+    }
 }
 
 [ComImport, Guid("FF48DBA4-60EF-4201-AA87-54103EEF594E")]
@@ -250,7 +304,10 @@ internal interface IUIAutomationElement
     IUIAutomationElement FindFirstBuildCache(int scope, IUIAutomationCondition condition, IUIAutomationCacheRequest cacheRequest);
 
     [return: MarshalAs(UnmanagedType.Interface)]
-    IUIAutomationElementArray FindAllBuildCache(int scope, IUIAutomationCondition condition, IUIAutomationCacheRequest cacheRequest);
+    IUIAutomationElementArray FindAllBuildCache(
+        int scope,
+        [MarshalAs(UnmanagedType.Interface)] IUIAutomationCondition condition,
+        [MarshalAs(UnmanagedType.Interface)] IUIAutomationCacheRequest cacheRequest);
 
     [return: MarshalAs(UnmanagedType.Interface)]
     IUIAutomationElement BuildUpdatedCache(IUIAutomationCacheRequest cacheRequest);
@@ -293,7 +350,7 @@ internal interface IUIAutomation
     IUIAutomationElement GetRootElementBuildCache(IUIAutomationCacheRequest cacheRequest);
 
     [return: MarshalAs(UnmanagedType.Interface)]
-    IUIAutomationElement ElementFromHandleBuildCache(IntPtr hwnd, IUIAutomationCacheRequest cacheRequest);
+    IUIAutomationElement ElementFromHandleBuildCache(IntPtr hwnd, [MarshalAs(UnmanagedType.Interface)] IUIAutomationCacheRequest cacheRequest);
 
     [return: MarshalAs(UnmanagedType.Interface)]
     IUIAutomationElement ElementFromPointBuildCache(UiaPoint pt, IUIAutomationCacheRequest cacheRequest);
