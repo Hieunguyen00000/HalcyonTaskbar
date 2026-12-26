@@ -19,8 +19,8 @@ public class UiaRetentionTests
         Assert.DoesNotContain("FindAll(TreeScope.Descendants", layout);
         Assert.Contains("UiaTree.CollectDescendants", layout);
         Assert.Contains("ReleaseComObject", com);
-        Assert.Contains("FindAllBuildCache", com);
-        Assert.Contains("ElementFromHandleBuildCache", com);
+        Assert.Contains("FindAll(", com);
+        Assert.Contains("ElementFromHandle(", com);
     }
 
     [Fact]
@@ -100,7 +100,7 @@ public class UiaRetentionTests
         {
             try { Application.DoEvents(); } catch { }
         }
-        if (probeErr is not null) throw probeErr;
+        if (probeErr is not null) throw new Exception(probeErr.ToString(), probeErr);
         form.Close();
     }
 

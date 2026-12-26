@@ -56,12 +56,8 @@ internal static class UiaTree
     public const int SplitButtonControlTypeId = 50031;
 
     private const int TreeScopeDescendants = 0x4;
-    /// <summary>Element | Children | Descendants. Cache requests must cover the FindAll scope or cached properties are empty.</summary>
-    private const int TreeScopeSubtree = 0x7;
-    private const int AutomationElementModeNone = 0;
 
     [ThreadStatic] private static IUIAutomation? _automation;
-    [ThreadStatic] private static IUIAutomationCacheRequest? _cache;
     [ThreadStatic] private static IUIAutomationCondition? _trueCondition;
 
     /// <summary>Walk every descendant of <paramref name="hwnd"/> and return cached layout properties.</summary>
@@ -70,7 +66,7 @@ internal static class UiaTree
 
     /// <summary>
     /// UI Automation COM is reliable on MTA. WinForms UI and some test threads are STA,
-    /// where <c>FindAllBuildCache</c> can return E_FAIL, so every walk runs on one MTA worker.
+    /// so every walk runs on one MTA worker.
     /// </summary>
     private static List<UiaNode> CollectDescendantsCore(IntPtr hwnd)
     {
@@ -78,15 +74,15 @@ internal static class UiaTree
         if (hwnd == IntPtr.Zero) return nodes;
 
         var uia = Automation();
-        var cache = Cache(uia);
         var condition = TrueCondition(uia);
         IUIAutomationElement? root = null;
         IUIAutomationElementArray? all = null;
         try
         {
-            root = uia.ElementFromHandleBuildCache(hwnd, cache);
+            root = uia.ElementFromHandle(hwnd);
             if (root is null) return nodes;
-            all = root.FindAllBuildCache(TreeScopeDescendants, condition, cache);
+            // FindAll + current properties: FindAllBuildCache returned E_FAIL on Windows Server 2025 CI.
+            all = root.FindAll(TreeScopeDescendants, condition);
             if (all is null) return nodes;
             int n = all.Length;
             for (int i = 0; i < n; i++)
@@ -131,33 +127,18 @@ internal static class UiaTree
         return _automation;
     }
 
-    private static IUIAutomationCacheRequest Cache(IUIAutomation uia)
-    {
-        if (_cache is not null) return _cache;
-        var cache = uia.CreateCacheRequest();
-        cache.AddProperty(BoundingRectanglePropertyId);
-        cache.AddProperty(ControlTypePropertyId);
-        cache.AddProperty(ClassNamePropertyId);
-        cache.AddProperty(AutomationIdPropertyId);
-        cache.AddProperty(IsOffscreenPropertyId);
-        cache.TreeScope = TreeScopeSubtree;
-        cache.AutomationElementMode = AutomationElementModeNone;
-        _cache = cache;
-        return cache;
-    }
-
     private static IUIAutomationCondition TrueCondition(IUIAutomation uia)
         => _trueCondition ??= uia.CreateTrueCondition();
 
     private static bool TryRead(IUIAutomationElement el, out UiaNode node)
     {
         node = default;
-        if (!TryRect(el.GetCachedPropertyValue(BoundingRectanglePropertyId), out double l, out double t, out double w, out double h))
+        if (!TryRect(el.GetCurrentPropertyValue(BoundingRectanglePropertyId), out double l, out double t, out double w, out double h))
             return false;
-        int ct = ToInt(el.GetCachedPropertyValue(ControlTypePropertyId));
-        string cls = el.GetCachedPropertyValue(ClassNamePropertyId) as string ?? "";
-        string aid = el.GetCachedPropertyValue(AutomationIdPropertyId) as string ?? "";
-        bool off = ToBool(el.GetCachedPropertyValue(IsOffscreenPropertyId));
+        int ct = ToInt(el.GetCurrentPropertyValue(ControlTypePropertyId));
+        string cls = el.GetCurrentPropertyValue(ClassNamePropertyId) as string ?? "";
+        string aid = el.GetCurrentPropertyValue(AutomationIdPropertyId) as string ?? "";
+        bool off = ToBool(el.GetCurrentPropertyValue(IsOffscreenPropertyId));
         node = new UiaNode(l, t, w, h, ct, cls, aid, off);
         return true;
     }
@@ -237,6 +218,7 @@ internal static class UiaTree
 
         private static void Loop()
         {
+            try { CoInitializeEx(IntPtr.Zero, 0); } catch { } // COINIT_MULTITHREADED
             foreach (var job in Queue.GetConsumingEnumerable())
             {
                 try { job.Result = job.Fn(); }
@@ -244,6 +226,9 @@ internal static class UiaTree
                 finally { job.Done.Set(); }
             }
         }
+
+        [DllImport("ole32.dll")]
+        private static extern int CoInitializeEx(IntPtr pvReserved, int dwCoInit);
     }
 }
 
@@ -298,7 +283,7 @@ internal interface IUIAutomationElement
     IUIAutomationElement FindFirst(int scope, IUIAutomationCondition condition);
 
     [return: MarshalAs(UnmanagedType.Interface)]
-    IUIAutomationElementArray FindAll(int scope, IUIAutomationCondition condition);
+    IUIAutomationElementArray FindAll(int scope, [MarshalAs(UnmanagedType.Interface)] IUIAutomationCondition condition);
 
     [return: MarshalAs(UnmanagedType.Interface)]
     IUIAutomationElement FindFirstBuildCache(int scope, IUIAutomationCondition condition, IUIAutomationCacheRequest cacheRequest);
