@@ -18,7 +18,7 @@ public class UiaRetentionTests
         Assert.DoesNotContain("AutomationElement.FromHandle", layout);
         Assert.DoesNotContain("FindAll(TreeScope.Descendants", layout);
         Assert.Contains("UiaTree.CollectDescendants", layout);
-        Assert.Contains("ReleaseComObject", com);
+        Assert.Contains("FinalReleaseComObject", com);
         Assert.Contains("FindAll(", com);
         Assert.Contains("ElementFromHandle(", com);
     }
@@ -81,11 +81,12 @@ public class UiaRetentionTests
         Application.DoEvents();
 
         var hwnd = form.Handle;
+        var tray = Native.FindWindow("Shell_TrayWnd", null);
         Exception? probeErr = null;
         var done = new ManualResetEventSlim(false);
         var probe = new Thread(() =>
         {
-            try { SoakProbeCore(hwnd); }
+            try { SoakProbeCore(hwnd, tray); }
             catch (Exception e) { probeErr = e; }
             finally { done.Set(); }
         })
@@ -104,7 +105,7 @@ public class UiaRetentionTests
         form.Close();
     }
 
-    private static void SoakProbeCore(IntPtr hwnd)
+    private static void SoakProbeCore(IntPtr hwnd, IntPtr tray)
     {
         var nodes = UiaTree.CollectDescendants(hwnd);
         Assert.True(nodes.Count > 0, "COM UIA CollectDescendants returned no nodes for the test form.");
@@ -112,17 +113,20 @@ public class UiaRetentionTests
         var first = TaskbarLayoutProbe.Probe(hwnd);
         Assert.True(first.UiaCount > 0, "COM UIA probe saw no controls on the test form (source=" + first.Source + ", nodes=" + nodes.Count + ").");
 
+        // Retention is measured on the real taskbar when the runner has one: that is the
+        // production walk, and it does not also exercise this process's own UIA provider.
+        IntPtr soak = tray != IntPtr.Zero ? tray : hwnd;
         for (int i = 0; i < 40; i++)
-            _ = TaskbarLayoutProbe.Probe(hwnd);
+            _ = TaskbarLayoutProbe.Probe(soak);
         Settle();
         long before = PrivateBytes();
         for (int i = 0; i < 800; i++)
-            _ = TaskbarLayoutProbe.Probe(hwnd);
+            _ = TaskbarLayoutProbe.Probe(soak);
         Settle();
         long after = PrivateBytes();
         long grew = after - before;
         Assert.True(grew < 3_000_000,
-            $"Private bytes grew {grew} ({before} → {after}) over 800 UIA probes; native heap is still leaking.");
+            $"Private bytes grew {grew} ({before} → {after}) over 800 UIA probes of {(tray != IntPtr.Zero ? "Shell_TrayWnd" : "the test form")}; native heap is still leaking.");
     }
 
     private static void Settle()

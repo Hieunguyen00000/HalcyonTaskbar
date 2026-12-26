@@ -115,7 +115,7 @@ internal static class UiaTree
         try
         {
             if (Marshal.IsComObject(com))
-                Marshal.ReleaseComObject(com);
+                Marshal.FinalReleaseComObject(com);
         }
         catch { }
     }
