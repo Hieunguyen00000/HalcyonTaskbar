@@ -1,5 +1,3 @@
-using System.Windows.Automation;
-
 namespace AudioTaskbar;
 
 /// <summary>Exact, DPI-correct (physical pixel) bounds of every interactive item on one taskbar.</summary>
@@ -31,6 +29,8 @@ public sealed class TaskbarLayoutSnapshot
 /// of Shell_TrayWnd / Shell_SecondaryTrayWnd every ~400 ms so the overlay can
 /// cut crisp holes around every icon, at any DPI, alignment or icon count.
 /// UIA can block when Explorer is busy, so this never runs on the UI thread.
+/// The walk uses native IUIAutomation COM and releases every element after the
+/// cached rects are copied, so a multi-day session does not grow the NT heap.
 /// </summary>
 internal sealed class TaskbarLayoutProbe : IDisposable
 {
@@ -168,44 +168,33 @@ internal sealed class TaskbarLayoutProbe : IDisposable
         int uia = 0;
 
         // 1) UI Automation — the only source that sees the XAML taskbar buttons.
+        // Native COM + ReleaseComObject: the managed wrapper leaks Win32 heap on every FindAll.
         try
         {
-            var root = AutomationElement.FromHandle(hwnd);
-            var cr = new CacheRequest();
-            cr.Add(AutomationElement.BoundingRectangleProperty);
-            cr.Add(AutomationElement.ControlTypeProperty);
-            cr.Add(AutomationElement.ClassNameProperty);
-            cr.Add(AutomationElement.AutomationIdProperty);
-            cr.Add(AutomationElement.IsOffscreenProperty);
-            cr.AutomationElementMode = AutomationElementMode.None;
-            AutomationElementCollection all;
-            using (cr.Activate())
-                all = root.FindAll(TreeScope.Descendants, Condition.TrueCondition);
-
-            foreach (AutomationElement e in all)
+            foreach (var e in UiaTree.CollectDescendants(hwnd))
             {
-                System.Windows.Rect br;
-                ControlType? ct; string cls, aid; bool off;
+                int ct; string cls, aid; bool off;
+                double left, top, width, height;
                 try
                 {
-                    br = (System.Windows.Rect)e.GetCachedPropertyValue(AutomationElement.BoundingRectangleProperty);
-                    ct = e.GetCachedPropertyValue(AutomationElement.ControlTypeProperty) as ControlType;
-                    cls = e.GetCachedPropertyValue(AutomationElement.ClassNameProperty) as string ?? "";
-                    aid = e.GetCachedPropertyValue(AutomationElement.AutomationIdProperty) as string ?? "";
-                    off = e.GetCachedPropertyValue(AutomationElement.IsOffscreenProperty) is true;
+                    left = e.Left; top = e.Top; width = e.Width; height = e.Height;
+                    ct = e.ControlType;
+                    cls = e.ClassName;
+                    aid = e.AutomationId;
+                    off = e.IsOffscreen;
                 }
                 catch { continue; }
-                if (br.IsEmpty || br.Width < 2 || br.Height < 2 || double.IsInfinity(br.Width)) continue;
-                var r = Rectangle.FromLTRB((int)Math.Floor(br.Left), (int)Math.Floor(br.Top),
-                                           (int)Math.Ceiling(br.Right), (int)Math.Ceiling(br.Bottom));
+                if (e.IsEmpty || width < 2 || height < 2 || double.IsInfinity(width)) continue;
+                var r = Rectangle.FromLTRB((int)Math.Floor(left), (int)Math.Floor(top),
+                                           (int)Math.Ceiling(left + width), (int)Math.Ceiling(top + height));
                 r = Rectangle.Intersect(r, bounds);
                 if (r.Width < 2 || r.Height < 2) continue;
                 if (off && r.Width < 4) continue;
 
-                bool isButtonish = ct == ControlType.Button || ct == ControlType.SplitButton ||
-                                   ct == ControlType.MenuItem || ct == ControlType.ListItem ||
-                                   ct == ControlType.CheckBox || ct == ControlType.RadioButton ||
-                                   ct == ControlType.Hyperlink || ct == ControlType.ToolBar && r.Width < bounds.Width / 3;
+                bool isButtonish = ct == UiaTree.ButtonControlTypeId || ct == UiaTree.SplitButtonControlTypeId ||
+                                   ct == UiaTree.MenuItemControlTypeId || ct == UiaTree.ListItemControlTypeId ||
+                                   ct == UiaTree.CheckBoxControlTypeId || ct == UiaTree.RadioButtonControlTypeId ||
+                                   ct == UiaTree.HyperlinkControlTypeId || ct == UiaTree.ToolBarControlTypeId && r.Width < bounds.Width / 3;
                 bool trayish = cls.StartsWith("SystemTray", StringComparison.OrdinalIgnoreCase) ||
                                cls is "TrayNotifyWnd" or "TrayClockWClass" or "NotifyIconOverflowWindow" ||
                                aid is "SystemTrayIcon" or "NotificationCenterButton" or "ControlCenterButton";
