@@ -31,12 +31,17 @@ Windows 11 64-bit. Không cần quyền Administrator, không cần cài .NET.
 
 1. Tải từ [Release mới nhất](https://github.com/Hieunguyen00000/HalcyonTaskbar/releases/latest):
    - **`AudioTaskbar.exe`** — bản portable, double-click là chạy; hoặc
-   - **`AudioTaskbar-Setup-5.5.1.exe`** — bộ cài theo user (shortcut, tùy chọn khởi động cùng Windows).
+   - **`AudioTaskbar-Setup-5.5.2.exe`** — bộ cài theo user (shortcut, tùy chọn khởi động cùng Windows).
 2. Tìm icon **Halcyon Taskbar** ở khay hệ thống (gần đồng hồ, đôi khi nằm trong mũi tên overflow).
 3. Nhấn **F8** để bật/tắt hiệu ứng. Nhấp đúp icon khay để mở bảng điều khiển.
 
 > **Smart App Control / SmartScreen.** Bản phát hành hiện **chưa ký số**, nên Windows có thể cảnh báo hoặc chặn file tải từ internet (đặc biệt khi Smart App Control đang bật). SmartScreen: *More info* → *Run anyway*. Chi tiết và lộ trình ký số miễn phí: [Code signing policy](docs/CODE_SIGNING.md). Khi `TaskbarTap.dll` bị chặn, app tự chuyển sang chế độ khoét icon an toàn — không lách SAC.
 
+
+## Có gì mới trong v5.5.2
+
+- **Sửa rò native heap của UI Automation.** Dò layout taskbar đi qua COM `IUIAutomation` và giải phóng mọi phần tử sau mỗi lần duyệt, nên private bytes không còn tăng khi chạy nhiều ngày. GDI/USER handle vốn đã ổn định; rò nằm ở native heap của wrapper managed `FindAll`.
+- Danh tính cài đặt và Microsoft Store không đổi (`9PMQLC03S8Z6`). Tên file vẫn là `AudioTaskbar.exe` / `AudioTaskbar-Setup-5.5.2.exe`.
 
 ## Có gì mới trong v5.5.1
 
