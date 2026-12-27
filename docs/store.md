@@ -39,6 +39,20 @@ powershell -ExecutionPolicy Bypass -File scripts\build-msix.ps1 -SignTestCert
 
 If `makeappx.exe` is not already on the machine, the script restores the `Microsoft.Windows.SDK.BuildTools` NuGet package.
 
+## GitHub Actions (unsigned Store package)
+
+Workflow [`.github/workflows/store-msix.yml`](../.github/workflows/store-msix.yml) builds the unsigned Partner Center package on `windows-latest`:
+
+- Push a release tag `vX.Y.Z` (must match `<Version>` in `src/AudioTaskbar.csproj`), **or**
+- Open **Actions → store-msix → Run workflow** (`workflow_dispatch`) to pack the current branch without tagging.
+
+The job builds `TaskbarTap.dll`, runs `scripts/build-msix.ps1`, and uploads artifact **`AudioTaskbar-MSIX-<version>`** containing:
+
+- `AudioTaskbar_<version>.0_x64.msix` (unsigned — upload this file to Partner Center)
+- `SHA256SUMS.txt`
+
+Download the artifact from the workflow run, unzip it, and submit the `.msix` on the Packages page. The unsigned package is **not** attached to the public GitHub Release (end users cannot install it). Portable exe / NSIS / `latest.json` / SignPath stay in [`release.yml`](../.github/workflows/release.yml).
+
 Regenerate logos from `src/app.ico` (optional):
 
 ```powershell

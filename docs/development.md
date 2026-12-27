@@ -231,4 +231,4 @@ src/TaskbarTap/build.sh
 
 ## Microsoft Store (MSIX)
 
-Gói Store dùng `-p:StoreBuild=true` (không single-file) và script `scripts/build-msix.ps1`. Chi tiết identity, cập nhật Store, và cách nộp Partner Center: [store.md](store.md). Kênh GitHub portable/NSIS (`scripts/build.ps1`) không đổi.
+Gói Store dùng `-p:StoreBuild=true` (không single-file) và script `scripts/build-msix.ps1`. CI đóng gói MSIX không ký qua [`.github/workflows/store-msix.yml`](../.github/workflows/store-msix.yml) (tag `v*.*.*` hoặc `workflow_dispatch`) và tải artifact `AudioTaskbar-MSIX-<version>`. Chi tiết identity, cập nhật Store, và cách nộp Partner Center: [store.md](store.md). Kênh GitHub portable/NSIS (`scripts/build.ps1`) không đổi.

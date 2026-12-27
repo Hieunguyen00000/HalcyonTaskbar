@@ -1,0 +1,104 @@
+# Build the unsigned Microsoft Store MSIX on windows-latest.
+# Triggers: release tags vX.Y.Z, or a manual workflow_dispatch from the Actions tab.
+# Pull requests also pack the MSIX so CI can catch packaging breaks before merge.
+#
+# Artifact: AudioTaskbar-MSIX-<version>
+#   AudioTaskbar_<version>.0_x64.msix   (unsigned — Partner Center re-signs after certification)
+#   SHA256SUMS.txt
+#
+# The unsigned .msix is intentionally NOT attached to the public GitHub Release.
+# Portable exe / NSIS / latest.json / SHA256SUMS for GitHub Releases stay in release.yml,
+# including the optional SignPath flow when SIGNPATH_ENABLED == 'true'.
+name: store-msix
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  msix:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Version check (tag must match csproj)
+        id: ver
+        shell: pwsh
+        run: |
+          $csproj = Get-Content -Raw src/AudioTaskbar.csproj
+          if ($csproj -notmatch '<Version>([0-9]+\.[0-9]+\.[0-9]+)</Version>') { throw "No <Version> in csproj" }
+          $v = $Matches[1]
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "package_version=$v.0" >> $env:GITHUB_OUTPUT
+          "msix_name=AudioTaskbar_${v}.0_x64.msix" >> $env:GITHUB_OUTPUT
+          if ("${{ github.ref_type }}" -eq "tag" -and "${{ github.ref_name }}" -ne "v$v") {
+            throw "Tag ${{ github.ref_name }} does not match csproj version v$v"
+          }
+
+      - name: Unit tests (block a bad Store package)
+        run: dotnet test tests/AudioTaskbar.Tests/AudioTaskbar.Tests.csproj -c Release --nologo --logger "trx;LogFileName=msix-tests.trx"
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: msix-test-results
+          path: tests/AudioTaskbar.Tests/TestResults/*.trx
+
+      - name: Set up MinGW-w64 (TaskbarTap.dll)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc
+          update: false
+
+      - name: Build TaskbarTap.dll (with VERSIONINFO)
+        shell: msys2 {0}
+        run: |
+          cd src/TaskbarTap
+          windres -i TaskbarTap.rc -o TaskbarTap.res -O coff
+          g++ -shared -O2 -std=c++17 -s -fno-exceptions -fno-rtti \
+            -DWIN32_LEAN_AND_MEAN -DUNICODE -D_UNICODE \
+            -o TaskbarTap.dll TaskbarTap.cpp TaskbarTap.def TaskbarTap.res \
+            -static -static-libgcc -static-libstdc++ \
+            -lole32 -loleaut32 -lruntimeobject -luuid -lshlwapi -lshell32 -ladvapi32
+          rm -f TaskbarTap.res
+          objdump -p TaskbarTap.dll | grep -E 'DllGetClassObject|DllCanUnloadNow'
+
+      - name: Build unsigned Store MSIX
+        id: pack
+        shell: pwsh
+        run: |
+          $out = Join-Path $pwd "msix-artifact"
+          if (Test-Path $out) { Remove-Item $out -Recurse -Force }
+          New-Item -ItemType Directory -Path $out | Out-Null
+          ./scripts/build-msix.ps1 -OutputDir $out
+          $name = "${{ steps.ver.outputs.msix_name }}"
+          $msix = Join-Path $out $name
+          if (-not (Test-Path -LiteralPath $msix)) { throw "Expected $msix after scripts/build-msix.ps1" }
+          $hash = (Get-FileHash -LiteralPath $msix -Algorithm SHA256).Hash.ToLowerInvariant()
+          $utf8 = New-Object System.Text.UTF8Encoding $false
+          [System.IO.File]::WriteAllText((Join-Path $out "SHA256SUMS.txt"), "$hash  $name`n", $utf8)
+          Write-Host "SHA256 $hash  $name"
+          Get-ChildItem $out | Format-Table Name, Length
+
+      - name: Upload Store MSIX artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: AudioTaskbar-MSIX-${{ steps.ver.outputs.version }}
+          path: |
+            msix-artifact/${{ steps.ver.outputs.msix_name }}
+            msix-artifact/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
