@@ -28,41 +28,45 @@ internal sealed class LeafTwilightScene : CinematicScene
         p.FillEllipse(g, ScenePainter.Rgb(244, 236, 214), W * 0.86f, 5.5f, 7.2f, 7.2f);
         SceneDraw.Ridge(g, p, ScenePainter.Rgb(62, 42, 58, 180), W, H, 28f, 9f, 3, 16);
 
-        float ground = 40f;
-        // Hokage monument cliff
-        float cliffX = W * 0.06f, cliffW = Math.Max(70f, W * 0.18f);
+        float ground = 44f;
+        // Monument cliff: tall rock face with large carved leader profiles.
+        float cliffX = W * 0.015f, cliffW = Math.Max(250f, W * 0.32f);
         if (p.Poly.Length < 6) p.Poly = new PointF[6];
         p.Poly[0] = new PointF(cliffX, ground);
-        p.Poly[1] = new PointF(cliffX + 6f, 14f);
-        p.Poly[2] = new PointF(cliffX + cliffW * 0.55f, 10f);
-        p.Poly[3] = new PointF(cliffX + cliffW, 16f);
-        p.Poly[4] = new PointF(cliffX + cliffW + 4f, ground);
-        p.FillPoly(g, ScenePainter.Rgb(92, 68, 52), p.Poly, 5);
-        p.FillRect(g, ScenePainter.Rgb(214, 132, 72, 70), cliffX + cliffW - 5f, 12f, 4f, ground - 12f);
+        p.Poly[1] = new PointF(cliffX + 8f, 6f);
+        p.Poly[2] = new PointF(cliffX + cliffW * 0.52f, 2f);
+        p.Poly[3] = new PointF(cliffX + cliffW, 8f);
+        p.Poly[4] = new PointF(cliffX + cliffW + 6f, ground);
+        p.FillPoly(g, ScenePainter.Rgb(118, 82, 58), p.Poly, 5);
+        p.Stroke(g, ScenePainter.Rgb(255, 186, 110), 1.6f, cliffX + cliffW, 8f, cliffX + cliffW + 6f, ground);
+        for (int i = 0; i < 5; i++)
+            SceneDraw.Face(g, p, ScenePainter.Rgb(206, 162, 122), ScenePainter.Rgb(255, 230, 176),
+                cliffX + 10f + i * 48f, 8f, 2.35f, i % 3);
+
+        // Village: large roofs, mansion dome, tower, red gate.
+        float vx = cliffX + cliffW + 10f;
+        p.FillEllipse(g, ScenePainter.Rgb(96, 62, 46), vx + 36f, ground - 24f, 28f, 16f);
+        p.FillRect(g, ScenePainter.Rgb(86, 54, 40), vx + 44f, ground - 30f, 12f, 12f);
+        SceneDraw.Pagoda(g, p, ScenePainter.Rgb(72, 48, 38), ScenePainter.Rgb(128, 58, 40), vx + 78f, ground, 1.25f);
+        SceneDraw.Torii(g, p, ScenePainter.Rgb(196, 48, 40), vx - 8f, ground, 1.45f);
         for (int i = 0; i < 6; i++)
-            SceneDraw.Face(g, p, ScenePainter.Rgb(120, 92, 72), ScenePainter.Rgb(232, 164, 96),
-                cliffX + 10f + (i % 3) * 16f, 16f + (i / 3) * 10f, 0.95f, i % 3);
-
-        // Hidden village
-        float vx = W * 0.30f;
-        p.FillEllipse(g, ScenePainter.Rgb(78, 52, 40), vx + 28f, ground - 16f, 16f, 10f);
-        p.FillRect(g, ScenePainter.Rgb(70, 46, 36), vx + 32f, ground - 20f, 8f, 8f);
-        SceneDraw.Pagoda(g, p, ScenePainter.Rgb(58, 40, 32), ScenePainter.Rgb(92, 48, 36), vx + 48f, ground, 0.85f);
-        SceneDraw.Torii(g, p, ScenePainter.Rgb(168, 42, 36), vx - 4f, ground, 0.85f);
-        for (int i = 0; i < 7; i++)
         {
-            float x = vx + 8f + i * 11f;
-            SceneDraw.Gable(g, p, ScenePainter.Rgb(64, 44, 36), ScenePainter.Rgb(88, 42, 32), x, ground, 9f, 8f + (i % 3));
-            p.FillRect(g, ScenePainter.Rgb(255, 196, 92, ScenePainter.A(90 + 80 * a.Band(i * 6))), x + 3f, ground - 6f, 1.6f, 1.6f);
+            float x = vx + 10f + i * 18f;
+            SceneDraw.Gable(g, p, ScenePainter.Rgb(92, 62, 48), ScenePainter.Rgb(132, 52, 38), x, ground, 15f, 12f + (i % 3) * 2f);
+            p.FillRect(g, ScenePainter.Rgb(255, 206, 96, ScenePainter.A(140 + 80 * a.Band(i * 6))), x + 5f, ground - 8f, 3f, 3f);
         }
-        p.FillRect(g, ScenePainter.Rgb(48, 34, 28), vx + 22f, ground - 24f, 2.2f, 24f);
+        p.FillRect(g, ScenePainter.Rgb(58, 40, 32), vx + 30f, ground - 34f, 4f, 34f);
+        p.FillRect(g, ScenePainter.Rgb(255, 196, 96), vx + 29f, ground - 36f, 6f, 3f);
 
-        // Valley of the End
-        float valley = W * 0.68f;
-        p.FillRect(g, ScenePainter.Rgb(36, 48, 62), valley, 22f, W - valley, ground - 22f);
-        SceneDraw.Waterfall(g, p, valley + (W - valley) * 0.42f, 16f, ground - 1f, 7f, time, a.Bass);
-        SceneDraw.ShinobiStatue(g, p, ScenePainter.Rgb(108, 96, 88), ScenePainter.Rgb(214, 150, 96), valley + 8f, ground, 0.95f, true, true);
-        SceneDraw.ShinobiStatue(g, p, ScenePainter.Rgb(96, 88, 84), ScenePainter.Rgb(196, 140, 92), W - 28f, ground, 0.95f, false, false);
+        // Valley: wide waterfall between two tall rival statues.
+        float valley = W * 0.62f;
+        p.FillRect(g, ScenePainter.Rgb(28, 42, 62), valley, 4f, W - valley, ground - 4f);
+        p.FillRect(g, ScenePainter.Rgb(96, 78, 64), valley, 6f, 28f, ground - 6f);
+        p.FillRect(g, ScenePainter.Rgb(96, 78, 64), W - 34f, 6f, 34f, ground - 6f);
+        float fallX = valley + (W - valley) * 0.36f;
+        SceneDraw.Waterfall(g, p, fallX, 2f, ground - 1f, 36f, time, a.Bass);
+        SceneDraw.ShinobiStatue(g, p, ScenePainter.Rgb(176, 156, 138), ScenePainter.Rgb(255, 214, 150), valley + 8f, ground, 1.02f, true, true);
+        SceneDraw.ShinobiStatue(g, p, ScenePainter.Rgb(164, 148, 134), ScenePainter.Rgb(240, 196, 132), W - 78f, ground, 1.02f, false, false);
         p.FillRect(g, ScenePainter.Rgb(28, 24, 32), 0, ground, W, H - ground);
 
         for (int i = 0; i < 5; i++)
@@ -100,34 +104,36 @@ internal sealed class PirateHorizonScene : CinematicScene
 
         // Reverse mountain / red cliff
         if (p.Poly.Length < 5) p.Poly = new PointF[5];
-        p.Poly[0] = new PointF(0, 40f);
-        p.Poly[1] = new PointF(18f, 12f);
-        p.Poly[2] = new PointF(42f, 18f);
-        p.Poly[3] = new PointF(58f, 40f);
-        p.FillPoly(g, ScenePainter.Rgb(132, 52, 42), p.Poly, 4);
-        p.FillRect(g, ScenePainter.Rgb(168, 72, 52), 8f, 20f, 10f, 18f);
+        p.Poly[0] = new PointF(0, 42f);
+        p.Poly[1] = new PointF(28f, 4f);
+        p.Poly[2] = new PointF(78f, 10f);
+        p.Poly[3] = new PointF(108f, 42f);
+        p.FillPoly(g, ScenePainter.Rgb(156, 58, 44), p.Poly, 4);
+        p.Stroke(g, ScenePainter.Rgb(255, 170, 120), 1.5f, 78f, 10f, 108f, 42f);
+        p.FillRect(g, ScenePainter.Rgb(188, 78, 54), 16f, 16f, 18f, 24f);
 
         // tropical island + lighthouse
-        float ix = W * 0.38f;
-        p.FillEllipse(g, ScenePainter.Rgb(196, 164, 92), ix, 32f, 46f, 10f);
-        SceneDraw.Palm(g, p, ix + 8f, 34f, 1f);
-        SceneDraw.Palm(g, p, ix + 28f, 34f, 0.85f);
-        p.FillRect(g, ScenePainter.Rgb(220, 214, 200), ix + 18f, 20f, 3.2f, 14f);
-        p.FillEllipse(g, ScenePainter.Rgb(255, 220, 120, ScenePainter.A(120 + 80 * a.Beat)), ix + 17.4f, 18.2f, 4.4f, 3.2f);
-        p.Stroke(g, ScenePainter.Rgb(90, 70, 50), 1f, ix + 36f, 34f, ix + 36f, 24f);
-        p.FillEllipse(g, ScenePainter.Rgb(180, 180, 180), ix + 33.5f, 22f, 5.5f, 5.5f);
+        float ix = W * 0.34f;
+        p.FillEllipse(g, ScenePainter.Rgb(214, 178, 96), ix, 30f, 70f, 14f);
+        SceneDraw.Palm(g, p, ix + 10f, 34f, 1.6f);
+        SceneDraw.Palm(g, p, ix + 46f, 34f, 1.35f);
+        p.FillRect(g, ScenePainter.Rgb(236, 230, 214), ix + 26f, 12f, 6f, 22f);
+        p.FillEllipse(g, ScenePainter.Rgb(255, 220, 120, ScenePainter.A(160 + 80 * a.Beat)), ix + 24.5f, 8f, 9f, 6f);
+        p.Stroke(g, ScenePainter.Rgb(90, 70, 50), 1.4f, ix + 58f, 34f, ix + 58f, 16f);
+        p.FillEllipse(g, ScenePainter.Rgb(210, 210, 210), ix + 53f, 12f, 10f, 10f);
 
         // sea fortress
-        float fx = W * 0.78f;
-        p.FillRect(g, ScenePainter.Rgb(72, 64, 70), fx, 24f, 28f, 16f);
-        p.FillRect(g, ScenePainter.Rgb(58, 52, 58), fx + 4f, 16f, 8f, 10f);
-        p.FillRect(g, ScenePainter.Rgb(58, 52, 58), fx + 16f, 14f, 8f, 12f);
-        p.FillRect(g, ScenePainter.Rgb(40, 36, 42), fx + 7f, 18f, 2f, 3f);
+        float fx = W * 0.76f;
+        p.FillRect(g, ScenePainter.Rgb(92, 82, 88), fx, 16f, 52f, 26f);
+        p.FillRect(g, ScenePainter.Rgb(72, 64, 72), fx + 6f, 6f, 14f, 14f);
+        p.FillRect(g, ScenePainter.Rgb(72, 64, 72), fx + 30f, 4f, 14f, 16f);
+        p.Stroke(g, ScenePainter.Rgb(220, 200, 180), 1.3f, fx + 52f, 16f, fx + 52f, 42f);
+        p.FillRect(g, ScenePainter.Rgb(40, 36, 42), fx + 12f, 10f, 3f, 4f);
 
-        float sea = 34f + a.Bass;
-        SceneDraw.WaveFill(g, p, ScenePainter.Rgb(22, 78, 128), W, H, sea, 2.6f + a.Energy * 1.5f, 0.03f, time * 1.3f);
-        SceneDraw.WaveFill(g, p, ScenePainter.Rgb(12, 48, 92), W, H, sea + 6f, 2.4f, 0.026f, time * 1.7f);
-        SceneDraw.Galleon(g, p, W * 0.46f, sea + 5f, 1.05f, time);
+        float sea = 36f + a.Bass * 0.6f;
+        SceneDraw.WaveFill(g, p, ScenePainter.Rgb(22, 78, 128), W, H, sea, 2.2f + a.Energy, 0.03f, time * 1.3f);
+        SceneDraw.Galleon(g, p, W * 0.38f, 42f, 1.18f, time);
+        SceneDraw.WaveFill(g, p, ScenePainter.Rgb(12, 48, 92, 150), W, H, 43f, 1.6f, 0.026f, time * 1.7f);
 
         // sea creature ridge + birds
         p.Bezier(g, ScenePainter.Rgb(18, 36, 58), 2.2f, W * 0.18f, sea + 2f, W * 0.22f, sea - 5f, W * 0.28f, sea - 4f, W * 0.32f, sea + 2f);
@@ -160,20 +166,21 @@ internal sealed class MartialAuraScene : CinematicScene
         SceneDraw.Cloud(g, p, ScenePainter.Rgb(40, 24, 32, 140), W * 0.62f, 6f, 80f, 16f);
 
         // mesas
-        p.FillRect(g, ScenePainter.Rgb(92, 58, 40), W * 0.08f, 26f, 18f, 16f);
-        p.FillRect(g, ScenePainter.Rgb(78, 48, 34), W * 0.12f, 18f, 10f, 10f);
-        p.FillEllipse(g, ScenePainter.Rgb(70, 46, 34), W * 0.22f, 22f, 14f, 8f);
-        p.FillRect(g, ScenePainter.Rgb(28, 18, 16), 0, 40f, W, 8f);
+        p.FillRect(g, ScenePainter.Rgb(132, 82, 52), W * 0.04f, 16f, 36f, 28f);
+        p.FillRect(g, ScenePainter.Rgb(112, 68, 44), W * 0.08f, 6f, 22f, 16f);
+        p.Stroke(g, ScenePainter.Rgb(232, 176, 110), 1.4f, W * 0.08f + 22f, 6f, W * 0.08f + 22f, 22f);
+        p.FillEllipse(g, ScenePainter.Rgb(120, 74, 48), W * 0.18f, 18f, 28f, 14f);
+        p.FillRect(g, ScenePainter.Rgb(28, 18, 16), 0, 42f, W, 6f);
 
-        SceneDraw.LookoutTower(g, p, W * 0.48f, 40f, 1f);
+        SceneDraw.LookoutTower(g, p, W * 0.50f, 42f, 0.95f);
 
         // island house
-        float ix = W * 0.78f;
-        p.FillEllipse(g, ScenePainter.Rgb(196, 164, 88), ix, 34f, 42f, 9f);
-        SceneDraw.Gable(g, p, ScenePainter.Rgb(120, 78, 48), ScenePainter.Rgb(72, 48, 36), ix + 12f, 36f, 12f, 8f);
-        SceneDraw.Palm(g, p, ix + 30f, 36f, 0.9f);
+        float ix = W * 0.74f;
+        p.FillEllipse(g, ScenePainter.Rgb(214, 178, 96), ix, 32f, 70f, 14f);
+        SceneDraw.Gable(g, p, ScenePainter.Rgb(150, 96, 58), ScenePainter.Rgb(88, 52, 36), ix + 16f, 38f, 22f, 14f);
+        SceneDraw.Palm(g, p, ix + 50f, 38f, 1.5f);
 
-        SceneDraw.Dragon(g, p, W * 0.18f, 12f, time, a.Energy);
+        SceneDraw.Dragon(g, p, W * 0.16f, 14f, time, a.Energy);
         for (int i = 0; i < 7; i++)
         {
             float x = ScenePainter.Wrap(W * 0.12f + i * (W * 0.12f) + time * 4f, W);
@@ -183,17 +190,25 @@ internal sealed class MartialAuraScene : CinematicScene
         }
 
         // aura fighters + beam clash
-        float left = W * 0.30f, right = W * 0.66f, mid = (left + right) * 0.5f;
-        p.FillEllipse(g, ScenePainter.Rgb(255, 196, 48, 90), left - 6f, 18f, 14f, 22f);
-        p.FillRect(g, ScenePainter.Rgb(40, 28, 18), left, 26f, 3.2f, 14f);
-        p.FillPoly(g, ScenePainter.Rgb(255, 210, 70), SpikyHead(p, left - 1f, 20f), 7);
-        p.FillEllipse(g, ScenePainter.Rgb(64, 190, 255, 90), right - 6f, 18f, 14f, 22f);
-        p.FillRect(g, ScenePainter.Rgb(20, 28, 40), right, 26f, 3.2f, 14f);
-        p.FillPoly(g, ScenePainter.Rgb(90, 210, 255), SpikyHead(p, right - 1f, 20f), 7);
-        float thick = 1.6f + a.Bass * 2.4f + a.Beat * 1.6f;
-        p.Stroke(g, ScenePainter.Rgb(255, 220, 90, 200), thick, left + 4f, 28f, mid, 27f);
-        p.Stroke(g, ScenePainter.Rgb(120, 210, 255, 200), thick, right, 28f, mid, 27f);
-        p.Glow(g, ScenePainter.Rgb(255, 255, 255), mid, 27f, 3.2f + a.Beat * 3f, 200);
+        float left = W * 0.26f, right = W * 0.70f, mid = (left + right) * 0.5f;
+        p.FillEllipse(g, ScenePainter.Rgb(255, 196, 48, 140), left - 16f, 4f, 36f, 40f);
+        p.FillRect(g, ScenePainter.Rgb(36, 24, 14), left, 18f, 8f, 24f);
+        p.FillEllipse(g, ScenePainter.Rgb(48, 32, 18), left - 1f, 8f, 10f, 11f);
+        p.FillPoly(g, ScenePainter.Rgb(255, 220, 80), SpikyHead(p, left - 4f, 2f), 7);
+        p.FillEllipse(g, ScenePainter.Rgb(64, 190, 255, 140), right - 16f, 4f, 36f, 40f);
+        p.FillRect(g, ScenePainter.Rgb(16, 24, 40), right, 18f, 8f, 24f);
+        p.FillEllipse(g, ScenePainter.Rgb(20, 28, 48), right - 1f, 8f, 10f, 11f);
+        p.FillPoly(g, ScenePainter.Rgb(120, 220, 255), SpikyHead(p, right - 4f, 2f), 7);
+        float thick = 4.5f + a.Bass * 3f + a.Beat * 2.5f;
+        Beam(g, p, ScenePainter.Rgb(255, 214, 72, 235), left + 12f, mid, 25f, thick);
+        Beam(g, p, ScenePainter.Rgb(96, 196, 255, 235), right - 2f, mid, 25f, thick);
+        p.Glow(g, ScenePainter.Rgb(255, 255, 255), mid, 25f, 9f + a.Beat * 5f, 240);
+        p.FillEllipse(g, ScenePainter.Rgb(255, 252, 230), mid - 5f, 20f, 10f, 10f);
+        for (int i = 0; i < 6; i++)
+        {
+            float ang = i * 1.05f + time;
+            p.Stroke(g, ScenePainter.Rgb(255, 240, 180, 200), 1.3f, mid, 25f, mid + MathF.Cos(ang) * 12f, 25f + MathF.Sin(ang) * 8f);
+        }
         if (a.Beat > 0.3f || a.Bass > 0.4f)
         {
             p.Stroke(g, ScenePainter.Rgb(190, 230, 255, 180), 1.2f, mid, 8f, mid + 6f, 18f);
@@ -201,16 +216,26 @@ internal sealed class MartialAuraScene : CinematicScene
         }
     }
 
+    private static void Beam(Graphics g, ScenePainter p, Color c, float from, float to, float y, float thick)
+    {
+        if (p.Poly.Length < 4) p.Poly = new PointF[4];
+        p.Poly[0] = new PointF(from, y - thick * 0.55f);
+        p.Poly[1] = new PointF(to, y - thick * 0.18f);
+        p.Poly[2] = new PointF(to, y + thick * 0.18f);
+        p.Poly[3] = new PointF(from, y + thick * 0.55f);
+        p.FillPoly(g, c, p.Poly, 4);
+    }
+
     private static PointF[] SpikyHead(ScenePainter p, float x, float y)
     {
         if (p.Poly.Length < 7) p.Poly = new PointF[7];
-        p.Poly[0] = new PointF(x, y + 5f);
-        p.Poly[1] = new PointF(x + 0.6f, y + 1f);
-        p.Poly[2] = new PointF(x + 1.6f, y + 3f);
-        p.Poly[3] = new PointF(x + 2.6f, y);
-        p.Poly[4] = new PointF(x + 3.6f, y + 3f);
-        p.Poly[5] = new PointF(x + 4.6f, y + 1.2f);
-        p.Poly[6] = new PointF(x + 5f, y + 5f);
+        p.Poly[0] = new PointF(x, y + 9f);
+        p.Poly[1] = new PointF(x + 1.2f, y + 2f);
+        p.Poly[2] = new PointF(x + 3.2f, y + 5.5f);
+        p.Poly[3] = new PointF(x + 5.2f, y);
+        p.Poly[4] = new PointF(x + 7.2f, y + 5.5f);
+        p.Poly[5] = new PointF(x + 9.2f, y + 2.2f);
+        p.Poly[6] = new PointF(x + 10.5f, y + 9f);
         return p.Poly;
     }
 }
@@ -229,48 +254,49 @@ internal sealed class WisteriaBreathScene : CinematicScene
         p.FillEllipse(g, ScenePainter.Rgb(236, 232, 255), W * 0.82f, 7f, 7.4f, 7.4f);
         SceneDraw.Ridge(g, p, ScenePainter.Rgb(36, 28, 52), W, H, 30f, 10f, 5, 14);
 
-        float ground = 40f;
-        SceneDraw.Pagoda(g, p, ScenePainter.Rgb(48, 32, 40), ScenePainter.Rgb(72, 40, 52), W * 0.18f, ground, 1f);
-        SceneDraw.Gable(g, p, ScenePainter.Rgb(42, 30, 36), ScenePainter.Rgb(64, 36, 44), W * 0.32f, ground, 16f, 10f);
-        p.FillRect(g, ScenePainter.Rgb(36, 26, 32), W * 0.32f + 6f, ground - 14f, 4f, 6f);
-
-        // arched bridge + lanterns
-        float bx = W * 0.48f;
-        p.Bezier(g, ScenePainter.Rgb(72, 48, 36), 2.2f, bx, ground - 2f, bx + 16f, ground - 12f, bx + 36f, ground - 12f, bx + 52f, ground - 2f);
-        p.FillRect(g, ScenePainter.Rgb(48, 86, 110), bx, ground - 1f, 54f, 4f);
-        for (int i = 0; i < 4; i++)
+        float ground = 44f;
+        // hanging wisteria stays in the sky band so the shrine and bridge remain readable
+        for (int i = 0; i < 14; i++)
         {
-            float x = bx + 8f + i * 12f;
-            p.Stroke(g, ScenePainter.Rgb(60, 40, 30), 0.8f, x, ground - 8f, x, ground - 4f);
-            p.Glow(g, ScenePainter.Rgb(255, 186, 80), x, ground - 8.5f, 1.8f + a.Energy, 150);
-        }
-
-        // hanging wisteria
-        for (int i = 0; i < 16; i++)
-        {
-            float x = 8f + i * (W / 16.4f);
-            float hang = 11f + ScenePainter.Hash(i, 12) * 10f;
-            p.Stroke(g, ScenePainter.Rgb(72, 42, 88), 1f, x, 0, x + MathF.Sin(time + i) * 1.4f, hang);
-            for (int k = 0; k < 6; k++)
+            float x = 8f + i * (W / 14.4f);
+            float hang = 8f + ScenePainter.Hash(i, 12) * 6f;
+            p.Stroke(g, ScenePainter.Rgb(92, 52, 112), 1.2f, x, 0, x + MathF.Sin(time + i) * 1.4f, hang);
+            for (int k = 0; k < 5; k++)
             {
-                float y = 1.6f + k * (hang / 6.2f);
+                float y = 1.4f + k * (hang / 5.2f);
                 float ox = MathF.Sin(time * 1.2f + i + k) * 1.3f;
-                var bloom = k % 2 == 0 ? ScenePainter.Rgb(168, 92, 210, 220) : ScenePainter.Rgb(196, 140, 230, 210);
-                p.FillEllipse(g, bloom, x + ox - 1.4f, y, 2.8f, 3.6f);
+                var bloom = k % 2 == 0 ? ScenePainter.Rgb(186, 108, 224, 230) : ScenePainter.Rgb(214, 160, 240, 220);
+                p.FillEllipse(g, bloom, x + ox - 1.6f, y, 3.2f, 4.0f);
             }
         }
 
-        // water waves + flame slashes
+        // water waves sit behind the shrine so the architecture stays readable
         for (int r = 0; r < 3; r++)
         {
-            float y = 24f + r * 4.4f;
+            float y = 26f + r * 4.2f;
             for (int i = 0; i < 20; i++)
             {
                 float x0 = i * W / 20f, x1 = x0 + W / 20f;
-                float yy0 = y + MathF.Sin(x0 * 0.045f + time * 2f + r) * (2.4f + a.Bass * 2f);
-                float yy1 = y + MathF.Sin(x1 * 0.045f + time * 2f + r) * (2.4f + a.Bass * 2f);
-                p.Stroke(g, ScenePainter.Rgb(80, 180, 230, 150), 1.4f, x0, yy0, x1, yy1);
+                float yy0 = y + MathF.Sin(x0 * 0.045f + time * 2f + r) * (2.2f + a.Bass * 1.6f);
+                float yy1 = y + MathF.Sin(x1 * 0.045f + time * 2f + r) * (2.2f + a.Bass * 1.6f);
+                p.Stroke(g, ScenePainter.Rgb(80, 180, 230, 110), 1.3f, x0, yy0, x1, yy1);
             }
+        }
+
+        SceneDraw.Pagoda(g, p, ScenePainter.Rgb(132, 86, 88), ScenePainter.Rgb(184, 84, 90), W * 0.10f, ground, 1.75f);
+        SceneDraw.Gable(g, p, ScenePainter.Rgb(136, 92, 92), ScenePainter.Rgb(168, 82, 86), W * 0.26f, ground, 36f, 20f);
+        p.FillRect(g, ScenePainter.Rgb(255, 206, 120, 220), W * 0.26f + 14f, ground - 13f, 7f, 7f);
+
+        // arched bridge + lanterns
+        float bx = W * 0.46f;
+        p.Bezier(g, ScenePainter.Rgb(168, 112, 72), 4.2f, bx, ground - 2f, bx + 32f, ground - 24f, bx + 70f, ground - 24f, bx + 104f, ground - 2f);
+        p.FillRect(g, ScenePainter.Rgb(64, 128, 158), bx, ground - 1f, 106f, 5f);
+        for (int i = 0; i < 5; i++)
+        {
+            float x = bx + 12f + i * 18f;
+            p.Stroke(g, ScenePainter.Rgb(92, 60, 40), 1.4f, x, ground - 20f, x, ground - 6f);
+            p.FillRect(g, ScenePainter.Rgb(255, 214, 120), x - 3.2f, ground - 22f, 6.4f, 8f);
+            p.Glow(g, ScenePainter.Rgb(255, 206, 100), x, ground - 18f, 4f + a.Energy, 200);
         }
         for (int i = 0; i < 4; i++)
         {
@@ -302,21 +328,22 @@ internal sealed class BeyondWallsScene : CinematicScene
         {
             float x = 6f + i * (W / 19f);
             float h = 8f + ScenePainter.Hash(i, 21) * 12f;
-            SceneDraw.Gable(g, p, ScenePainter.Rgb(62, 48, 42), ScenePainter.Rgb(48, 32, 28), x, 28f, 10f, h);
+            SceneDraw.Gable(g, p, ScenePainter.Rgb(92, 70, 58), ScenePainter.Rgb(68, 42, 36), x, 28f, 12f, h + 4f);
         }
-        p.FillRect(g, ScenePainter.Rgb(52, 40, 38), W * 0.42f, 8f, 5f, 20f);
-        p.FillPoly(g, ScenePainter.Rgb(52, 40, 38), Steeple(p, W * 0.42f + 2.5f, 8f), 3);
-        p.FillRect(g, ScenePainter.Rgb(52, 40, 38), W * 0.55f, 10f, 4f, 18f);
+        p.FillRect(g, ScenePainter.Rgb(78, 58, 50), W * 0.18f, 4f, 8f, 24f);
+        p.FillPoly(g, ScenePainter.Rgb(78, 58, 50), Steeple(p, W * 0.18f + 4f, 4f), 3);
+        p.FillRect(g, ScenePainter.Rgb(78, 58, 50), W * 0.72f, 6f, 7f, 22f);
 
         // massive wall
-        p.FillRect(g, ScenePainter.Rgb(78, 70, 64), 0, 26f, W, 15f);
+        p.FillRect(g, ScenePainter.Rgb(118, 106, 96), 0, 28f, W, 14f);
+        p.Stroke(g, ScenePainter.Rgb(220, 200, 176), 1.3f, 0, 28f, W, 28f);
         for (int i = 0; i < W; i += 12)
-            p.FillRect(g, ScenePainter.Rgb(62, 56, 52), i, 23.5f, 7f, 3.2f);
+            p.FillRect(g, ScenePainter.Rgb(86, 76, 68), i, 25.2f, 7f, 3.4f);
         p.FillRect(g, ScenePainter.Rgb(48, 42, 40), W * 0.46f, 30f, 10f, 11f);
         p.FillRect(g, ScenePainter.Rgb(36, 32, 30), 8f, 32f, 6f, 2.2f);
         p.FillRect(g, ScenePainter.Rgb(36, 32, 30), W - 16f, 32f, 6f, 2.2f);
 
-        SceneDraw.Titan(g, p, W * 0.47f, 26f, 1.15f);
+        SceneDraw.Titan(g, p, W * 0.40f, 32f, 1.22f);
         if (flash > 0.25f)
         {
             p.Stroke(g, ScenePainter.Rgb(255, 220, 90, ScenePainter.A(120 + 120 * flash)), 1.6f, W * 0.52f, 2f, W * 0.50f, 12f);
@@ -338,9 +365,9 @@ internal sealed class BeyondWallsScene : CinematicScene
     private static PointF[] Steeple(ScenePainter p, float x, float top)
     {
         if (p.Poly.Length < 3) p.Poly = new PointF[3];
-        p.Poly[0] = new PointF(x - 3.2f, top);
-        p.Poly[1] = new PointF(x, top - 6f);
-        p.Poly[2] = new PointF(x + 3.2f, top);
+        p.Poly[0] = new PointF(x - 5.5f, top);
+        p.Poly[1] = new PointF(x, top - 10f);
+        p.Poly[2] = new PointF(x + 5.5f, top);
         return p.Poly;
     }
 }
@@ -375,22 +402,24 @@ internal sealed class SpiceDunesScene : CinematicScene
 
         // shield wall + citadel
         SceneDraw.Ridge(g, p, ScenePainter.Rgb(92, 64, 48), W, H, 26f, 10f, 4, 12);
-        float cx = W * 0.62f;
+        float cx = W * 0.58f;
         if (p.Poly.Length < 5) p.Poly = new PointF[5];
-        p.Poly[0] = new PointF(cx, 28f);
-        p.Poly[1] = new PointF(cx + 8f, 14f);
-        p.Poly[2] = new PointF(cx + 28f, 14f);
-        p.Poly[3] = new PointF(cx + 36f, 28f);
-        p.FillPoly(g, ScenePainter.Rgb(78, 58, 48), p.Poly, 4);
-        p.FillRect(g, ScenePainter.Rgb(62, 46, 40), cx + 14f, 18f, 8f, 10f);
+        p.Poly[0] = new PointF(cx, 34f);
+        p.Poly[1] = new PointF(cx + 14f, 6f);
+        p.Poly[2] = new PointF(cx + 58f, 6f);
+        p.Poly[3] = new PointF(cx + 72f, 34f);
+        p.FillPoly(g, ScenePainter.Rgb(96, 70, 54), p.Poly, 4);
+        p.Stroke(g, ScenePainter.Rgb(232, 186, 120), 1.4f, cx + 58f, 6f, cx + 72f, 34f);
+        p.FillRect(g, ScenePainter.Rgb(62, 42, 34), cx + 28f, 14f, 16f, 18f);
+        p.FillRect(g, ScenePainter.Rgb(214, 150, 72, 180), cx + 33f, 18f, 5f, 6f);
 
         SceneDraw.WaveFill(g, p, ScenePainter.Rgb(176, 112, 56), W, H, 30f, 4.4f, 0.016f, time * 0.12f, 40);
         SceneDraw.WaveFill(g, p, ScenePainter.Rgb(142, 86, 42), W, H, 36f, 3.6f + a.Bass, 0.02f, time * 0.18f, 40);
         SceneDraw.WaveFill(g, p, ScenePainter.Rgb(112, 66, 32), W, H, 42f, 2.4f, 0.028f, time * 0.24f, 40);
 
-        SceneDraw.Sandworm(g, p, W * 0.28f, 42f, 1.05f, time);
+        SceneDraw.Sandworm(g, p, W * 0.18f, 44f, 1.05f, time);
         for (int i = 0; i < 3; i++)
-            SceneDraw.Ornithopter(g, p, ScenePainter.Wrap(W * 0.2f + i * 90f + time * (10f + i * 3f), W), 12f + i * 4f, 1f, time + i);
+            SceneDraw.Ornithopter(g, p, ScenePainter.Wrap(W * 0.48f + i * 110f + time * (10f + i * 3f), W), 10f + i * 5f, 1.45f, time + i);
 
         for (int i = 0; i < _dust.Length; i++)
         {
@@ -412,9 +441,9 @@ internal sealed class CosmicPortalScene : CinematicScene
 
     public override void Draw(Graphics g, ScenePainter p, SceneAudio a, float time)
     {
-        p.Sky(g, W, H, ScenePainter.Rgb(8, 6, 22), ScenePainter.Rgb(24, 12, 42));
+        p.Sky(g, W, H, ScenePainter.Rgb(18, 16, 42), ScenePainter.Rgb(48, 28, 72));
         for (int i = 0; i < 36; i++)
-            p.FillEllipse(g, ScenePainter.Rgb(220, 220, 255, 90), ScenePainter.Hash(i, 81) * W, ScenePainter.Hash(i, 82) * 28f, 1f, 1f);
+            p.FillEllipse(g, ScenePainter.Rgb(230, 230, 255, 140), ScenePainter.Hash(i, 81) * W, ScenePainter.Hash(i, 82) * 28f, 1.3f, 1.3f);
 
         // rainbow beam
         Color[] hues =
@@ -431,36 +460,39 @@ internal sealed class CosmicPortalScene : CinematicScene
         {
             float x = 28f + i * (W / 18f);
             float h = 10f + ScenePainter.Hash(i, 84) * 16f;
-            p.FillRect(g, ScenePainter.Rgb(16, 18, 32), x, ground - h, 12f, h);
+            p.FillRect(g, ScenePainter.Rgb(36, 42, 68), x, ground - h, 14f, h);
+            p.Stroke(g, ScenePainter.Rgb(120, 150, 190), 1f, x + 14f, ground - h, x + 14f, ground);
+            p.FillRect(g, ScenePainter.Rgb(255, 214, 120, ScenePainter.A(90 + 90 * a.Band(i * 4))), x + 4f, ground - h + 4f, 2.4f, 2.4f);
         }
         float tx = W * 0.58f;
         if (p.Poly.Length < 4) p.Poly = new PointF[4];
         p.Poly[0] = new PointF(tx, ground);
-        p.Poly[1] = new PointF(tx + 4f, ground - 30f);
-        p.Poly[2] = new PointF(tx + 16f, ground - 26f);
-        p.Poly[3] = new PointF(tx + 18f, ground);
-        p.FillPoly(g, ScenePainter.Rgb(20, 28, 48), p.Poly, 4);
-        p.Glow(g, ScenePainter.Rgb(80, 220, 255), tx + 10f, ground - 27f, 2.4f + a.Energy, 160);
-        p.Stroke(g, ScenePainter.Rgb(40, 44, 62), 1.4f, W * 0.78f, ground - 8f, W * 0.96f, ground - 8f);
-        p.Stroke(g, ScenePainter.Rgb(40, 44, 62), 1.1f, W * 0.80f, ground, W * 0.80f, ground - 10f);
-        p.Stroke(g, ScenePainter.Rgb(40, 44, 62), 1.1f, W * 0.94f, ground, W * 0.94f, ground - 10f);
+        p.Poly[1] = new PointF(tx + 6f, 6f);
+        p.Poly[2] = new PointF(tx + 28f, 10f);
+        p.Poly[3] = new PointF(tx + 32f, ground);
+        p.FillPoly(g, ScenePainter.Rgb(48, 62, 96), p.Poly, 4);
+        p.Stroke(g, ScenePainter.Rgb(160, 210, 255), 1.4f, tx + 28f, 10f, tx + 32f, ground);
+        p.Glow(g, ScenePainter.Rgb(80, 220, 255), tx + 16f, 8f, 4.2f + a.Energy, 200);
+        p.Stroke(g, ScenePainter.Rgb(180, 190, 210), 2.2f, W * 0.76f, ground - 14f, W * 0.98f, ground - 14f);
+        p.Stroke(g, ScenePainter.Rgb(160, 170, 190), 1.6f, W * 0.80f, ground, W * 0.80f, ground - 18f);
+        p.Stroke(g, ScenePainter.Rgb(160, 170, 190), 1.6f, W * 0.94f, ground, W * 0.94f, ground - 18f);
 
         // sling-ring portal
-        float cx = W * 0.36f, cy = 22f;
-        p.FillEllipse(g, ScenePainter.Rgb(40, 20, 70, 160), cx - 10f, cy - 10f, 20f, 20f);
-        p.Pen.Color = ScenePainter.Rgb(255, 150, 48, 230);
-        p.Pen.Width = 2.1f;
-        g.DrawEllipse(p.Pen, cx - 11f, cy - 11f, 22f, 22f);
-        for (int i = 0; i < 14; i++)
+        float cx = W * 0.34f, cy = 22f;
+        p.FillEllipse(g, ScenePainter.Rgb(70, 32, 110, 180), cx - 18f, cy - 18f, 36f, 36f);
+        p.Pen.Color = ScenePainter.Rgb(255, 168, 56, 245);
+        p.Pen.Width = 3.2f;
+        g.DrawEllipse(p.Pen, cx - 19f, cy - 19f, 38f, 38f);
+        for (int i = 0; i < 16; i++)
         {
-            float ang = time * 2.2f + i * 0.45f;
-            float x1 = cx + MathF.Cos(ang) * 11f, y1 = cy + MathF.Sin(ang) * 11f;
-            p.Stroke(g, ScenePainter.Rgb(255, 196, 80, 180), 1.1f, x1, y1, x1 + MathF.Cos(ang + 1.2f) * 5f, y1 + MathF.Sin(ang + 1.2f) * 5f);
+            float ang = time * 2.2f + i * 0.4f;
+            float x1 = cx + MathF.Cos(ang) * 19f, y1 = cy + MathF.Sin(ang) * 19f;
+            p.Stroke(g, ScenePainter.Rgb(255, 210, 90, 210), 1.5f, x1, y1, x1 + MathF.Cos(ang + 1.2f) * 8f, y1 + MathF.Sin(ang + 1.2f) * 8f);
         }
 
         // jet
-        float jx = ScenePainter.Wrap(time * 36f, W + 30f) - 10f;
-        p.FillPoly(g, ScenePainter.Rgb(30, 34, 48), Jet(p, jx, 10f), 4);
+        float jx = ScenePainter.Wrap(time * 36f, W + 40f) - 12f;
+        p.FillPoly(g, ScenePainter.Rgb(210, 216, 230), Jet(p, jx, 8f), 4);
         if (a.Beat > 0.3f)
             p.Stroke(g, ScenePainter.Rgb(140, 210, 255, 180), 1.3f, cx + 20f, 6f, cx + 28f, 18f);
         p.FillRect(g, ScenePainter.Rgb(10, 10, 18), 0, ground, W, H - ground);
@@ -469,10 +501,10 @@ internal sealed class CosmicPortalScene : CinematicScene
     private static PointF[] Jet(ScenePainter p, float x, float y)
     {
         if (p.Poly.Length < 4) p.Poly = new PointF[4];
-        p.Poly[0] = new PointF(x, y + 2f);
-        p.Poly[1] = new PointF(x + 14f, y);
-        p.Poly[2] = new PointF(x + 10f, y + 3.4f);
-        p.Poly[3] = new PointF(x + 2f, y + 3.2f);
+        p.Poly[0] = new PointF(x, y + 3f);
+        p.Poly[1] = new PointF(x + 26f, y);
+        p.Poly[2] = new PointF(x + 18f, y + 6f);
+        p.Poly[3] = new PointF(x + 3f, y + 5.4f);
         return p.Poly;
     }
 }
@@ -495,31 +527,34 @@ internal sealed class NeonMetropolisScene : CinematicScene
 
     public override void Draw(Graphics g, ScenePainter p, SceneAudio a, float time)
     {
-        p.Sky(g, W, H, ScenePainter.Rgb(8, 10, 20), ScenePainter.Rgb(18, 20, 36));
-        float ground = 41f;
-        for (int i = 0; i < 20; i++)
+        p.Sky(g, W, H, ScenePainter.Rgb(16, 18, 36), ScenePainter.Rgb(36, 28, 52));
+        float ground = 42f;
+        for (int i = 0; i < 18; i++)
         {
-            float x = i * (W / 20f);
-            float h = 10f + ScenePainter.Hash(i, 94) * 16f;
-            p.FillRect(g, ScenePainter.Rgb(12, 14, 26), x, ground - h, 14f, h);
-            p.FillRect(g, ScenePainter.Rgb(255, 70, 70, ScenePainter.A(70 + 90 * a.Band(i * 3))), x + 3f, ground - h + 3f, 1.5f, 1.5f);
+            float x = i * (W / 18f);
+            float h = 14f + ScenePainter.Hash(i, 94) * 16f;
+            p.FillRect(g, ScenePainter.Rgb(28, 32, 52), x, ground - h, 16f, h);
+            p.Stroke(g, ScenePainter.Rgb(90, 110, 150), 1f, x + 16f, ground - h, x + 16f, ground);
+            p.FillRect(g, ScenePainter.Rgb(255, 90, 80, ScenePainter.A(110 + 90 * a.Band(i * 3))), x + 4f, ground - h + 4f, 2.4f, 2.4f);
         }
         // mega-tower
-        float tx = W * 0.46f;
-        p.FillRect(g, ScenePainter.Rgb(8, 10, 20), tx, 4f, 22f, ground - 4f);
-        for (int i = 0; i < 8; i++)
-            p.FillRect(g, ScenePainter.Rgb(80, 160, 220, ScenePainter.A(80 + 80 * a.Band(i * 7))), tx + 4f, 8f + i * 3.6f, 2f, 2.2f);
-        p.Glow(g, ScenePainter.Rgb(255, 60, 50), tx + 11f, 4.5f, 2.2f + a.Beat, 180);
-        p.FillRect(g, ScenePainter.Rgb(255, 40, 80, 160), tx - 18f, 16f, 12f, 4f);
-        p.FillRect(g, ScenePainter.Rgb(40, 200, 255, 140), tx + 26f, 20f, 14f, 3.4f);
+        float tx = W * 0.44f;
+        p.FillRect(g, ScenePainter.Rgb(18, 20, 34), tx, 2f, 36f, ground - 2f);
+        p.Stroke(g, ScenePainter.Rgb(120, 160, 210), 1.5f, tx + 36f, 2f, tx + 36f, ground);
+        for (int i = 0; i < 9; i++)
+            p.FillRect(g, ScenePainter.Rgb(120, 200, 255, ScenePainter.A(140 + 80 * a.Band(i * 7))), tx + 8f, 6f + i * 3.6f, 4f, 2.4f);
+        p.Glow(g, ScenePainter.Rgb(255, 70, 60), tx + 18f, 3.5f, 3.6f + a.Beat, 210);
+        p.FillRect(g, ScenePainter.Rgb(255, 50, 90, 200), tx - 28f, 14f, 22f, 6f);
+        p.FillRect(g, ScenePainter.Rgb(50, 210, 255, 190), tx + 42f, 18f, 24f, 5f);
 
         // caped figure + twin lasers
-        float hx = tx + 8f, hy = 8f;
-        p.FillEllipse(g, ScenePainter.Rgb(20, 16, 22), hx, hy, 4.2f, 4.2f);
-        p.FillRect(g, ScenePainter.Rgb(28, 18, 24), hx + 0.6f, hy + 3.6f, 3f, 6f);
-        float reach = 40f + a.Beat * 30f;
-        p.Stroke(g, ScenePainter.Rgb(255, 36, 36, ScenePainter.A(140 + 100 * a.Beat)), 1.8f, hx + 1.2f, hy + 2f, hx - reach, hy + 10f);
-        p.Stroke(g, ScenePainter.Rgb(255, 36, 36, ScenePainter.A(140 + 100 * a.Beat)), 1.8f, hx + 3f, hy + 2f, hx + reach, hy + 12f);
+        float hx = tx + 12f, hy = 4f;
+        p.FillEllipse(g, ScenePainter.Rgb(8, 6, 12), hx, hy, 8f, 8f);
+        p.FillRect(g, ScenePainter.Rgb(12, 8, 16), hx + 1.4f, hy + 7f, 5.4f, 12f);
+        p.FillPoly(g, ScenePainter.Rgb(28, 10, 18), Cape(p, hx, hy + 8f), 4);
+        float reach = 70f + a.Beat * 40f;
+        p.Stroke(g, ScenePainter.Rgb(255, 48, 48, ScenePainter.A(180 + 70 * a.Beat)), 2.8f, hx + 2.2f, hy + 3.4f, hx - reach, hy + 14f);
+        p.Stroke(g, ScenePainter.Rgb(255, 48, 48, ScenePainter.A(180 + 70 * a.Beat)), 2.8f, hx + 5.6f, hy + 3.4f, hx + reach, hy + 16f);
 
         for (int i = 0; i < 3; i++)
         {
@@ -532,8 +567,18 @@ internal sealed class NeonMetropolisScene : CinematicScene
             float y = (d.Y + time * d.Speed) % (H + 6f);
             p.Stroke(g, ScenePainter.Rgb(160, 190, 220, 90), 1f, d.X, y, d.X - 1.3f, y + 4.6f);
         }
-        p.FillRect(g, ScenePainter.Rgb(10, 12, 22), 0, ground, W, H - ground);
+        p.FillRect(g, ScenePainter.Rgb(12, 14, 26), 0, ground, W, H - ground);
         p.FillRect(g, ScenePainter.Rgb(40, 70, 110, 50), 0, ground, W, 2.4f);
+    }
+
+    private static PointF[] Cape(ScenePainter p, float x, float y)
+    {
+        if (p.Poly.Length < 4) p.Poly = new PointF[4];
+        p.Poly[0] = new PointF(x + 1f, y);
+        p.Poly[1] = new PointF(x - 8f, y + 14f);
+        p.Poly[2] = new PointF(x + 12f, y + 14f);
+        p.Poly[3] = new PointF(x + 6f, y);
+        return p.Poly;
     }
 }
 
@@ -561,30 +606,30 @@ internal sealed class ManaSkyScene : CinematicScene
         }
 
         SceneDraw.Ridge(g, p, ScenePainter.Rgb(86, 140, 92), W, H, 32f, 8f, 4, 14);
-        float ground = 41f;
+        float ground = 42f;
         // town
-        for (int i = 0; i < 8; i++)
-            SceneDraw.Gable(g, p, ScenePainter.Rgb(120, 108, 92), ScenePainter.Rgb(88, 64, 52), W * 0.12f + i * 16f, ground, 12f, 8f);
-        p.FillRect(g, ScenePainter.Rgb(100, 92, 84), W * 0.28f, ground - 20f, 6f, 20f);
-        p.FillPoly(g, ScenePainter.Rgb(80, 70, 64), Roof(p, W * 0.28f + 3f, ground - 20f), 3);
-        p.Stroke(g, ScenePainter.Rgb(90, 80, 70), 1.2f, W * 0.42f, ground - 10f, W * 42f / 100f, ground - 10f);
-        p.Bezier(g, ScenePainter.Rgb(110, 100, 90), 1.6f, W * 0.40f, ground, W * 0.44f, ground - 8f, W * 0.50f, ground - 8f, W * 0.54f, ground);
+        for (int i = 0; i < 6; i++)
+            SceneDraw.Gable(g, p, ScenePainter.Rgb(186, 166, 136), ScenePainter.Rgb(124, 76, 52), W * 0.06f + i * 26f, ground, 22f, 16f);
+        p.FillRect(g, ScenePainter.Rgb(148, 134, 118), W * 0.24f, ground - 36f, 12f, 36f);
+        p.FillPoly(g, ScenePainter.Rgb(104, 82, 66), Roof(p, W * 0.24f + 6f, ground - 36f), 3);
+        p.Bezier(g, ScenePainter.Rgb(92, 78, 64), 2.4f, W * 0.38f, ground, W * 0.43f, ground - 14f, W * 0.50f, ground - 14f, W * 0.55f, ground);
         // windmill
         float wx = W * 0.58f;
-        p.FillRect(g, ScenePainter.Rgb(130, 118, 100), wx, ground - 14f, 4f, 14f);
-        p.Stroke(g, ScenePainter.Rgb(80, 70, 60), 1.1f, wx + 2f, ground - 14f, wx + 2f + MathF.Cos(time) * 7f, ground - 14f + MathF.Sin(time) * 7f);
-        p.Stroke(g, ScenePainter.Rgb(80, 70, 60), 1.1f, wx + 2f, ground - 14f, wx + 2f - MathF.Sin(time) * 7f, ground - 14f + MathF.Cos(time) * 7f);
+        p.FillRect(g, ScenePainter.Rgb(196, 176, 146), wx, ground - 30f, 9f, 30f);
+        p.Stroke(g, ScenePainter.Rgb(52, 42, 34), 2f, wx + 4.5f, ground - 30f, wx + 4.5f + MathF.Cos(time) * 16f, ground - 30f + MathF.Sin(time) * 16f);
+        p.Stroke(g, ScenePainter.Rgb(52, 42, 34), 2f, wx + 4.5f, ground - 30f, wx + 4.5f - MathF.Sin(time) * 16f, ground - 30f + MathF.Cos(time) * 16f);
 
         // floating citadel
-        float fx = W * 0.72f, fy = 16f + MathF.Sin(time * 0.4f) * 1.2f;
-        p.FillRect(g, ScenePainter.Rgb(120, 124, 140), fx, fy, 28f, 8f);
-        p.FillRect(g, ScenePainter.Rgb(100, 104, 120), fx + 4f, fy - 8f, 6f, 8f);
-        p.FillRect(g, ScenePainter.Rgb(100, 104, 120), fx + 18f, fy - 10f, 6f, 10f);
-        p.FillEllipse(g, ScenePainter.Rgb(200, 210, 220, 80), fx - 4f, fy + 6f, 36f, 6f);
+        float fx = W * 0.68f, fy = 20f + MathF.Sin(time * 0.4f) * 1.2f;
+        p.FillRect(g, ScenePainter.Rgb(188, 194, 210), fx, fy, 68f, 16f);
+        p.FillRect(g, ScenePainter.Rgb(148, 154, 172), fx + 8f, fy - 20f, 14f, 20f);
+        p.FillRect(g, ScenePainter.Rgb(148, 154, 172), fx + 42f, fy - 24f, 14f, 24f);
+        p.Stroke(g, ScenePainter.Rgb(240, 244, 255), 1.3f, fx + 52f, fy, fx + 52f, fy + 14f);
+        p.FillEllipse(g, ScenePainter.Rgb(220, 230, 240, 120), fx - 8f, fy + 10f, 68f, 10f);
 
-        SceneDraw.MagicCircle(g, p, W * 0.22f, 18f, 9f, ScenePainter.Rgb(90, 210, 255), a.Bass);
-        SceneDraw.MagicCircle(g, p, W * 0.48f, 14f, 11f, ScenePainter.Rgb(255, 214, 96), a.Energy);
-        SceneDraw.MagicCircle(g, p, W * 0.62f, 20f, 8f, ScenePainter.Rgb(140, 230, 255), a.Beat);
+        SceneDraw.MagicCircle(g, p, W * 0.20f, 18f, 16f, ScenePainter.Rgb(40, 140, 220), a.Bass);
+        SceneDraw.MagicCircle(g, p, W * 0.46f, 14f, 18f, ScenePainter.Rgb(210, 150, 40), a.Energy);
+        SceneDraw.MagicCircle(g, p, W * 0.62f, 22f, 14f, ScenePainter.Rgb(40, 150, 210), a.Beat);
 
         for (int i = 0; i < 18; i++)
         {
@@ -598,9 +643,9 @@ internal sealed class ManaSkyScene : CinematicScene
     private static PointF[] Roof(ScenePainter p, float x, float top)
     {
         if (p.Poly.Length < 3) p.Poly = new PointF[3];
-        p.Poly[0] = new PointF(x - 4f, top);
-        p.Poly[1] = new PointF(x, top - 6f);
-        p.Poly[2] = new PointF(x + 4f, top);
+        p.Poly[0] = new PointF(x - 7f, top);
+        p.Poly[1] = new PointF(x, top - 10f);
+        p.Poly[2] = new PointF(x + 7f, top);
         return p.Poly;
     }
 }
@@ -614,35 +659,37 @@ internal sealed class GrimoireStormScene : CinematicScene
 
     public override void Draw(Graphics g, ScenePainter p, SceneAudio a, float time)
     {
-        p.Sky(g, W, H, ScenePainter.Rgb(12, 8, 16), ScenePainter.Rgb(52, 12, 20));
-        SceneDraw.Cloud(g, p, ScenePainter.Rgb(40, 16, 24, 140), W * 0.2f, 6f, 80f, 14f);
-        SceneDraw.Ridge(g, p, ScenePainter.Rgb(28, 20, 24), W, H, 30f, 10f, 6, 14);
+        p.Sky(g, W, H, ScenePainter.Rgb(28, 16, 32), ScenePainter.Rgb(78, 24, 32));
+        SceneDraw.Cloud(g, p, ScenePainter.Rgb(56, 24, 32, 150), W * 0.2f, 6f, 80f, 14f);
+        SceneDraw.Ridge(g, p, ScenePainter.Rgb(42, 28, 34), W, H, 30f, 10f, 6, 14);
 
         // castle
-        float cx = W * 0.38f, ground = 41f;
-        p.FillRect(g, ScenePainter.Rgb(62, 52, 58), cx, ground - 16f, 36f, 16f);
-        p.FillRect(g, ScenePainter.Rgb(52, 44, 50), cx + 4f, ground - 26f, 7f, 12f);
-        p.FillRect(g, ScenePainter.Rgb(52, 44, 50), cx + 24f, ground - 28f, 7f, 14f);
-        p.FillPoly(g, ScenePainter.Rgb(40, 32, 38), Roof(p, cx + 7.5f, ground - 26f), 3);
-        p.FillPoly(g, ScenePainter.Rgb(40, 32, 38), Roof(p, cx + 27.5f, ground - 28f), 3);
-        p.FillRect(g, ScenePainter.Rgb(30, 24, 28), cx + 15f, ground - 10f, 6f, 10f);
+        float cx = W * 0.36f, ground = 42f;
+        p.FillRect(g, ScenePainter.Rgb(118, 102, 108), cx, ground - 22f, 64f, 22f);
+        p.FillRect(g, ScenePainter.Rgb(96, 82, 90), cx + 6f, ground - 36f, 12f, 16f);
+        p.FillRect(g, ScenePainter.Rgb(96, 82, 90), cx + 44f, ground - 38f, 12f, 18f);
+        p.FillPoly(g, ScenePainter.Rgb(64, 48, 56), Roof(p, cx + 12f, ground - 36f), 3);
+        p.FillPoly(g, ScenePainter.Rgb(64, 48, 56), Roof(p, cx + 50f, ground - 38f), 3);
+        p.Stroke(g, ScenePainter.Rgb(230, 200, 170), 1.3f, cx + 64f, ground - 22f, cx + 64f, ground);
+        p.FillRect(g, ScenePainter.Rgb(40, 28, 32), cx + 26f, ground - 14f, 10f, 14f);
+        p.FillRect(g, ScenePainter.Rgb(255, 196, 90, 180), cx + 14f, ground - 16f, 4f, 4f);
 
         // demon skull
-        float sx = W * 0.72f;
-        p.FillEllipse(g, ScenePainter.Rgb(48, 40, 42), sx, 18f, 28f, 20f);
-        p.FillEllipse(g, ScenePainter.Rgb(18, 12, 14), sx + 6f, 24f, 5f, 5.5f);
-        p.FillEllipse(g, ScenePainter.Rgb(18, 12, 14), sx + 16f, 24f, 5f, 5.5f);
-        p.FillPoly(g, ScenePainter.Rgb(48, 40, 42), Horn(p, sx + 2f, 20f, -1), 3);
-        p.FillPoly(g, ScenePainter.Rgb(48, 40, 42), Horn(p, sx + 24f, 20f, 1), 3);
-        p.FillRect(g, ScenePainter.Rgb(28, 20, 22), sx + 10f, 32f, 8f, 3f);
+        float sx = W * 0.70f;
+        p.FillEllipse(g, ScenePainter.Rgb(168, 150, 142), sx, 8f, 48f, 34f);
+        p.FillEllipse(g, ScenePainter.Rgb(24, 12, 14), sx + 10f, 18f, 9f, 10f);
+        p.FillEllipse(g, ScenePainter.Rgb(24, 12, 14), sx + 28f, 18f, 9f, 10f);
+        p.FillPoly(g, ScenePainter.Rgb(148, 128, 120), Horn(p, sx + 4f, 14f, -1), 3);
+        p.FillPoly(g, ScenePainter.Rgb(148, 128, 120), Horn(p, sx + 42f, 14f, 1), 3);
+        p.FillRect(g, ScenePainter.Rgb(48, 28, 28), sx + 18f, 32f, 14f, 5f);
 
-        Color[] covers = { ScenePainter.Rgb(48, 12, 16), ScenePainter.Rgb(16, 72, 40), ScenePainter.Rgb(92, 68, 20), ScenePainter.Rgb(28, 16, 36) };
-        Color[] glows = { ScenePainter.Rgb(220, 48, 56), ScenePainter.Rgb(60, 220, 120), ScenePainter.Rgb(255, 214, 80), ScenePainter.Rgb(180, 90, 255) };
+        Color[] covers = { ScenePainter.Rgb(92, 18, 24), ScenePainter.Rgb(18, 96, 52), ScenePainter.Rgb(132, 92, 24), ScenePainter.Rgb(52, 24, 72) };
+        Color[] glows = { ScenePainter.Rgb(255, 72, 80), ScenePainter.Rgb(80, 240, 140), ScenePainter.Rgb(255, 220, 90), ScenePainter.Rgb(200, 120, 255) };
         for (int i = 0; i < 4; i++)
         {
-            float x = W * 0.14f + i * (W * 0.18f);
-            float y = 12f + MathF.Sin(time * 1.3f + i) * 2.2f;
-            SceneDraw.Grimoire(g, p, x, y, 1.05f, covers[i], glows[i]);
+            float x = W * 0.08f + i * (W * 0.16f);
+            float y = 8f + MathF.Sin(time * 1.3f + i) * 2.2f;
+            SceneDraw.Grimoire(g, p, x, y, 1.55f, covers[i], glows[i]);
         }
 
         for (int i = 0; i < 4; i++)
@@ -659,9 +706,9 @@ internal sealed class GrimoireStormScene : CinematicScene
     private static PointF[] Roof(ScenePainter p, float x, float top)
     {
         if (p.Poly.Length < 3) p.Poly = new PointF[3];
-        p.Poly[0] = new PointF(x - 4.5f, top);
-        p.Poly[1] = new PointF(x, top - 6f);
-        p.Poly[2] = new PointF(x + 4.5f, top);
+        p.Poly[0] = new PointF(x - 8f, top);
+        p.Poly[1] = new PointF(x, top - 10f);
+        p.Poly[2] = new PointF(x + 8f, top);
         return p.Poly;
     }
 
@@ -669,8 +716,8 @@ internal sealed class GrimoireStormScene : CinematicScene
     {
         if (p.Poly.Length < 3) p.Poly = new PointF[3];
         p.Poly[0] = new PointF(x, y);
-        p.Poly[1] = new PointF(x + dir * 6f, y - 8f);
-        p.Poly[2] = new PointF(x + dir * 2f, y + 2f);
+        p.Poly[1] = new PointF(x + dir * 12f, y - 14f);
+        p.Poly[2] = new PointF(x + dir * 4f, y + 3f);
         return p.Poly;
     }
 }
@@ -693,33 +740,34 @@ internal sealed class HeroicDawnScene : CinematicScene
             p.Stroke(g, ScenePainter.Rgb(255, 230, 150, 50), 1.2f, W * 0.5f, 26f, W * 0.5f + MathF.Cos(ang) * 80f, 26f + MathF.Sin(ang) * 30f);
         }
 
-        float ground = 41f;
+        float ground = 42f;
         // H-shaped academy
-        float hx = W * 0.40f;
-        p.FillRect(g, ScenePainter.Rgb(70, 120, 150), hx, ground - 26f, 8f, 26f);
-        p.FillRect(g, ScenePainter.Rgb(70, 120, 150), hx + 22f, ground - 26f, 8f, 26f);
-        p.FillRect(g, ScenePainter.Rgb(90, 150, 180), hx + 8f, ground - 16f, 14f, 6f);
-        for (int r = 0; r < 5; r++)
+        float hx = W * 0.38f;
+        p.FillRect(g, ScenePainter.Rgb(48, 96, 132), hx, 4f, 14f, ground - 4f);
+        p.FillRect(g, ScenePainter.Rgb(48, 96, 132), hx + 36f, 4f, 14f, ground - 4f);
+        p.FillRect(g, ScenePainter.Rgb(72, 132, 168), hx + 14f, ground - 24f, 22f, 10f);
+        p.Stroke(g, ScenePainter.Rgb(220, 240, 255), 1.4f, hx + 50f, 4f, hx + 50f, ground);
+        for (int r = 0; r < 7; r++)
             for (int c = 0; c < 2; c++)
-                p.FillRect(g, ScenePainter.Rgb(200, 230, 245, 160), hx + 2f + c * 22f, ground - 23f + r * 4f, 3.2f, 2.2f);
+                p.FillRect(g, ScenePainter.Rgb(230, 246, 255, 200), hx + 3.5f + c * 36f, 8f + r * 4.4f, 5f, 2.6f);
 
         for (int i = 0; i < 10; i++)
         {
             float x = 8f + i * (W / 12f);
-            if (x > hx - 8f && x < hx + 36f) continue;
-            p.FillRect(g, ScenePainter.Rgb(56, 72, 88), x, ground - 12f - (i % 3) * 4f, 12f, 12f + (i % 3) * 4f);
+            if (x > hx - 10f && x < hx + 58f) continue;
+            p.FillRect(g, ScenePainter.Rgb(64, 84, 104), x, ground - 16f - (i % 3) * 5f, 16f, 16f + (i % 3) * 5f);
         }
         // monorail
-        p.Stroke(g, ScenePainter.Rgb(80, 88, 100), 1.6f, 0, ground - 10f, W, ground - 10f);
+        p.Stroke(g, ScenePainter.Rgb(70, 78, 92), 2.2f, 0, ground - 12f, W, ground - 12f);
         float mx = ScenePainter.Wrap(time * 28f, W);
-        p.FillRect(g, ScenePainter.Rgb(220, 70, 70), mx, ground - 13.5f, 16f, 4f);
+        p.FillRect(g, ScenePainter.Rgb(230, 64, 64), mx, ground - 17f, 28f, 6f);
 
         // blossom trees
         for (int i = 0; i < 6; i++)
         {
             float x = 20f + i * (W / 7f);
-            p.FillRect(g, ScenePainter.Rgb(72, 48, 36), x, ground - 8f, 1.6f, 8f);
-            p.FillEllipse(g, ScenePainter.Rgb(255, 170, 190, 200), x - 4f, ground - 13f, 10f, 7f);
+            p.FillRect(g, ScenePainter.Rgb(72, 48, 36), x, ground - 12f, 2.4f, 12f);
+            p.FillEllipse(g, ScenePainter.Rgb(255, 160, 186, 220), x - 8f, ground - 22f, 18f, 12f);
         }
 
         for (int i = 0; i < 6; i++)
@@ -737,9 +785,9 @@ internal sealed class HeroicDawnScene : CinematicScene
     private static PointF[] Ice(ScenePainter p, float x, float ground)
     {
         if (p.Poly.Length < 3) p.Poly = new PointF[3];
-        p.Poly[0] = new PointF(x - 5f, ground);
-        p.Poly[1] = new PointF(x, ground - 16f);
-        p.Poly[2] = new PointF(x + 5f, ground);
+        p.Poly[0] = new PointF(x - 10f, ground);
+        p.Poly[1] = new PointF(x, ground - 32f);
+        p.Poly[2] = new PointF(x + 10f, ground);
         return p.Poly;
     }
 }
@@ -754,24 +802,25 @@ internal sealed class BloodMoonAlleyScene : CinematicScene
     public override void Draw(Graphics g, ScenePainter p, SceneAudio a, float time)
     {
         p.Sky(g, W, H, ScenePainter.Rgb(22, 6, 10), ScenePainter.Rgb(78, 22, 16));
-        p.Glow(g, ScenePainter.Rgb(220, 36, 36), W * 0.72f, 14f, 14f + a.Bass * 2f, 140);
-        p.FillEllipse(g, ScenePainter.Rgb(176, 28, 32), W * 0.72f - 9f, 5f, 18f, 18f);
-        p.FillEllipse(g, ScenePainter.Rgb(120, 16, 20, 80), W * 0.72f - 5f, 8f, 6f, 5f);
+        p.Glow(g, ScenePainter.Rgb(230, 48, 42), W * 0.74f, 16f, 18f + a.Bass * 2f, 170);
+        p.FillEllipse(g, ScenePainter.Rgb(196, 36, 40), W * 0.74f - 15f, 2f, 30f, 30f);
+        p.FillEllipse(g, ScenePainter.Rgb(120, 16, 20, 90), W * 0.74f - 8f, 8f, 10f, 8f);
 
-        float ground = 41f;
-        for (int i = 0; i < 14; i++)
+        float ground = 42f;
+        for (int i = 0; i < 12; i++)
         {
-            float x = i * (W / 14f);
-            float h = 12f + ScenePainter.Hash(i, 126) * 14f;
-            p.FillRect(g, ScenePainter.Rgb(16, 10, 12), x, ground - h, 16f, h);
-            p.FillRect(g, ScenePainter.Rgb(255, 170, 70, ScenePainter.A(80 + 90 * a.Band(i * 5))), x + 3f, ground - h + 4f, 2.2f, 2.2f);
+            float x = i * (W / 12f);
+            float h = 16f + ScenePainter.Hash(i, 126) * 16f;
+            p.FillRect(g, ScenePainter.Rgb(28, 16, 18), x, ground - h, 18f, h);
+            p.Stroke(g, ScenePainter.Rgb(90, 48, 42), 1f, x + 18f, ground - h, x + 18f, ground);
+            p.FillRect(g, ScenePainter.Rgb(255, 186, 80, ScenePainter.A(120 + 90 * a.Band(i * 5))), x + 4f, ground - h + 5f, 3.2f, 3.2f);
             if (i % 3 == 0)
-                p.FillRect(g, ScenePainter.Rgb(255, 60, 80, 180), x + 10f, ground - h + 2f, 2.2f, 8f);
+                p.FillRect(g, ScenePainter.Rgb(255, 70, 90, 210), x + 12f, ground - h + 3f, 3.2f, 12f);
         }
         // convenience store glow
-        p.FillRect(g, ScenePainter.Rgb(40, 28, 20), W * 0.18f, ground - 10f, 18f, 10f);
-        p.FillRect(g, ScenePainter.Rgb(255, 210, 120, 160), W * 0.18f + 2f, ground - 8f, 14f, 5f);
-        p.FillRect(g, ScenePainter.Rgb(40, 80, 120), W * 0.18f + 16f, ground - 9f, 3.2f, 7f);
+        p.FillRect(g, ScenePainter.Rgb(56, 36, 24), W * 0.16f, ground - 16f, 32f, 16f);
+        p.FillRect(g, ScenePainter.Rgb(255, 220, 130, 210), W * 0.16f + 3f, ground - 13f, 24f, 8f);
+        p.FillRect(g, ScenePainter.Rgb(40, 90, 140), W * 0.16f + 28f, ground - 14f, 5f, 12f);
 
         for (int i = 0; i < 7; i++)
         {
@@ -780,8 +829,8 @@ internal sealed class BloodMoonAlleyScene : CinematicScene
             if (i < 6)
             {
                 float x2 = 20f + (i + 1) * (W / 7.4f);
-                p.Bezier(g, ScenePainter.Rgb(20, 16, 16), 1f, x, ground - 20f, (x + x2) * 0.5f, ground - 16f, x2, ground - 20f, x2, ground - 20f);
-                p.Bezier(g, ScenePainter.Rgb(20, 16, 16), 1f, x, ground - 17.4f, (x + x2) * 0.5f, ground - 14f, x2, ground - 17.4f, x2, ground - 17.4f);
+                p.Bezier(g, ScenePainter.Rgb(12, 8, 10), 1.4f, x, ground - 31f, (x + x2) * 0.5f, ground - 24f, x2, ground - 31f, x2, ground - 31f);
+                p.Bezier(g, ScenePainter.Rgb(12, 8, 10), 1.4f, x, ground - 27f, (x + x2) * 0.5f, ground - 21f, x2, ground - 27f, x2, ground - 27f);
             }
         }
 
@@ -810,11 +859,11 @@ internal sealed class FloatingCastleScene : CinematicScene
             SceneDraw.Cloud(g, p, ScenePainter.Rgb(240, 248, 255, 140), ScenePainter.Wrap(time * (4f + i) + i * 120f, W + 60f) - 20f, 28f + (i % 3) * 3f, 56f, 12f);
 
         // flanking islands
-        p.FillEllipse(g, ScenePainter.Rgb(70, 110, 120), W * 0.12f, 26f, 34f, 8f);
-        p.FillRect(g, ScenePainter.Rgb(80, 120, 130), W * 0.12f + 12f, 18f, 8f, 10f);
-        p.FillEllipse(g, ScenePainter.Rgb(70, 110, 120), W * 0.78f, 28f, 30f, 7f);
+        p.FillEllipse(g, ScenePainter.Rgb(62, 104, 112), W * 0.08f, 28f, 56f, 12f);
+        p.FillRect(g, ScenePainter.Rgb(78, 118, 126), W * 0.08f + 18f, 16f, 14f, 16f);
+        p.FillEllipse(g, ScenePainter.Rgb(62, 104, 112), W * 0.78f, 30f, 52f, 11f);
 
-        SceneDraw.FloatingFortress(g, p, W * 0.50f, 18f + MathF.Sin(time * 0.35f) * 1.1f, 1.15f);
+        SceneDraw.FloatingFortress(g, p, W * 0.50f, 28f + MathF.Sin(time * 0.35f) * 1.1f, 1.02f);
 
         float dissolve = a.Beat;
         for (int i = 0; i < 12; i++)
@@ -845,37 +894,40 @@ internal sealed class ShadowMonarchScene : CinematicScene
 
     public override void Draw(Graphics g, ScenePainter p, SceneAudio a, float time)
     {
-        p.Sky(g, W, H, ScenePainter.Rgb(8, 6, 22), ScenePainter.Rgb(32, 12, 52));
-        float ground = 41f;
-        for (int i = 0; i < 16; i++)
+        p.Sky(g, W, H, ScenePainter.Rgb(22, 16, 48), ScenePainter.Rgb(56, 28, 84));
+        float ground = 43f;
+        for (int i = 0; i < 14; i++)
         {
-            float x = i * (W / 16f);
-            float h = 10f + ScenePainter.Hash(i, 140) * 16f;
-            p.FillRect(g, ScenePainter.Rgb(14, 12, 28), x, ground - h, 14f, h);
+            float x = i * (W / 14f);
+            float h = 14f + ScenePainter.Hash(i, 140) * 16f;
+            p.FillRect(g, ScenePainter.Rgb(36, 32, 62), x, ground - h, 16f, h);
+            p.Stroke(g, ScenePainter.Rgb(110, 120, 180), 1f, x + 16f, ground - h, x + 16f, ground);
         }
         // tapered observation tower
-        float tx = W * 0.22f;
+        float tx = W * 0.16f;
         if (p.Poly.Length < 4) p.Poly = new PointF[4];
         p.Poly[0] = new PointF(tx, ground);
-        p.Poly[1] = new PointF(tx + 3f, ground - 30f);
-        p.Poly[2] = new PointF(tx + 8f, ground - 30f);
-        p.Poly[3] = new PointF(tx + 11f, ground);
-        p.FillPoly(g, ScenePainter.Rgb(18, 16, 36), p.Poly, 4);
-        p.FillEllipse(g, ScenePainter.Rgb(40, 36, 70), tx + 1.5f, ground - 33f, 8f, 4f);
+        p.Poly[1] = new PointF(tx + 5f, 6f);
+        p.Poly[2] = new PointF(tx + 14f, 6f);
+        p.Poly[3] = new PointF(tx + 20f, ground);
+        p.FillPoly(g, ScenePainter.Rgb(48, 44, 82), p.Poly, 4);
+        p.Stroke(g, ScenePainter.Rgb(170, 180, 230), 1.3f, tx + 14f, 6f, tx + 20f, ground);
+        p.FillEllipse(g, ScenePainter.Rgb(90, 86, 140), tx + 3f, 2f, 14f, 7f);
 
         // dungeon gate
-        float gx = W * 0.55f, gy = 16f;
-        p.Pen.Color = ScenePainter.Rgb(90, 140, 255, 200);
-        p.Pen.Width = 1.8f;
-        g.DrawEllipse(p.Pen, gx - 16f, gy - 8f, 32f, 16f);
-        p.Pen.Color = ScenePainter.Rgb(170, 90, 255, 180);
-        g.DrawEllipse(p.Pen, gx - 11f, gy - 5.5f, 22f, 11f);
-        p.Glow(g, ScenePainter.Rgb(120, 160, 255), gx, gy, 4f + a.Bass * 2f, 140);
+        float gx = W * 0.58f, gy = 18f;
+        p.FillEllipse(g, ScenePainter.Rgb(40, 30, 90, 160), gx - 22f, gy - 16f, 44f, 36f);
+        p.Pen.Color = ScenePainter.Rgb(120, 180, 255, 240);
+        p.Pen.Width = 2.6f;
+        g.DrawEllipse(p.Pen, gx - 24f, gy - 18f, 48f, 38f);
+        p.Pen.Color = ScenePainter.Rgb(200, 120, 255, 220);
+        g.DrawEllipse(p.Pen, gx - 16f, gy - 12f, 32f, 26f);
+        p.Glow(g, ScenePainter.Rgb(140, 180, 255), gx, gy, 7f + a.Bass * 3f, 180);
 
         // shadow army
-        for (int i = 0; i < 8; i++)
-            SceneDraw.ShadowKnight(g, p, W * 0.34f + i * 18f, ground, 0.95f, i == 4);
-        SceneDraw.ShadowKnight(g, p, W * 0.34f + 4 * 18f, ground, 1.15f, true);
+        for (int i = 0; i < 6; i++)
+            SceneDraw.ShadowKnight(g, p, W * 0.28f + i * 28f, ground, 1.02f, false);
+        SceneDraw.ShadowKnight(g, p, W * 0.28f + 2 * 28f, ground, 1.12f, true);
 
         for (int i = 0; i < 10; i++)
         {
@@ -898,32 +950,38 @@ internal sealed class InkSwordQiScene : CinematicScene
     public override void Draw(Graphics g, ScenePainter p, SceneAudio a, float time)
     {
         p.Sky(g, W, H, ScenePainter.Rgb(220, 222, 216), ScenePainter.Rgb(176, 182, 174));
-        SceneDraw.Karst(g, p, ScenePainter.Rgb(150, 156, 150, 160), W * 0.05f, 34f, 70f, 22f);
-        SceneDraw.Karst(g, p, ScenePainter.Rgb(110, 118, 114, 190), W * 0.28f, 36f, 90f, 26f);
-        SceneDraw.Karst(g, p, ScenePainter.Rgb(70, 78, 74, 220), W * 0.55f, 38f, 80f, 24f);
-        SceneDraw.Karst(g, p, ScenePainter.Rgb(36, 42, 40), W * 0.78f, 40f, 70f, 20f);
+        SceneDraw.Karst(g, p, ScenePainter.Rgb(168, 172, 166, 180), W * 0.02f, 36f, 120f, 32f);
+        SceneDraw.Karst(g, p, ScenePainter.Rgb(120, 128, 122, 210), W * 0.24f, 38f, 150f, 36f);
+        SceneDraw.Karst(g, p, ScenePainter.Rgb(72, 80, 76, 230), W * 0.50f, 40f, 140f, 34f);
+        SceneDraw.Karst(g, p, ScenePainter.Rgb(28, 34, 32), W * 0.74f, 42f, 130f, 30f);
+        for (int i = 0; i < 10; i++)
+        {
+            float x = W * 0.26f + i * 12f;
+            p.Stroke(g, ScenePainter.Rgb(48, 54, 50, 90), 1.1f, x, 14f + (i % 3) * 3f, x + 8f, 28f);
+        }
 
-        float ground = 41f;
-        p.FillRect(g, ScenePainter.Rgb(168, 176, 170), 0, 34f, W, 8f);
+        float ground = 43f;
+        p.FillRect(g, ScenePainter.Rgb(176, 184, 178), 0, 34f, W, 10f);
         // pavilion
-        float px = W * 0.22f;
-        p.FillRect(g, ScenePainter.Rgb(48, 42, 38), px, ground - 10f, 16f, 8f);
+        float px = W * 0.18f;
+        p.FillRect(g, ScenePainter.Rgb(42, 36, 32), px, ground - 18f, 34f, 16f);
         if (p.Poly.Length < 4) p.Poly = new PointF[4];
-        p.Poly[0] = new PointF(px - 3f, ground - 10f);
-        p.Poly[1] = new PointF(px + 8f, ground - 16f);
-        p.Poly[2] = new PointF(px + 19f, ground - 10f);
-        p.Poly[3] = new PointF(px + 8f, ground - 8.5f);
-        p.FillPoly(g, ScenePainter.Rgb(36, 32, 30), p.Poly, 4);
+        p.Poly[0] = new PointF(px - 8f, ground - 18f);
+        p.Poly[1] = new PointF(px + 17f, ground - 32f);
+        p.Poly[2] = new PointF(px + 42f, ground - 18f);
+        p.Poly[3] = new PointF(px + 17f, ground - 14f);
+        p.FillPoly(g, ScenePainter.Rgb(28, 24, 22), p.Poly, 4);
         // bridge
-        p.Bezier(g, ScenePainter.Rgb(54, 50, 46), 1.8f, W * 0.40f, ground - 1f, W * 0.44f, ground - 8f, W * 0.50f, ground - 8f, W * 0.54f, ground - 1f);
+        p.Bezier(g, ScenePainter.Rgb(28, 24, 22), 3.2f, W * 0.36f, ground - 1f, W * 0.43f, ground - 18f, W * 0.52f, ground - 18f, W * 0.60f, ground - 1f);
         // sampan
         float bx = ScenePainter.Wrap(W * 0.62f + MathF.Sin(time * 0.3f) * 8f, W);
-        p.FillEllipse(g, ScenePainter.Rgb(42, 38, 34), bx, 36.5f, 12f, 3.2f);
-        p.Stroke(g, ScenePainter.Rgb(42, 38, 34), 1f, bx + 6f, 36.5f, bx + 6f, 32f);
+        p.FillEllipse(g, ScenePainter.Rgb(32, 28, 26), bx, 36f, 24f, 6f);
+        p.Stroke(g, ScenePainter.Rgb(32, 28, 26), 1.4f, bx + 12f, 36f, bx + 12f, 26f);
+        p.FillPoly(g, ScenePainter.Rgb(48, 42, 36), Sail(p, bx + 12f, 27f), 3);
 
-        SceneDraw.Pine(g, p, W * 0.12f, ground, 1.1f);
-        SceneDraw.Pine(g, p, W * 0.34f, ground, 0.9f);
-        SceneDraw.Pine(g, p, W * 0.86f, ground, 1.05f);
+        SceneDraw.Pine(g, p, W * 0.10f, ground, 2.1f);
+        SceneDraw.Pine(g, p, W * 0.34f, ground, 1.8f);
+        SceneDraw.Pine(g, p, W * 0.88f, ground, 2.0f);
 
         for (int i = 0; i < 5; i++)
         {
@@ -948,5 +1006,14 @@ internal sealed class InkSwordQiScene : CinematicScene
         p.FillRect(g, ScenePainter.Rgb(168, 36, 36, 200), W - 14f, H - 12f, 8f, 8f);
         p.FillRect(g, ScenePainter.Rgb(220, 200, 190, 80), W - 12.4f, H - 10.4f, 4.8f, 4.8f);
         p.FillRect(g, ScenePainter.Rgb(28, 32, 30), 0, ground, W, H - ground);
+    }
+
+    private static PointF[] Sail(ScenePainter p, float x, float y)
+    {
+        if (p.Poly.Length < 3) p.Poly = new PointF[3];
+        p.Poly[0] = new PointF(x, y);
+        p.Poly[1] = new PointF(x + 10f, y + 8f);
+        p.Poly[2] = new PointF(x, y + 9f);
+        return p.Poly;
     }
 }
