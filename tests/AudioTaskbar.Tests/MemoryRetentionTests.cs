@@ -85,6 +85,41 @@ public class MemoryRetentionTests
     }
 
     [Fact]
+    public void Cinematic_scene_draw_keeps_gdi_flat()
+    {
+        Sta(() =>
+        {
+            var cfg = new AppConfig { SceneMode = "cosmic-portal", ShowIconPadding = false };
+            cfg.Normalize();
+            var regions = new TaskbarRegions { Bounds = new Rectangle(0, 0, 1280, 48), Signature = "cine-soak" };
+            var an = new Analyzer();
+            an.DebugSetLevels(0.55f, 0.6f, 0.4f);
+            using var ow = new OverlayWindow { StartPosition = FormStartPosition.Manual, Location = new Point(-32000, -32000) };
+            ow.MoveTo(regions.Bounds);
+            for (int i = 0; i < 12; i++)
+            {
+                using var warm = ow.RenderOffscreen(1280, 48, Frame(cfg, an, regions, 8f + i / 30f));
+            }
+            Settle();
+            var before = ProcessResources.Capture();
+            foreach (var id in SceneCatalog.CinematicIds)
+            {
+                cfg.SceneMode = id;
+                cfg.Normalize();
+                for (int i = 0; i < 30; i++)
+                {
+                    an.DebugSetLevels(0.2f + (i % 5) * 0.15f, 0.3f, i % 4 == 0 ? 0.9f : 0.1f);
+                    using var frame = ow.RenderOffscreen(1280, 48, Frame(cfg, an, regions, 20f + i / 30f, fused: i % 2 == 0));
+                }
+            }
+            Settle();
+            var after = ProcessResources.Capture();
+            Assert.True(after.Gdi <= before.Gdi + 24, $"GDI grew {before.Gdi} → {after.Gdi} over cinematic scene soak");
+            Assert.True(after.Handles <= before.Handles + 40, $"handles grew {before.Handles} → {after.Handles} over cinematic scene soak");
+        }, timeoutMs: 80_000);
+    }
+
+    [Fact]
     public void Overlay_draw_reuses_one_dib_and_gdi_stays_flat()
     {
         Sta(() =>

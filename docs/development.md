@@ -98,7 +98,13 @@ release\AudioTaskbar.exe --render out.png --size 1920x60 --cutouts 8-198,516-140
   --region auto --place "Ho Chi Minh City" --temp 27 --code 3 --day 0 --hud 1
 ```
 
-Tham số: `--hour <0–24>` (ghim giờ cảnh, ví dụ `17.75` = 17:45; v5.1), `--timemode cycle|real`, `--size WxH`, `--cutouts l-r,...` (px vật lý, vùng icon), `--region`, `--preview` (sunny/cloudy/rain/storm/night), `--hud 0|1`, `--train <phút>`, `--airplane 0|1`, `--airplane-min <phút>`, `--train-phase <0..1>` / `--plane-phase <0..1>` (ghim vị trí trong vòng đời để xem từng giai đoạn; v5.4), `--place`, `--temp`, `--code` (WMO), `--day 0|1`, `--cloud`, `--t <giây>`, `--frames`, `--fused 0|1`. Ghi kèm `out.png.txt` (khu vực, khoảng trống, vị trí thẻ, scale). Dùng để kiểm tra layout trên máy bị khóa màn hình hoặc bị SAC chặn chạy app.
+Tham số: `--hour <0–24>` (ghim giờ cảnh, ví dụ `17.75` = 17:45; v5.1), `--timemode cycle|real`, `--size WxH`, `--cutouts l-r,...` (px vật lý, vùng icon), `--region`, `--preview` (sunny/cloudy/rain/storm/night), `--scene <id>` (diorama hoặc một cảnh điện ảnh), `--audio <0..1>` (mức năng lượng giả cho cảnh điện ảnh), `--hud 0|1`, `--train <phút>`, `--airplane 0|1`, `--airplane-min <phút>`, `--train-phase <0..1>` / `--plane-phase <0..1>` (ghim vị trí trong vòng đời để xem từng giai đoạn; v5.4), `--place`, `--temp`, `--code` (WMO), `--day 0|1`, `--cloud`, `--t <giây>`, `--frames`, `--fused 0|1`. Ghi kèm `out.png.txt` (khu vực, khoảng trống, vị trí thẻ, scale). Dùng để kiểm tra layout trên máy bị khóa màn hình hoặc bị SAC chặn chạy app.
+
+Dải xem trước 15 cảnh điện ảnh (không icon taskbar):
+
+```powershell
+release\AudioTaskbar.exe --scene-strip scenes.png --size 960x48 --audio 0.7 --frames 8
+```
 
 Lưu ý: dự án bật `UseWPF` (để dùng UI Automation); `GlobalUsings.cs` thêm lại `System.IO` / `System.Net.Http`.
 
@@ -116,6 +122,8 @@ python tests\test_analyzer.py
 | `ConfigTests` | JSON hỏng / sai kiểu / rỗng → mặc định + bản sao `.corrupt-*`; thiếu khóa; giá trị âm, NaN, quá lớn; migrate tàu 25 → mặc định mới (2 phút) đúng một lần, giá trị đã lưu không bị ghi đè; khóa v5.3 round-trip |
 | `WeatherTests` | offline, timeout, HTTP 500/502/429/404, JSON lỗi → không ném lỗi, giữ thời tiết cũ; bảng mã WMO (mọi mã tuyết, mưa, giông, sương, quang, mã lạ, ban đêm); chống nhảy vị trí > 80 km (cần 2 lần liên tiếp); khớp khu vực (Hồ Chí Minh → hcmc, Bà Rịa → baria-vungtau, lạ → default) |
 | `SceneTests` | giờ ảo chu kỳ 30 phút quay vòng 0..24, ngày trước 1970, ghi đè giờ; cung mặt trời/mặt trăng luôn trong khung ở 100/125/150/300 %; tiến độ tàu không NaN/âm, mượt, quay vòng 1 lần/chu kỳ; thanh kích thước 0/âm; render đủ khung cho 7 khu vực × thời tiết |
+| `CinematicSceneTests` | 15 cảnh điện ảnh: catalog, chuẩn hóa id, round-trip config, render im lặng / lớn tiếng không ném lỗi, cảnh khác nhau, dải preview, nhãn VI/EN/JA/ZH |
+| `SceneIconTests` | Icon vector gốc cho diorama + 15 cảnh: bitmap không rỗng, khác nhau, cache theo (id, size), ComboBox owner-draw, không rò GDI khi vẽ lại |
 | `LayoutTests` | khoét icon chồng nhau / trùng / ra ngoài thanh / phủ kín; màn hình phụ; DPI 100/125/150/200 %; thẻ thời tiết không bao giờ đè icon, ẩn khi không đủ chỗ |
 | `HotkeyTests` | F8/F9/Ctrl+Alt+F8/Ctrl+Shift+F8…, phím sai, rỗng → F8, 3000 chuỗi ngẫu nhiên không ném lỗi |
 | `UpdaterTests` | SemVer (5.3.0 < 5.3.1, 5.10.0 > 5.2.0, tiền tố v, pre-release, chuỗi sai); 404 (repo Private) / 401 / 403 / 429 / 5xx / offline / timeout; SHA-256 khớp → giữ, sai / file cụt → xóa và từ chối; thiếu asset Setup; SHA256SUMS thiếu dòng; tên file không phải .exe / path traversal; tham số NSIS bản cài vs portable; bản dev không tự cài; end-to-end qua HTTP server cục bộ |

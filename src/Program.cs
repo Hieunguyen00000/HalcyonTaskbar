@@ -15,6 +15,12 @@ internal static class Program
             RenderPreview.Run(args);
             return;
         }
+        if (args.Length > 0 && args[0] == "--scene-strip")
+        {
+            try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
+            RenderPreview.RunStrip(args);
+            return;
+        }
         if (args.Length > 0 && args[0] == "--dump-portal")
         {
             // Debug aid: the real panel at the real DPI, drawn with DrawToBitmap only (never a screen capture).

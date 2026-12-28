@@ -161,7 +161,7 @@ public class LanguageTests
         Assert.True(bad.Count == 0, string.Join("\n", bad));
     }
 
-    private static readonly HashSet<string> ByIdMembers = new() { "Key", "KeyIn", "Season", "Weather", "Time", "Region", "Sound", "Condition", "Translations", "TrayContrastOption" };
+    private static readonly HashSet<string> ByIdMembers = new() { "Key", "KeyIn", "Season", "Weather", "Time", "Region", "Scene", "Sound", "Condition", "Translations", "TrayContrastOption" };
 
     [Theory]
     [MemberData(nameof(AllLanguages))]
@@ -203,6 +203,7 @@ public class LanguageTests
         yield return "Region.auto";
         yield return "Region.default.pick";
         foreach (var r in RegionCatalog.All) yield return "Region." + r.Id;
+        foreach (var id in SceneCatalog.AllIds) yield return "Scene." + id;
         foreach (var id in SoundEffects.Ids) yield return "Sound." + id;
         for (int code = 0; code < 100; code++)
         {

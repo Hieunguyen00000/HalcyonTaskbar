@@ -99,12 +99,12 @@ internal sealed class TrayApp : ApplicationContext, IPortalHost
             if (_cfg.Preset == "windows-accent")
                 Presets.Apply(_cfg, "windows-accent");
         }
-        // v4: temporarily retire spectrum/waveform and the WASAPI engine.
+        // Spectrum/waveform stay retired; cinematic scenes still capture system audio for reactivity.
         _cfg.ShowSpectrum = false;
         _cfg.ShowWaveform = false;
-        _cfg.EnableAudio = false;
         if (string.IsNullOrWhiteSpace(_cfg.WeatherPreview)) _cfg.WeatherPreview = "live";
         _cfg.Normalize();
+        SyncAudioEngine();
         Lang.Set(_cfg.Language);
         _savedJson = Snapshot(_cfg);
         _layout = new TaskbarLayoutProbe(Log);
@@ -138,9 +138,10 @@ internal sealed class TrayApp : ApplicationContext, IPortalHost
         {
             _capture.Start();
             _analyzer.Configure(_cfg, _capture.SampleRate);
+            Log("Audio capture on for cinematic scene " + _cfg.SceneMode + ".");
         }
         else
-            Log("Audio engine idle (v4 diorama — spectrum/waveform off).");
+            Log("Audio engine idle (diorama — spectrum/waveform off).");
 
         _weather.Updated += snap =>
         {
@@ -279,6 +280,7 @@ internal sealed class TrayApp : ApplicationContext, IPortalHost
             change(_cfg);
             _cfg.Normalize();
         }
+        SyncAudioEngine();
         ApplyLanguage();
         if (refreshWeather) _weather.RefreshNow(_cfg);
         if (hotkey) RegisterConfiguredHotkey();
@@ -504,6 +506,21 @@ internal sealed class TrayApp : ApplicationContext, IPortalHost
     private ToolStripMenuItem BuildSceneMenu(string text)
     {
         var scene = new ToolStripMenuItem(text);
+        var panoramas = new ToolStripMenuItem(S.TrayPanorama);
+        foreach (var (id, label) in SceneCatalog.PickList())
+        {
+            var it = new ToolStripMenuItem(label)
+            {
+                Image = SceneIcons.Clone(id, 16),
+                ImageScaling = ToolStripItemImageScaling.None
+            };
+            string sid = id;
+            it.Click += (_, _) => { _cfg.SceneMode = sid; _cfg.Normalize(); Persist(); };
+            it.Paint += (_, _) => { try { it.Checked = _cfg.SceneMode == sid; } catch { } };
+            panoramas.DropDownItems.Add(it);
+        }
+        scene.DropDownItems.Add(panoramas);
+        scene.DropDownItems.Add(new ToolStripSeparator());
         scene.DropDownItems.Add(MakeToggle(S.TrayTrain(_cfg.TrainCrossingMinutes.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)), () => _cfg.ShowTrain, v => { _cfg.ShowTrain = v; Persist(); }));
         scene.DropDownItems.Add(MakeToggle(S.TrayPlane(_cfg.AirplaneCycleMinutes.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)), () => _cfg.ShowAirplane, v => { _cfg.ShowAirplane = v; Persist(); }));
         scene.DropDownItems.Add(MakeToggle(S.TrayTraffic, () => _cfg.ShowCyclist, v => { _cfg.ShowCyclist = v; Persist(); }));
@@ -653,6 +670,32 @@ internal sealed class TrayApp : ApplicationContext, IPortalHost
         Log("Preset: " + id);
     }
 
+    /// <summary>Start WASAPI loopback only while a cinematic scene is showing; stop it for the diorama.</summary>
+    private void SyncAudioEngine()
+    {
+        AppConfig cfg;
+        lock (_configLock)
+        {
+            _cfg.ShowSpectrum = false;
+            _cfg.ShowWaveform = false;
+            _cfg.EnableAudio = SceneCatalog.WantsAudio(_cfg);
+            cfg = _cfg;
+        }
+        try
+        {
+            if (cfg.EnableAudio)
+            {
+                if (!_capture.IsRunning) _capture.Start();
+                _analyzer.Configure(cfg, _capture.SampleRate);
+            }
+            else if (_capture.IsRunning)
+            {
+                _capture.Stop();
+            }
+        }
+        catch (Exception ex) { Log("Audio engine: " + ex.Message); }
+    }
+
     private void Persist()
     {
         try
@@ -664,6 +707,7 @@ internal sealed class TrayApp : ApplicationContext, IPortalHost
                 _cfg.Normalize();
                 copy = _cfg;
             }
+            SyncAudioEngine();
             ConfigStore.Save(_configPath, copy);
             lock (_configLock) _savedJson = Snapshot(copy);
             RaiseStateChanged();
@@ -848,14 +892,12 @@ internal sealed class TrayApp : ApplicationContext, IPortalHost
             {
                 cfg.ShowSpectrum = false;
                 cfg.ShowWaveform = false;
-                cfg.EnableAudio = false;
                 cfg.Normalize();
                 _cfg = cfg;
                 _savedJson = Snapshot(cfg);
                 weatherOn = cfg.ShowWeather;
             }
-            if (cfg.EnableAudio)
-                _analyzer.Configure(cfg, _capture.SampleRate);
+            SyncAudioEngine();
             _frameTimer.Interval = Math.Max(8, 1000 / cfg.Fps);
             if (_sampleBuf.Length != cfg.FftSize)
                 _sampleBuf = new float[cfg.FftSize];
@@ -1645,6 +1687,7 @@ internal sealed class TrayApp : ApplicationContext, IPortalHost
         _capture.Dispose();
         _tray.Visible = false;
         try { if (_tray.ContextMenuStrip is { } menu) DisposeMenu(menu); } catch { }
+        try { SceneIcons.Clear(); } catch { }
         _tray.Dispose();
         try { _invoker.Dispose(); } catch { }
         _icon?.Dispose();

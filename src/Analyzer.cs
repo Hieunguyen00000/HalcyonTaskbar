@@ -27,6 +27,28 @@ public sealed class Analyzer
     private float _bassSlow;
     private float _beatPulse;
 
+    /// <summary>Test / preview hook: drive cinematic scenes without WASAPI.</summary>
+    internal void DebugSetLevels(float energy, float bass, float beat, float bar = -1f)
+    {
+        Energy = Math.Clamp(float.IsFinite(energy) ? energy : 0f, 0f, 1f);
+        Bass = Math.Clamp(float.IsFinite(bass) ? bass : 0f, 0f, 1f);
+        Beat = Math.Clamp(float.IsFinite(beat) ? beat : 0f, 0f, 1f);
+        if (_smoothed.Length == 0)
+        {
+            _barCount = Math.Max(_barCount, 72);
+            _smoothed = new float[_barCount];
+            _peaks = new float[_barCount];
+            _bars = new float[_barCount];
+        }
+        float fill = bar >= 0f ? Math.Clamp(bar, 0f, 1f) : Math.Clamp((Energy + Bass) * 0.5f, 0f, 1f);
+        for (int i = 0; i < _smoothed.Length; i++)
+        {
+            float tilt = 0.55f + 0.45f * MathF.Sin(i * 0.21f + Energy * 3f);
+            _smoothed[i] = Math.Clamp(fill * tilt, 0f, 1f);
+            _peaks[i] = _smoothed[i];
+        }
+    }
+
     public float[] Bars => _smoothed;
     public float[] Peaks => _peaks;
     public float Energy { get; private set; }

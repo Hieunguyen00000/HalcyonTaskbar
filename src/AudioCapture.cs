@@ -71,6 +71,12 @@ public sealed class AudioCapture : IDisposable
         }
     }
 
+    public void Stop()
+    {
+        if (_disposed) return;
+        StopCapture();
+    }
+
     public void TickWatchdog()
     {
         if (_disposed) return;

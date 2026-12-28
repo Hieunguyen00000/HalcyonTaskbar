@@ -160,6 +160,7 @@ internal static class S
     public static string RowWeatherEffects => Get();
     public static string RowSeason => Get();
     public static string RowSeasonLength => Get();
+    public static string RowScene => Get();
     public static string RowDayNight => Get();
     public static string RowCycleLength => Get();
     public static string RowTrain => Get();
@@ -214,6 +215,7 @@ internal static class S
     // ---- tray menu, tooltip, balloons ----
     public static string TrayOpen => Get();
     public static string TrayScene => Get();
+    public static string TrayPanorama => Get();
     public static string TrayTime => Get();
     public static string TraySeason => Get();
     public static string TrayRegion => Get();
@@ -271,6 +273,8 @@ internal static class S
     public static string Time(string id) => Key("Time." + id);
     /// <summary>Region name (a <see cref="RegionProfile.Id"/>, "auto", or "default.pick" for the default scene in lists).</summary>
     public static string Region(string id) => Key("Region." + id);
+    /// <summary>Taskbar panorama: diorama or a cinematic scene id.</summary>
+    public static string Scene(string id) => Key("Scene." + id);
     /// <summary>Ambient sound effect name (a <see cref="SoundEffects"/> id).</summary>
     public static string Sound(string id) => Key("Sound." + id);
     /// <summary>Live weather (Open-Meteo / WMO) condition, see <see cref="WeatherCodes.ConditionKey"/>.</summary>
@@ -327,6 +331,7 @@ internal static class S
         [nameof(RowWeatherEffects)] = new[] { "Hiệu ứng thời tiết", "Weather effects", "天気エフェクト", "天气效果" },
         [nameof(RowSeason)] = new[] { "Mùa", "Season", "季節", "季节" },
         [nameof(RowSeasonLength)] = new[] { "Mỗi mùa kéo dài", "Each season lasts", "季節の長さ", "每季时长" },
+        [nameof(RowScene)] = new[] { "Cảnh", "Scene", "シーン", "场景" },
         [nameof(RowDayNight)] = new[] { "Ngày & đêm", "Day & night", "昼と夜", "昼夜" },
         [nameof(RowCycleLength)] = new[] { "Độ dài chu kỳ", "Cycle length", "周期の長さ", "周期时长" },
         [nameof(RowTrain)] = new[] { "Tàu hỏa", "Train", "電車", "火车" },
@@ -390,6 +395,7 @@ internal static class S
 
         [nameof(TrayOpen)] = new[] { "Mở bảng điều khiển", "Open control panel", "コントロール パネルを開く", "打开控制面板" },
         [nameof(TrayScene)] = new[] { "Hoạt ảnh", "Animations", "アニメーション", "动画" },
+        [nameof(TrayPanorama)] = new[] { "Toàn cảnh", "Panorama", "パノラマ", "全景" },
         [nameof(TrayTime)] = new[] { "Ngày & đêm (mặt trời / mặt trăng)", "Day & night (sun / moon)", "昼と夜（太陽 / 月）", "昼夜（太阳 / 月亮）" },
         [nameof(TraySeason)] = new[] { "Mùa", "Season", "季節", "季节" },
         [nameof(TrayRegion)] = new[] { "Khu vực & Cảnh vật", "Region & scenery", "地域と風景", "地区与景观" },
@@ -522,5 +528,22 @@ internal static class S
         ["Wx.heavySnow"] = new[] { "Tuyết dày", "Heavy snow", "大雪", "大雪" },
         ["Wx.thunder"] = new[] { "Dông", "Thunderstorm", "雷雨", "雷阵雨" },
         ["Wx.unknown"] = new[] { "Thời tiết", "Weather", "天気", "天气" },
+
+        ["Scene.diorama"] = new[] { "Diorama thời tiết", "Weather diorama", "天気のジオラマ", "天气立体景" },
+        ["Scene.leaf-twilight"] = new[] { "Hoàng hôn làng lá", "Leaf-village twilight", "里の黄昏", "叶隐黄昏" },
+        ["Scene.pirate-horizon"] = new[] { "Chân trời hải tặc", "Pirate horizon", "海賊の水平線", "海盗地平线" },
+        ["Scene.martial-aura"] = new[] { "Bầu trời khí chiến", "Martial aura sky", "闘気の空", "斗气长空" },
+        ["Scene.wisteria-breath"] = new[] { "Tử đằng hơi thở", "Wisteria breath", "藤の呼吸", "紫藤呼吸" },
+        ["Scene.beyond-walls"] = new[] { "Ngoài tường thành", "Beyond the walls", "壁の向こう", "城墙之外" },
+        ["Scene.spice-dunes"] = new[] { "Cồn cát gia vị", "Spice dunes", "香辛料の砂丘", "香料沙丘" },
+        ["Scene.cosmic-portal"] = new[] { "Cổng vũ trụ", "Cosmic portal", "宇宙の門", "宇宙之门" },
+        ["Scene.neon-metropolis"] = new[] { "Đô thị neon", "Neon metropolis", "ネオン都市", "霓虹都市" },
+        ["Scene.mana-sky"] = new[] { "Bầu trời mana", "Mana sky", "マナの空", "魔力天空" },
+        ["Scene.grimoire-storm"] = new[] { "Bão ma đạo thư", "Grimoire storm", "魔導書の嵐", "魔导书风暴" },
+        ["Scene.heroic-dawn"] = new[] { "Bình minh anh hùng", "Heroic dawn", "英雄の夜明け", "英雄黎明" },
+        ["Scene.blood-moon-alley"] = new[] { "Ngõ trăng máu", "Blood-moon alley", "血月の路地", "血月小巷" },
+        ["Scene.floating-castle"] = new[] { "Lâu đài trên mây", "Floating sky castle", "雲上の城", "云上浮城" },
+        ["Scene.shadow-monarch"] = new[] { "Quân vương bóng tối", "Shadow sovereign", "影の君主", "暗影君主" },
+        ["Scene.ink-sword-qi"] = new[] { "Thủy mặc kiếm ý", "Ink-wash sword qi", "水墨の剣気", "水墨剑意" },
     };
 }

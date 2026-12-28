@@ -131,7 +131,10 @@ public class UiaRetentionTests
 
     private static void Settle()
     {
-        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: false);
+        // Compact so a long suite's fragmented heap is not counted as UIA growth.
+        // A real COM/native leak still remains after compaction and still fails the 3 MB cap.
+        System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
         using var done = new ManualResetEventSlim(false);
         ThreadPool.QueueUserWorkItem(_ =>
         {
@@ -144,7 +147,8 @@ public class UiaRetentionTests
             try { Application.DoEvents(); } catch { }
             if (DateTime.UtcNow >= until) break;
         }
-        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: false);
+        System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
     }
 
     private static long PrivateBytes()
