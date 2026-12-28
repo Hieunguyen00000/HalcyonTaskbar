@@ -161,18 +161,16 @@ internal static class SceneIcons
     private static void DrawWallWings(Graphics g)
     {
         Badge(g, Color.FromArgb(255, 48, 28, 24));
-        using var wall = new SolidBrush(Color.FromArgb(255, 92, 78, 70));
-        g.FillRectangle(wall, 5.2f, 13.6f, 13.6f, 5.4f);
-        g.FillRectangle(wall, 6.4f, 11.6f, 2.4f, 2.2f);
-        g.FillRectangle(wall, 10.8f, 11.6f, 2.4f, 2.2f);
-        g.FillRectangle(wall, 15.2f, 11.6f, 2.4f, 2.2f);
-        using var wing = new SolidBrush(Color.FromArgb(255, 226, 214, 196));
-        using var left = new GraphicsPath();
-        left.AddPolygon(new[] { new PointF(11.4f, 12.4f), new PointF(4.2f, 7.2f), new PointF(6.6f, 12.8f), new PointF(4.8f, 14.6f) });
-        using var right = new GraphicsPath();
-        right.AddPolygon(new[] { new PointF(12.6f, 12.4f), new PointF(19.8f, 7.2f), new PointF(17.4f, 12.8f), new PointF(19.2f, 14.6f) });
-        g.FillPath(wing, left);
-        g.FillPath(wing, right);
+        using var wall = new SolidBrush(Color.FromArgb(255, 118, 104, 94));
+        g.FillRectangle(wall, 4.4f, 13.2f, 15.2f, 6.2f);
+        g.FillRectangle(wall, 5.2f, 10.8f, 2.6f, 2.6f);
+        g.FillRectangle(wall, 10.7f, 10.8f, 2.6f, 2.6f);
+        g.FillRectangle(wall, 16.2f, 10.8f, 2.6f, 2.6f);
+        using var titan = new SolidBrush(Color.FromArgb(255, 176, 138, 116));
+        g.FillEllipse(titan, 8.2f, 4.4f, 7.6f, 8.2f);
+        using var eye = new SolidBrush(Color.FromArgb(255, 36, 24, 22));
+        g.FillEllipse(eye, 9.8f, 7.2f, 1.5f, 1.6f);
+        g.FillEllipse(eye, 12.8f, 7.2f, 1.5f, 1.6f);
     }
 
     private static void DrawDunes(Graphics g)
@@ -209,15 +207,15 @@ internal static class SceneIcons
     private static void DrawNeon(Graphics g)
     {
         Badge(g, Color.FromArgb(255, 10, 12, 22));
-        using var bldg = new SolidBrush(Color.FromArgb(255, 28, 34, 52));
-        g.FillRectangle(bldg, 4.4f, 12.4f, 3.2f, 6.4f);
-        g.FillRectangle(bldg, 8.2f, 9.6f, 3.6f, 9.2f);
-        g.FillRectangle(bldg, 12.6f, 11.2f, 3.2f, 7.6f);
-        g.FillRectangle(bldg, 16.4f, 13.2f, 3.2f, 5.6f);
-        using var laser = new Pen(Color.FromArgb(255, 255, 72, 56), 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-        g.DrawLine(laser, 4.2f, 7.2f, 19.6f, 15.4f);
-        using var bolt = new Pen(Color.FromArgb(255, 255, 176, 64), 1.3f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-        g.DrawLines(bolt, new[] { new PointF(13.8f, 4.6f), new PointF(11.6f, 8.4f), new PointF(14.2f, 8.4f), new PointF(11.8f, 12.2f) });
+        using var tower = new SolidBrush(Color.FromArgb(255, 16, 20, 36));
+        g.FillRectangle(tower, 8.4f, 4.6f, 7.2f, 14.6f);
+        using var side = new SolidBrush(Color.FromArgb(255, 24, 28, 46));
+        g.FillRectangle(side, 4.6f, 11.4f, 3.4f, 7.8f);
+        g.FillRectangle(side, 16.0f, 12.2f, 3.4f, 7.0f);
+        using var laser = new Pen(Color.FromArgb(255, 255, 42, 42), 2.1f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        g.DrawLine(laser, 4.0f, 6.2f, 20.0f, 16.4f);
+        using var glow = new Pen(Color.FromArgb(160, 255, 120, 90), 1.1f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        g.DrawLine(glow, 4.4f, 7.4f, 19.4f, 17.2f);
     }
 
     private static void DrawMana(Graphics g)
@@ -274,28 +272,27 @@ internal static class SceneIcons
     private static void DrawCastle(Graphics g)
     {
         Badge(g, Color.FromArgb(255, 24, 64, 92));
-        using var island = new SolidBrush(Color.FromArgb(255, 120, 210, 230));
-        using var diamond = new GraphicsPath();
-        diamond.AddPolygon(new[] { new PointF(12f, 4.6f), new PointF(18.6f, 11.2f), new PointF(12f, 14.4f), new PointF(5.4f, 11.2f) });
-        g.FillPath(island, diamond);
-        using var blade = new Pen(Color.FromArgb(255, 220, 246, 255), 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-        g.DrawLine(blade, 6.2f, 18.6f, 17.8f, 8.4f);
-        using var blade2 = new Pen(Color.FromArgb(255, 28, 36, 52), 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-        g.DrawLine(blade2, 6.2f, 8.4f, 17.8f, 18.6f);
+        using var cloud = new SolidBrush(Color.FromArgb(255, 220, 236, 246));
+        g.FillEllipse(cloud, 3.6f, 16.2f, 16.8f, 4.4f);
+        using var steel = new SolidBrush(Color.FromArgb(255, 62, 82, 102));
+        g.FillEllipse(steel, 5.0f, 13.4f, 14.0f, 3.6f);
+        g.FillEllipse(steel, 6.4f, 10.8f, 11.2f, 3.2f);
+        g.FillEllipse(steel, 7.8f, 8.4f, 8.4f, 2.8f);
+        g.FillRectangle(steel, 10.6f, 5.2f, 2.8f, 3.6f);
+        using var tip = new SolidBrush(Color.FromArgb(255, 150, 200, 220));
+        g.FillPolygon(tip, new[] { new PointF(10.2f, 5.4f), new PointF(12.0f, 3.2f), new PointF(13.8f, 5.4f) });
     }
 
     private static void DrawShadow(Graphics g)
     {
         Badge(g, Color.FromArgb(255, 14, 8, 28));
-        using var flame = new SolidBrush(Color.FromArgb(255, 92, 86, 255));
-        using var path = new GraphicsPath();
-        path.AddBezier(12f, 4.4f, 17.6f, 9.2f, 16.4f, 15.6f, 12f, 19.4f);
-        path.AddBezier(12f, 19.4f, 7.6f, 15.6f, 6.4f, 9.2f, 12f, 4.4f);
-        g.FillPath(flame, path);
-        using var core = new SolidBrush(Color.FromArgb(255, 176, 120, 255));
-        g.FillEllipse(core, 10.2f, 10.4f, 3.6f, 5.2f);
-        using var crown = new Pen(Color.FromArgb(255, 186, 210, 255), 1.3f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-        g.DrawLines(crown, new[] { new PointF(7.4f, 8.2f), new PointF(9.2f, 5.6f), new PointF(12f, 7.6f), new PointF(14.8f, 5.6f), new PointF(16.6f, 8.2f) });
+        using var helm = new SolidBrush(Color.FromArgb(255, 16, 12, 28));
+        g.FillEllipse(helm, 6.4f, 7.2f, 11.2f, 10.4f);
+        g.FillPolygon(helm, new[] { new PointF(8.2f, 8.0f), new PointF(12.0f, 3.6f), new PointF(15.8f, 8.0f) });
+        g.FillRectangle(helm, 7.2f, 15.4f, 9.6f, 3.4f);
+        using var eye = new SolidBrush(Color.FromArgb(255, 110, 230, 255));
+        g.FillEllipse(eye, 8.6f, 11.0f, 2.2f, 2.2f);
+        g.FillEllipse(eye, 13.2f, 11.0f, 2.2f, 2.2f);
     }
 
     private static void DrawInkSword(Graphics g)

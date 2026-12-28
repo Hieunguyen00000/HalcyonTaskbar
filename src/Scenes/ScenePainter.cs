@@ -57,6 +57,15 @@ internal sealed class ScenePainter : IDisposable
         g.DrawLine(Pen, x1, y1, x2, y2);
     }
 
+    public void Bezier(Graphics g, Color c, float width, float x1, float y1, float cx1, float cy1, float cx2, float cy2, float x2, float y2)
+    {
+        Path.Reset();
+        Path.AddBezier(x1, y1, cx1, cy1, cx2, cy2, x2, y2);
+        Pen.Color = c;
+        Pen.Width = Math.Max(0.6f, width);
+        g.DrawPath(Pen, Path);
+    }
+
     public void StrokePoly(Graphics g, Color c, float width, PointF[] pts, int count)
     {
         if (count < 2) return;
