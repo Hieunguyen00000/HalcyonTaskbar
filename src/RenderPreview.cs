@@ -24,6 +24,7 @@ internal static class RenderPreview
         int w = int.Parse(size[0]), h = int.Parse(size[1]);
         var cfg = new AppConfig
         {
+            SceneMode = Get("--scene", "diorama"),
             RegionMode = Get("--region", "auto"),
             WeatherPreview = Get("--preview", "live"),
             Season = Get("--season", "summer"),
@@ -65,6 +66,12 @@ internal static class RenderPreview
         int frames = int.Parse(Get("--frames", "240"));
         using var ow = new OverlayWindow();
         var analyzer = new Analyzer();
+        var audioArg = Get("--audio", "");
+        if (audioArg.Length > 0)
+        {
+            float lvl = float.Parse(audioArg, CultureInfo.InvariantCulture);
+            analyzer.DebugSetLevels(lvl, lvl, lvl * 0.85f, lvl);
+        }
         Bitmap? last = null;
         for (int i = 0; i < frames; i++)
         {
@@ -78,6 +85,54 @@ internal static class RenderPreview
             last = ow.RenderOffscreen(w, h, ctx);
         }
         last!.Save(outPath, ImageFormat.Png);
-        File.WriteAllText(outPath + ".txt", $"region={region.Id} layout={ow.LastLayoutInfo}\n");
+        File.WriteAllText(outPath + ".txt", $"region={region.Id} scene={cfg.SceneMode} layout={ow.LastLayoutInfo}\n");
+    }
+
+    /// <summary>
+    /// Headless composite of the 15 cinematic scenes (no taskbar icons), for previews and tests.
+    /// AudioTaskbar.exe --scene-strip out.png --size 960x48 --audio 0.7
+    /// </summary>
+    public static void RunStrip(string[] args)
+    {
+        string Get(string k, string d)
+        {
+            int i = Array.IndexOf(args, k);
+            return i >= 0 && i + 1 < args.Length ? args[i + 1] : d;
+        }
+        var outPath = Get("--scene-strip", "scene-strip.png");
+        var size = Get("--size", "960x48").Split('x');
+        int w = int.Parse(size[0]), h = int.Parse(size[1]);
+        float audio = float.Parse(Get("--audio", "0.65"), CultureInfo.InvariantCulture);
+        int frames = int.Parse(Get("--frames", "8"));
+        var ids = SceneCatalog.CinematicIds;
+        using var strip = new Bitmap(w, h * ids.Length, PixelFormat.Format32bppPArgb);
+        using (var g = Graphics.FromImage(strip))
+            g.Clear(Color.Black);
+        using var ow = new OverlayWindow();
+        var analyzer = new Analyzer();
+        analyzer.DebugSetLevels(audio, audio, audio * 0.85f, audio);
+        var weather = new WeatherSnapshot { Ok = true, Source = "preview", LocationName = "Preview", TemperatureC = 22, WeatherCode = 0, IsDay = true };
+        var regions = new TaskbarRegions { Bounds = new Rectangle(0, 0, w, h), Signature = "strip" };
+        for (int s = 0; s < ids.Length; s++)
+        {
+            var cfg = new AppConfig { SceneMode = ids[s], ShowIconPadding = false, TimeMode = "night" };
+            cfg.Normalize();
+            Bitmap? last = null;
+            for (int i = 0; i < frames; i++)
+            {
+                var ctx = new FrameContext
+                {
+                    Cfg = cfg, Analyzer = analyzer, Weather = weather, Regions = regions,
+                    Time = 12f + i / 30f, Fused = true, BehindOk = true, ShowWeather = false,
+                    Region = RegionCatalog.Default
+                };
+                last?.Dispose();
+                last = ow.RenderOffscreen(w, h, ctx);
+            }
+            using (var g = Graphics.FromImage(strip))
+                g.DrawImage(last!, 0, s * h, w, h);
+            last?.Dispose();
+        }
+        strip.Save(outPath, ImageFormat.Png);
     }
 }

@@ -23,6 +23,7 @@ internal sealed class PortalForm : Form
     private readonly Label _infoPlace = new() { AutoSize = false, AutoEllipsis = true, UseMnemonic = false, Height = 20 };
     private readonly Label _infoNow = new() { AutoSize = false, AutoEllipsis = true, UseMnemonic = false, Height = 20 };
     private Label? _wcLabel;
+    private readonly ComboBox _scene = Combo();
     private readonly ComboBox _region = Combo();
     private readonly ComboBox _weather = Combo();
     private readonly NumericUpDown _wcMinutes = Num((decimal)AppConfig.MinWeatherCycleMinutes, (decimal)AppConfig.MaxWeatherCycleMinutes, 1, 0.5m, 66);
@@ -73,6 +74,7 @@ internal sealed class PortalForm : Form
     internal static string SoundTitle => S.SoundTitle;
 
     // v5.5: lists are built in the interface language each time (ids never change, so indices stay valid).
+    internal static (string Id, string Label)[] Scenes => SceneCatalog.PickList().ToArray();
     internal static (string Id, string Label)[] Regions => RegionCatalog.PickList().ToArray();
     internal static (string Id, string Label)[] Weathers => TrayMenuModel.Weathers.ToArray();
     internal static (string Id, string Label)[] Times => TrayMenuModel.Times.ToArray();
@@ -192,6 +194,7 @@ internal sealed class PortalForm : Form
     internal ComboBox SeasonBox => _season;
     internal CheckBox PaddingBox => _padding;
     internal ComboBox RegionBox => _region;
+    internal ComboBox SceneBox => _scene;
     internal NumericUpDown WeatherCycleMinutesBox => _wcMinutes;
     internal ComboBox TimeBox => _time;
     internal CheckBox EffectsBox => _effects;
@@ -933,6 +936,8 @@ internal sealed class PortalForm : Form
     {
         var card = NewCard(() => S.SceneryTitle, out var g);
         g.RowCount = 1;
+        foreach (var sc in Scenes) _scene.Items.Add(sc.Label);
+        Row(g, () => S.RowScene, _scene);
         foreach (var t in Times) _time.Items.Add(t.Label);
         Row(g, () => S.RowDayNight, _time);
         NumRow(g, () => S.RowCycleLength, _cycleMin, () => S.UnitMinPerDay);
@@ -1236,6 +1241,7 @@ internal sealed class PortalForm : Form
             Refill(_region, Regions.Select(r => r.Label));
             Refill(_weather, Weathers.Select(w => w.Label));
             Refill(_season, Seasons.Select(s => s.Label));
+            Refill(_scene, Scenes.Select(s => s.Label));
             Refill(_time, Times.Select(t => t.Label));
         }
         finally { ResumeLayout(false); _syncing = was; }
@@ -1280,6 +1286,7 @@ internal sealed class PortalForm : Form
             SyncFromHost();
         };
         _seasonMin.ValueChanged += (_, _) => Apply(c => c.SeasonCycleMinutes = (float)_seasonMin.Value);
+        _scene.SelectedIndexChanged += (_, _) => Apply(c => c.SceneMode = Scenes[Math.Max(0, _scene.SelectedIndex)].Id);
         _time.SelectedIndexChanged += (_, _) => Apply(c => c.TimeMode = Times[Math.Max(0, _time.SelectedIndex)].Id);
         _train.CheckedChanged += (_, _) => Apply(c => c.ShowTrain = _train.Checked);
         _cycleMin.ValueChanged += (_, _) =>
@@ -1399,6 +1406,7 @@ internal sealed class PortalForm : Form
             SetNum(_seasonMin, c.SeasonCycleMinutes);
             changed |= ShowRow(_seasonMinLabel, c.Season == AudioTaskbar.Seasons.Cycle);
             if (changed) RefitSoon();
+            SetIndex(_scene, IndexOf(Scenes, c.SceneMode));
             SetIndex(_time, IndexOf(Times, c.TimeMode));
             _train.Checked = c.ShowTrain;
             SetNum(_trainMin, c.TrainCrossingMinutes);

@@ -1,6 +1,11 @@
 {
   "fps": 30,
   "mode": "diorama",
+  // sceneMode: "diorama" (living weather, default) or a cinematic panorama:
+  // leaf-twilight, pirate-horizon, martial-aura, wisteria-breath, beyond-walls, spice-dunes,
+  // cosmic-portal, neon-metropolis, mana-sky, grimoire-storm, heroic-dawn, blood-moon-alley,
+  // floating-castle, shadow-monarch, ink-sword-qi
+  "sceneMode": "diorama",
   "hotkey": "F8",
   "showOnAllMonitors": true,
   "hideWhenFullscreen": true,

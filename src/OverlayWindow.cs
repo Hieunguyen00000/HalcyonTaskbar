@@ -30,6 +30,7 @@ internal sealed class OverlayWindow : Form
     private RainDrop[] _rain = Array.Empty<RainDrop>();
     private CloudBlob[] _clouds = Array.Empty<CloudBlob>();
     private readonly DioramaRenderer _diorama = new();
+    private readonly SceneHost _scenes = new();
 
     public IntPtr TaskbarHwnd { get; set; }
     public bool IsPrimaryTaskbar { get; set; }
@@ -142,7 +143,10 @@ internal sealed class OverlayWindow : Form
                 : RectangleF.Empty);
             var st = g.Save();
             ApplyBarTransform(g, s, W, H, vertical, barRect);
-            _diorama.Draw(g, ctx, mood, ctx.Time);
+            if (SceneCatalog.IsCinematic(ctx.Cfg.SceneMode))
+                _scenes.Draw(g, logicalW, 48, ctx, ctx.Time);
+            else
+                _diorama.Draw(g, ctx, mood, ctx.Time);
             g.Restore(st);
 
             if (behind && ctx.Cfg.ShowIconPadding)
@@ -912,6 +916,7 @@ internal sealed class OverlayWindow : Form
             _buffer = null;
             _maskBuf = null;
             _diorama.Dispose();
+            _scenes.Dispose();
             _blit.Dispose();
         }
         base.Dispose(disposing);

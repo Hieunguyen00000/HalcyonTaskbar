@@ -58,6 +58,11 @@ public sealed class AppConfig
     public int WeatherRefreshMinutes { get; set; } = 15;
     public bool WeatherOnPrimaryOnly { get; set; } = true;
     public bool EnableAudio { get; set; } = false;
+    /// <summary>
+    /// Taskbar panorama: <c>diorama</c> (living regional weather, default) or a cinematic scene id
+    /// such as <c>leaf-twilight</c>. Unknown values fall back to <c>diorama</c>.
+    /// </summary>
+    public string SceneMode { get; set; } = SceneCatalog.Diorama;
     /// <summary>v4 living scenery.</summary>
     public bool ShowTrain { get; set; } = true;
     public bool ShowCyclist { get; set; } = true;
@@ -271,6 +276,7 @@ public sealed class AppConfig
         WeatherCycleRandomMinMinutes = 0f;
         WeatherCycleRandomMaxMinutes = 0f;
         Language = AudioTaskbar.Lang.Normalize(Language);
+        SceneMode = SceneCatalog.Normalize(SceneMode);
         SoundMasterVolume = Math.Clamp(SoundMasterVolume, 0, 100);
         var vols = new Dictionary<string, int>();
         foreach (var id in SoundEffects.Ids)

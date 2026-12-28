@@ -32,6 +32,7 @@ Không dùng `CreateRemoteThread`, không hook Win32 của Explorer, và không 
 | `OverlayWindow.cs` | Cửa sổ layered phủ đúng bounds từng taskbar; vẽ frame (diorama hoặc spectrum). |
 | `Transit.cs` / `DioramaTransit.cs` | v5.4: máy trạng thái tàu hỏa và máy bay (thuần, có test) và phần vẽ sân ga, hành khách tàu, máy bay (v5.4.2: không còn đường băng; v5.4.3: sân ga luôn được vẽ, kể cả khi tàu đã rời thanh). |
 | `Diorama.cs` | Cảnh 48px: trời theo giờ, mây, mưa, sấm, tàu, xe đạp, chim, đom đóm, đèn phố. |
+| `Scenes/` | 15 toàn cảnh điện ảnh gốc, vẽ thủ tục, phản ứng theo năng lượng / bass / beat của Analyzer. `sceneMode` chọn cảnh; mặc định vẫn là diorama. |
 | `TaskbarService.cs` | Tìm `Shell_TrayWnd` / `Shell_SecondaryTrayWnd`, đo vùng Start / icon / khay. |
 | `TaskbarTapHost.cs` | Trích DLL, gọi `InitializeXamlDiagnosticsEx`, đọc `tap-status.txt`, detach/restore. |
 | `TaskbarTransparency.cs` | Thử API composition cũ (không còn tác dụng trên taskbar XAML 26300) — lớp dự phòng lịch sử. |
