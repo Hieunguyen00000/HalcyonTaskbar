@@ -23,7 +23,7 @@ internal sealed class PortalForm : Form
     private readonly Label _infoPlace = new() { AutoSize = false, AutoEllipsis = true, UseMnemonic = false, Height = 20 };
     private readonly Label _infoNow = new() { AutoSize = false, AutoEllipsis = true, UseMnemonic = false, Height = 20 };
     private Label? _wcLabel;
-    private readonly ComboBox _scene = Combo();
+    private readonly ComboBox _scene = SceneCombo();
     private readonly ComboBox _region = Combo();
     private readonly ComboBox _weather = Combo();
     private readonly NumericUpDown _wcMinutes = Num((decimal)AppConfig.MinWeatherCycleMinutes, (decimal)AppConfig.MaxWeatherCycleMinutes, 1, 0.5m, 66);
@@ -468,8 +468,9 @@ internal sealed class PortalForm : Form
                 if (c is ComboBox cb && _logical.TryGetValue(cb, out var l) && l.Size is { } sz)
                 {
                     int w = Px(sz.Width);
+                    int iconPad = cb is DarkCombo { ShowSceneIcons: true } ? Px(22) : 0;
                     foreach (var item in cb.Items)
-                        w = Math.Max(w, TextRenderer.MeasureText(cb.GetItemText(item), cb.Font).Width + Px(44));
+                        w = Math.Max(w, TextRenderer.MeasureText(cb.GetItemText(item), cb.Font).Width + Px(44) + iconPad);
                     _comboNeed[cb] = w;
                     cb.Width = w;
                     cb.DropDownWidth = Math.Max(w, cb.Width);
@@ -1181,6 +1182,7 @@ internal sealed class PortalForm : Form
         => new() { BorderStyle = BorderStyle.None, Minimum = min, Maximum = max, DecimalPlaces = decimals, Increment = step, Width = width, TextAlign = HorizontalAlignment.Right };
 
     private static ComboBox Combo() => new DarkCombo { Width = 260 };
+    private static ComboBox SceneCombo() => new DarkCombo { Width = 260, ShowSceneIcons = true, ItemHeight = 24, MaxDropDownItems = 16 };
     private static CheckBox Check() => new DarkCheck { AutoSize = true };
 
     #endregion
@@ -2150,6 +2152,8 @@ internal sealed class PortalForm : Form
     {
         private bool _hover;
         public float K { get; set; } = 1f;
+        /// <summary>Scene picker: draw the cached procedural icon beside the name in the closed field and every drop-down row.</summary>
+        public bool ShowSceneIcons { get; set; }
         private Palette P => s_palette ?? Palette.Current();
 
         public DarkCombo()
@@ -2200,9 +2204,26 @@ internal sealed class PortalForm : Form
             using var bg = new SolidBrush(sel ? Color.FromArgb(p.Dark ? 70 : 40, p.Accent) : p.Input);
             if (sel) { using var baseBg = new SolidBrush(p.Input); e.Graphics.FillRectangle(baseBg, e.Bounds); }
             e.Graphics.FillRectangle(bg, e.Bounds);
-            var r = Rectangle.Inflate(e.Bounds, -(int)(8 * K), 0);
+            int textLeft = (int)(8 * K);
+            if (ShowSceneIcons)
+            {
+                int icon = SceneIconSize(e.Bounds.Height, K);
+                int iy = e.Bounds.Y + Math.Max(0, (e.Bounds.Height - icon) / 2);
+                SceneIcons.Draw(e.Graphics, SceneIdAt(e.Index), new Rectangle(e.Bounds.X + textLeft, iy, icon, icon));
+                textLeft += icon + (int)(6 * K);
+            }
+            var r = new Rectangle(e.Bounds.X + textLeft, e.Bounds.Y, Math.Max(1, e.Bounds.Right - textLeft - (int)(8 * K)), e.Bounds.Height);
             TextRenderer.DrawText(e.Graphics, GetItemText(Items[e.Index]), Font, r, Enabled ? p.Text : p.Sub,
                 TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        }
+
+        private static int SceneIconSize(int rowHeight, float k)
+            => Math.Clamp(Math.Min(rowHeight - Math.Max(2, (int)(4 * k)), (int)Math.Round(18 * k)), 14, 28);
+
+        private static string SceneIdAt(int index)
+        {
+            var ids = SceneCatalog.AllIds;
+            return index >= 0 && index < ids.Length ? ids[index] : SceneCatalog.Diorama;
         }
 
         private const int WM_PAINT = 0x000F;
@@ -2241,7 +2262,15 @@ internal sealed class PortalForm : Form
             using (var pen = new Pen(Focused || DroppedDown ? p.Accent : p.Border)) g.DrawPath(pen, path);
             var text = SelectedIndex >= 0 ? GetItemText(Items[SelectedIndex]) : "";
             float k = K;
-            TextRenderer.DrawText(g, text, Font, new Rectangle((int)(8 * k), 0, rc.Width - (int)(34 * k), rc.Height), Enabled ? p.Text : p.Sub,
+            int textLeft = (int)(8 * k);
+            if (ShowSceneIcons && SelectedIndex >= 0)
+            {
+                int icon = SceneIconSize(rc.Height, k);
+                int iy = Math.Max(0, (rc.Height - icon) / 2);
+                SceneIcons.Draw(g, SceneIdAt(SelectedIndex), new Rectangle(textLeft, iy, icon, icon));
+                textLeft += icon + (int)(6 * k);
+            }
+            TextRenderer.DrawText(g, text, Font, new Rectangle(textLeft, 0, Math.Max(1, rc.Width - textLeft - (int)(26 * k)), rc.Height), Enabled ? p.Text : p.Sub,
                 TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             float cx = rc.Width - 15 * k, cy = rc.Height / 2f;
             using var chev = new Pen(Enabled ? p.Sub : p.Border, 1.6f * k) { StartCap = LineCap.Round, EndCap = LineCap.Round };

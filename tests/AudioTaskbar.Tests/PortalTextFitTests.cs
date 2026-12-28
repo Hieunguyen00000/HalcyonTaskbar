@@ -69,7 +69,8 @@ public partial class PortalTextFitTests
             if (c is ComboBox cb)
             {
                 int tw = cb.Items.Cast<object>().Select(i => TextRenderer.MeasureText(cb.GetItemText(i), cb.Font, new Size(int.MaxValue, int.MaxValue), Raw).Width).DefaultIfEmpty(0).Max();
-                int need = tw + (int)Math.Round(8 * scale) + (int)Math.Round(24 * scale);        // left inset + chevron
+                int icon = ReferenceEquals(cb, f.SceneBox) ? (int)Math.Round(22 * scale) : 0;   // scene icon + gap
+                int need = tw + icon + (int)Math.Round(8 * scale) + (int)Math.Round(24 * scale);        // left inset + chevron
                 // A narrow work area can force the closed box smaller than its longest entry; the drop-down list must still fit it.
                 int box = f.WidthCapped ? Math.Max(cb.Width, cb.DropDownWidth) : cb.Width;
                 if (box < need) bad.Add($"{at}: {D(c)} {cb.Width}px wide (list {cb.DropDownWidth}), its longest entry needs {need}");

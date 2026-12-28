@@ -509,7 +509,11 @@ internal sealed class TrayApp : ApplicationContext, IPortalHost
         var panoramas = new ToolStripMenuItem(S.TrayPanorama);
         foreach (var (id, label) in SceneCatalog.PickList())
         {
-            var it = new ToolStripMenuItem(label);
+            var it = new ToolStripMenuItem(label)
+            {
+                Image = SceneIcons.Clone(id, 16),
+                ImageScaling = ToolStripItemImageScaling.None
+            };
             string sid = id;
             it.Click += (_, _) => { _cfg.SceneMode = sid; _cfg.Normalize(); Persist(); };
             it.Paint += (_, _) => { try { it.Checked = _cfg.SceneMode == sid; } catch { } };
@@ -1683,6 +1687,7 @@ internal sealed class TrayApp : ApplicationContext, IPortalHost
         _capture.Dispose();
         _tray.Visible = false;
         try { if (_tray.ContextMenuStrip is { } menu) DisposeMenu(menu); } catch { }
+        try { SceneIcons.Clear(); } catch { }
         _tray.Dispose();
         try { _invoker.Dispose(); } catch { }
         _icon?.Dispose();
