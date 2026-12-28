@@ -95,7 +95,7 @@ Thay đổi trong bảng điều khiển được xem trước ngay; bấm **Lư
 | Ẩn cửa sổ, app vẫn chạy | **Đóng (Ẩn xuống khay)** hoặc nút ✕ |
 | Thoát hẳn, trả taskbar gốc | **Kết thúc (Thoát)** trên bảng điều khiển hoặc menu khay |
 | Khu vực | *Cảnh vật & Thời tiết* — Tự động theo máy, TP. Hồ Chí Minh, Bà Rịa – Vũng Tàu, Hà Nội, Đà Nẵng – Hội An, Tokyo, Paris, **Sydney, New York** (v5.4), Mặc định |
-| Cảnh | *Khung cảnh → Cảnh*: diorama thời tiết (mặc định) hoặc một trong 15 toàn cảnh điện ảnh gốc (hoàng hôn làng lá, chân trời hải tặc, khí chiến, tử đằng, tường thành, cồn cát, cổng vũ trụ, đô thị neon, bầu trời mana, bão ma đạo thư, bình minh anh hùng, ngõ trăng máu, lâu đài trên mây, quân vương bóng tối, thủy mặc kiếm ý). Cảnh điện ảnh phản ứng theo âm thanh hệ thống. |
+| Cảnh | *Khung cảnh → Cảnh*: diorama thời tiết (mặc định) hoặc một trong 15 toàn cảnh điện ảnh gốc (hoàng hôn làng lá, chân trời hải tặc, khí chiến, tử đằng, tường thành, cồn cát, cổng vũ trụ, đô thị neon, bầu trời mana, bão ma đạo thư, bình minh anh hùng, ngõ trăng máu, lâu đài trên mây, quân vương bóng tối, thủy mặc kiếm ý). Mỗi cảnh có icon vector gốc cạnh tên, trong ô chọn và menu khay. Cảnh điện ảnh phản ứng theo âm thanh hệ thống. |
 | Thời tiết | *Thực tế* (Open-Meteo), **Ngẫu nhiên** (đổi sau mỗi N phút, hợp mùa) hoặc xem trước: Nắng đẹp, Mây trôi, Mưa rào, Giông bão, Tuyết rơi, **Đêm sao** |
 | Ngày & đêm | Theo chu kỳ tùy chỉnh, theo giờ thật, cố định ban ngày, cố định ban đêm |
 | Độ dài chu kỳ | `0,5`–`10080` phút/ngày (30 giây đến 7 ngày). Chỉ bật khi đang ở chế độ chu kỳ |
