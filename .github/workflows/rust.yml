@@ -1,0 +1,262 @@
+# Test the Rust port. This does not publish a release and does not replace the C# workflow.
+name: rust
+
+on:
+  pull_request:
+    paths:
+      - "rust/**"
+      - ".github/workflows/rust.yml"
+  push:
+    branches: [main]
+    paths:
+      - "rust/**"
+      - ".github/workflows/rust.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: System libraries
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev libdbus-1-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Unit and behaviour tests
+        working-directory: rust
+        run: cargo test --locked
+      - name: Release binary
+        working-directory: rust
+        run: cargo build --release --locked
+      - name: Package
+        run: tar -C rust/target/release -czf halcyon-taskbar-linux.tar.gz halcyon-taskbar
+      - uses: actions/upload-artifact@v7
+        with:
+          name: halcyon-taskbar-linux
+          path: halcyon-taskbar-linux.tar.gz
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Unit and behaviour tests
+        working-directory: rust
+        run: cargo test --locked
+      - name: Release binaries
+        working-directory: rust
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+      - name: Universal app
+        run: |
+          mkdir -p HalcyonTaskbar.app/Contents/MacOS
+          lipo -create \
+            rust/target/aarch64-apple-darwin/release/halcyon-taskbar \
+            rust/target/x86_64-apple-darwin/release/halcyon-taskbar \
+            -output HalcyonTaskbar.app/Contents/MacOS/halcyon-taskbar
+          cat > HalcyonTaskbar.app/Contents/Info.plist << 'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleName</key><string>Halcyon Taskbar</string>
+            <key>CFBundleDisplayName</key><string>Halcyon Taskbar</string>
+            <key>CFBundleIdentifier</key><string>com.hubertnguyen.halcyon-taskbar</string>
+            <key>CFBundleExecutable</key><string>halcyon-taskbar</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>5.5.0</string>
+            <key>LSUIElement</key><true/>
+          </dict></plist>
+          EOF
+          tar -czf halcyon-taskbar-macos.tar.gz HalcyonTaskbar.app
+      - uses: actions/upload-artifact@v7
+        with:
+          name: halcyon-taskbar-macos
+          path: halcyon-taskbar-macos.tar.gz
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the Windows host
+        working-directory: rust
+        run: cargo build --release --locked
+      - name: Behaviour tests
+        working-directory: rust
+        run: cargo test --release --locked
+      - name: Smoke the live window loop
+        working-directory: rust
+        shell: pwsh
+        run: |
+          # The host is a Windows-subsystem binary. Start-Process -Wait is what
+          # actually blocks until it exits and reports its code.
+          $proc = Start-Process -FilePath .\target\release\halcyon-taskbar.exe -ArgumentList '--smoke','3' -Wait -PassThru
+          $log = Join-Path $env:LOCALAPPDATA "AudioTaskbar\halcyon-taskbar.log"
+          if (Test-Path $log) { Get-Content $log -Tail 80 | Write-Host }
+          if ($proc.ExitCode -ne 0) { throw "smoke exited $($proc.ExitCode)" }
+          if (-not (Test-Path $log)) { throw "smoke wrote no log" }
+          $tail = Get-Content $log -Tail 40
+          $text = Get-Content $log -Raw
+          if ($text -notmatch "fullscreen probe hid the overlay") {
+            throw "smoke log never recorded that the fullscreen probe hid the overlay"
+          }
+          if ($text -match "fullscreen probe did not hide the overlay") {
+            throw "smoke log says the fullscreen probe left the overlay visible"
+          }
+          if ($text -notmatch "mode=PerMonitorV2") {
+            throw "smoke log did not record PerMonitorV2 DPI awareness"
+          }
+          if ($text -notmatch "frame clock: waitable-hires") {
+            throw "smoke log did not record the high-resolution frame clock"
+          }
+          if ($text -notmatch "portal open/close x50 gdi") {
+            throw "smoke log did not record the settings open/close cycle"
+          }
+          if ($text -notmatch "tray menu x30 gdi") {
+            throw "smoke log did not record the tray menu cycle"
+          }
+          if ($text -match "portal gui objects grew") {
+            throw "settings open/close grew GDI or USER objects"
+          }
+      - name: Settings controls are real UIA elements
+        working-directory: rust
+        shell: pwsh
+        run: |
+          $proc = Start-Process -FilePath .\target\release\halcyon-taskbar.exe -ArgumentList '--settings-probe' -PassThru
+          try {
+            $log = Join-Path $env:LOCALAPPDATA "AudioTaskbar\halcyon-taskbar.log"
+            $ready = $false
+            for ($i = 0; $i -lt 40; $i++) {
+              Start-Sleep -Milliseconds 250
+              if ((Test-Path $log) -and (Select-String -Path $log -Pattern "settings probe ready" -Quiet)) { $ready = $true; break }
+            }
+            if (-not $ready) { throw "settings probe did not open" }
+            Add-Type -AssemblyName UIAutomationClient
+            $root = [System.Windows.Automation.AutomationElement]::RootElement
+            $classCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, "HalcyonRustPortal")
+            $win = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $classCond)
+            if (-not $win) {
+              $title = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, "Cài đặt")
+              $win = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $title)
+            }
+            if (-not $win) { throw "HalcyonRustPortal is not a top-level UIA window" }
+            $expect = Select-String -Path $log -Pattern "uia-expect: " | ForEach-Object { $_.Line }
+            if (-not $expect) { throw "settings probe logged no control names" }
+            $dump = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+            $nodes = @()
+            foreach ($el in $dump) {
+              $nodes += [pscustomobject]@{
+                n = $el.Current.Name
+                c = $el.Current.ClassName
+                t = $el.Current.ControlType.ProgrammaticName
+              }
+            }
+            function Norm([string]$s) { if (-not $s) { return "" }; return (($s -replace '&', '') -replace '\s+', ' ').Trim() }
+            function ClassOk([string]$actual, [string]$role) {
+              switch ($role) {
+                "ComboBox" { return $actual -eq "ComboBox" }
+                "CheckBox" { return $actual -eq "Button" }
+                "Button" { return $actual -eq "Button" }
+                "Edit" { return $actual -eq "Edit" }
+                "Slider" { return $actual -match "trackbar" }
+                default { return $false }
+              }
+            }
+            $missing = @()
+            foreach ($line in $expect) {
+              if ($line -notmatch "uia-expect: ([A-Za-z]+)\|(.+)$") { continue }
+              $role = $Matches[1]
+              $name = Norm $Matches[2]
+              $hit = $false
+              for ($i = 0; $i -lt $nodes.Count; $i++) {
+                if ((Norm $nodes[$i].n) -ne $name) { continue }
+                $here = ($nodes[$i].t -match $role) -or (ClassOk $nodes[$i].c $role)
+                $near = $false
+                $from = [Math]::Max(0, $i - 6)
+                $to = [Math]::Min($nodes.Count - 1, $i + 6)
+                for ($j = $from; $j -le $to; $j++) {
+                  if (($nodes[$j].t -match $role) -or (ClassOk $nodes[$j].c $role)) { $near = $true; break }
+                }
+                if ($here -or $near) { $hit = $true; break }
+              }
+              if (-not $hit) { $missing += "$role|$name" }
+            }
+            if ($missing.Count -gt 0) {
+              $shown = 0
+              foreach ($node in $nodes) {
+                if ($shown -ge 40) { break }
+                Write-Host ("tree {0} class={1} [{2}]" -f $node.t, $node.c, $node.n)
+                $shown++
+              }
+              throw ("UIA controls missing: " + ($missing -join "; "))
+            }
+          } finally {
+            if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+          }
+          Get-FileHash .\target\release\halcyon-taskbar.exe -Algorithm SHA256 | Format-List
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "8.0.x"
+      - name: Compare the C# and Rust renderers
+        shell: pwsh
+        run: |
+          dotnet build src/AudioTaskbar.csproj -c Release --nologo
+          python -m pip install --quiet pillow
+          $cs = Get-ChildItem -Recurse -Filter AudioTaskbar.exe -Path src\bin\Release | Select-Object -First 1
+          if (-not $cs) { throw "AudioTaskbar.exe was not built" }
+          New-Item -ItemType Directory -Force -Path rust/docs/visual | Out-Null
+          $scenes = @(
+            @{ n = "hanoi-dusk-60"; region = "hanoi"; hour = "17.75"; preview = "sunny"; season = "autumn"; size = "1920x60" },
+            @{ n = "hanoi-dusk-72"; region = "hanoi"; hour = "17.75"; preview = "sunny"; season = "autumn"; size = "1920x72" },
+            @{ n = "hcmc-noon-60"; region = "hcmc"; hour = "12"; preview = "sunny"; season = "summer"; size = "1920x60" },
+            @{ n = "hcmc-dawn-60"; region = "hcmc"; hour = "6"; preview = "sunny"; season = "summer"; size = "1920x60" },
+            @{ n = "paris-rain-60"; region = "paris"; hour = "18"; preview = "rain"; season = "autumn"; size = "1920x60" },
+            @{ n = "hcmc-storm-60"; region = "hcmc"; hour = "15"; preview = "storm"; season = "summer"; size = "1920x60" },
+            @{ n = "tokyo-snow-60"; region = "tokyo"; hour = "22"; preview = "snow"; season = "winter"; size = "1920x60" },
+            @{ n = "sydney-clear-night-60"; region = "sydney"; hour = "23"; preview = "sunny"; season = "summer"; size = "1920x60" },
+            @{ n = "hanoi-dusk-48"; region = "hanoi"; hour = "17.75"; preview = "sunny"; season = "autumn"; size = "1920x48" },
+            @{ n = "hcmc-noon-48"; region = "hcmc"; hour = "12"; preview = "sunny"; season = "summer"; size = "1920x48" },
+            @{ n = "paris-rain-48"; region = "paris"; hour = "18"; preview = "rain"; season = "autumn"; size = "1920x48" },
+            @{ n = "tokyo-snow-48"; region = "tokyo"; hour = "22"; preview = "snow"; season = "winter"; size = "1920x48" }
+          )
+          $scores = @()
+          $failed = $false
+          $root = (Get-Location).Path
+          $rustExe = Join-Path $root "rust\target\release\halcyon-taskbar.exe"
+          foreach ($s in $scenes) {
+            $png = Join-Path $root "rust\docs\visual\$($s.n)-csharp.png"
+            $bmp = Join-Path $root "rust\docs\visual\$($s.n)-rust.bmp"
+            $side = Join-Path $root "rust\docs\visual\$($s.n)-side.png"
+            $csProc = Start-Process -FilePath $cs.FullName -Wait -PassThru -WindowStyle Hidden -ArgumentList @(
+              "--render", $png, "--size", $s.size, "--region", $s.region, "--hour", $s.hour,
+              "--preview", $s.preview, "--season", $s.season, "--frames", "1", "--t", "40", "--padding", "0", "--hud", "0")
+            if ($csProc.ExitCode -ne 0 -or -not (Test-Path $png)) { throw "C# render failed for $($s.n) exit=$($csProc.ExitCode)" }
+            $rsProc = Start-Process -FilePath $rustExe -Wait -PassThru -WindowStyle Hidden -ArgumentList @(
+              "--render", $bmp, "--size", $s.size, "--region", $s.region, "--hour", $s.hour,
+              "--preview", $s.preview, "--season", $s.season, "--frames", "1", "--t", "40")
+            if ($rsProc.ExitCode -ne 0 -or -not (Test-Path $bmp)) { throw "Rust render failed for $($s.n) exit=$($rsProc.ExitCode)" }
+            $line = python (Join-Path $root "rust\tools\visual_diff.py") --csharp $png --rust $bmp --out $side --label $s.n --min-ssim 0.90 --max-delta 3
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+            Write-Host $line
+            $scores += $line
+          }
+          $scores | Set-Content -Encoding utf8 rust/docs/visual/scores.txt
+          if ($failed) { throw "visual target missed (delta-E <= 3 and SSIM >= 0.90)" }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: visual-compare
+          path: rust/docs/visual/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: halcyon-taskbar-windows
+          path: rust/target/release/halcyon-taskbar.exe
+          if-no-files-found: error

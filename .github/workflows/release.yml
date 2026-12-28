@@ -208,3 +208,17 @@ jobs:
             installer-output/SHA256SUMS.txt
             installer-output/latest.json
             installer-output/AudioTaskbar-Setup-${{ steps.ver.outputs.version }}.exe
+
+  rust-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build halcyon-taskbar.exe
+        working-directory: rust
+        run: cargo build --release --locked
+      - uses: actions/upload-artifact@v7
+        with:
+          name: halcyon-taskbar-windows
+          path: rust/target/release/halcyon-taskbar.exe
+          if-no-files-found: error
